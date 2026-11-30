@@ -124,16 +124,25 @@ On iOS and Mac Catalyst, AppAgent can run as a passthrough overlay window above 
 import UIKit
 import AppAgent
 
-let overlay = await AppAgentOverlay.start(
+let ui = try await AgentUI.start(
     in: windowScene,
     agent: agent,
-    sessionTitle: "Chat"
+    showMode: .expanded
 )
 
-overlay.show()
+// start returns hidden; retain ui and reveal it explicitly.
+try ui.setSession(session) // optional: exact active top-level instance of ui.agent
+ui.show()
 ```
 
-The overlay window is the only supported way to mount AppAgent's chat UI; `AppAgentViewController` is not meant to be embedded in a host view-controller hierarchy. For UI that has to live inside a host screen, build against `AISession` directly.
+`@MainActor AgentUI` is the native public entry point; its controller and window are internal, not host-embeddable APIs.
+Omitting `agent` reuses Core's main agent; an explicit agent keeps its configuration. Startup prepares the last selected valid session,
+then the most recent valid session, or the first session in Core. `ui.agent`, read-only `ui.session` and `ui.workspace` expose the binding.
+`show()` / `hide()` affect the whole UI (including the ball), without deleting data or cancelling runs.
+`setShowMode(.collapsed/.expanded, animated: true)` while hidden only stores the next mode, never reveals it.
+Pure H5 workspace needs no installation; optional host extensions use `ui.workspace.configure(host:)`.
+See [UI Customization](docs/UICustomization.md) for direct quick actions/delegate/accessory APIs and [Workspace](docs/Workspace.md) for session data and host slots.
+For UI inside a host screen, build against `AISession` directly.
 
 ## Documentation
 

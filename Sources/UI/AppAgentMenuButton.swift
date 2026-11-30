@@ -11,6 +11,8 @@ public final class AppAgentMenuButton: UIButton {
 
     public static let iconSide: CGFloat = 24
     private let borderWidth: CGFloat = 4
+    private let ringLayer = CAShapeLayer()
+    private var isPressFeedbackActive = false
 
     public convenience init() {
         self.init(frame: .zero)
@@ -22,6 +24,8 @@ public final class AppAgentMenuButton: UIButton {
         backgroundColor = .clear
         contentMode = .redraw
         accessibilityLabel = "Menu"
+        layer.addSublayer(ringLayer)
+        applyRingAppearance()
     }
 
     public required init?(coder: NSCoder) {
@@ -33,30 +37,62 @@ public final class AppAgentMenuButton: UIButton {
     }
 
     public override var isEnabled: Bool {
-        didSet { setNeedsDisplay() }
+        didSet {
+            applyRingAppearance()
+            if !isEnabled {
+                setPressFeedback(false)
+            }
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        setNeedsDisplay()
+        applyRingAppearance()
     }
 
-    public override func draw(_ rect: CGRect) {
+    public override func layoutSubviews() {
+        super.layoutSubviews()
         let side = min(Self.iconSide, min(bounds.width, bounds.height))
-        let origin = CGPoint(
-            x: (bounds.width - side) / 2,
-            y: (bounds.height - side) / 2
-        )
-        let circleBounds = CGRect(origin: origin, size: CGSize(width: side, height: side))
-        let half = borderWidth / 2
-        let circleRect = circleBounds.insetBy(dx: half, dy: half)
-        let path = UIBezierPath(ovalIn: circleRect)
-        let alpha: CGFloat = isEnabled ? 1 : 0.35
-        AppAgentAppearance.menuFill.withAlphaComponent(alpha).setFill()
-        path.fill()
-        AppAgentAppearance.menuStroke.withAlphaComponent(alpha).setStroke()
-        path.lineWidth = borderWidth
-        path.stroke()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ringLayer.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        ringLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        ringLayer.path = UIBezierPath(ovalIn: ringLayer.bounds.insetBy(dx: borderWidth / 2, dy: borderWidth / 2)).cgPath
+        CATransaction.commit()
+    }
+
+    /// 只放大圆形图标，不变更 UIButton 的 frame、命中区或输入栏布局。
+    func setPressFeedback(_ pressed: Bool) {
+        let active = pressed && isEnabled
+        guard active != isPressFeedbackActive else {
+            return
+        }
+        isPressFeedbackActive = active
+        let scale: CGFloat = active ? 1.25 : 1
+        let current = ringLayer.presentation()?.transform ?? ringLayer.transform
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ringLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+        CATransaction.commit()
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            return
+        }
+        let animation = CABasicAnimation(keyPath: "transform")
+        animation.fromValue = NSValue(caTransform3D: current)
+        animation.toValue = NSValue(caTransform3D: ringLayer.transform)
+        animation.duration = active ? 0.10 : 0.14
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        ringLayer.add(animation, forKey: "pressFeedback")
+    }
+
+    private func applyRingAppearance() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ringLayer.fillColor = AppAgentAppearance.menuFill.resolvedColor(with: traitCollection).cgColor
+        ringLayer.strokeColor = AppAgentAppearance.menuStroke.resolvedColor(with: traitCollection).cgColor
+        ringLayer.lineWidth = borderWidth
+        ringLayer.opacity = isEnabled ? 1 : 0.35
+        CATransaction.commit()
     }
 }
 

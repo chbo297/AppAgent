@@ -17,9 +17,9 @@ public struct AIAgentProfile: Sendable {
 
     // MARK: - Core
 
-    /// Prompt builders — the core output of this profile.
-    /// Evaluated during system prompt assembly. Each builder provides either
-    /// static text or a dynamic closure. Results are appended in order.
+    /// Fixed prompt configuration, evaluated in order during system prompt assembly.
+    /// Runtime rule inputs should be installed in `AIAgent.context.promptBuilders`.
+    /// PromptBuilder's closure capability remains available.
     public var promptBuilders: [PromptBuilder]
 
     // MARK: - Identity (convenience access)
@@ -34,14 +34,6 @@ public struct AIAgentProfile: Sendable {
     /// When a tool is available, its matching entry is automatically included
     /// in a "# Using your tools" section of the system prompt.
     public var toolPrompts: [String: String]
-
-    // MARK: - Message Context
-
-    /// Per-message context providers called at execution time for each user message.
-    /// Entries from all providers are combined with framework built-in context entries
-    /// (e.g., current time) and injected into the user message before sending to the LLM.
-    /// Default: empty (only built-in context is injected).
-    public var messageContextProviders: [any MessageContextProvider]
 
     // MARK: - Execution
 
@@ -68,20 +60,33 @@ public struct AIAgentProfile: Sendable {
     /// Maximum LLMExecutor loop iterations per user turn. Default: 70.
     /// Includes model requests after tool execution, retries, and model fallbacks.
     public var maxIterations: Int {
-        get { executionPolicy.maxIterations }
-        set { executionPolicy.maxIterations = newValue }
+        get {
+            executionPolicy.maxIterations
+        }
+        set {
+            executionPolicy.maxIterations = newValue
+        }
     }
 
     /// Single tool execution timeout in seconds. Default: 60s.
+    /// Tools waiting on the user (`ToolProtocol.waitsForUser`) are exempt.
     public var toolTimeout: TimeInterval {
-        get { executionPolicy.toolTimeout }
-        set { executionPolicy.toolTimeout = newValue }
+        get {
+            executionPolicy.toolTimeout
+        }
+        set {
+            executionPolicy.toolTimeout = newValue
+        }
     }
 
     /// 流式响应的空闲上界，秒。默认 25s，`<= 0` 关闭。见 `AIAgentExecutionPolicy.streamIdleTimeout`。
     public var streamIdleTimeout: TimeInterval {
-        get { executionPolicy.streamIdleTimeout }
-        set { executionPolicy.streamIdleTimeout = newValue }
+        get {
+            executionPolicy.streamIdleTimeout
+        }
+        set {
+            executionPolicy.streamIdleTimeout = newValue
+        }
     }
 
     /// Agent-wide cap on how many UTF-8 bytes one tool result may hand the model.
@@ -90,8 +95,12 @@ public struct AIAgentProfile: Sendable {
     /// context window. A tool raises its own ceiling via `ToolProtocol.outputMaxBytes`.
     /// Default: 8 KB.
     public var toolOutputMaxBytes: Int {
-        get { executionPolicy.toolOutputMaxBytes }
-        set { executionPolicy.toolOutputMaxBytes = newValue }
+        get {
+            executionPolicy.toolOutputMaxBytes
+        }
+        set {
+            executionPolicy.toolOutputMaxBytes = newValue
+        }
     }
 
     /// Whether the agent may change runtime state at all. `.readOnly` refuses every
@@ -99,16 +108,24 @@ public struct AIAgentProfile: Sendable {
     /// iOS stand-in for Codex's `sandbox_mode`. Ship read-only and open it up for
     /// debug builds or an explicit user opt-in. Default: `.allowed`.
     public var toolMutationPolicy: Tool.MutationPolicy {
-        get { executionPolicy.toolMutationPolicy }
-        set { executionPolicy.toolMutationPolicy = newValue }
+        get {
+            executionPolicy.toolMutationPolicy
+        }
+        set {
+            executionPolicy.toolMutationPolicy = newValue
+        }
     }
 
     // MARK: - Persistence
 
     /// Whether to auto-persist sessions after each completed agent run. Default: true.
     public var autoPersist: Bool {
-        get { executionPolicy.autoPersist }
-        set { executionPolicy.autoPersist = newValue }
+        get {
+            executionPolicy.autoPersist
+        }
+        set {
+            executionPolicy.autoPersist = newValue
+        }
     }
 
     // MARK: - Memory
@@ -154,9 +171,10 @@ public struct AIAgentProfile: Sendable {
             native host integration needs the physical address.
             """,
         "skill": """
-            Discover and load skills progressively. Start with op='catalog', expand a category with
-            op='list', then load only the selected skill with op='load'. Read linked resources only
-            when the loaded skill requires them.
+            Use the local skill index to match the user's request. Load a matching name directly
+            with op='load'. Use catalog/list to browse further. If the user selected a skill,
+            its instructions are already supplied for this turn. Read linked files only as needed.
+            Skills give task guidance within the current tool permissions.
             """,
         "delegate_task": """
             Spawn a sub-agent for reasoning-heavy subtasks or tasks that would flood your context.
@@ -169,8 +187,9 @@ public struct AIAgentProfile: Sendable {
             'delete' means archive; there is no permanent deletion via tools, and only the
             user can purge in the UI.
             """,
-        "app_navigate": """
-            Navigate to pages within the app. Call with no arguments to list available routes first.
+        "open_entry": """
+            Open a product entry within the app. An entry may open one page or start a multi-page
+            product flow. Call with no arguments to list available entries first.
             """,
         "app_action": """
             Execute business actions within the app. Call with no arguments to list available actions first. \
@@ -193,7 +212,6 @@ public struct AIAgentProfile: Sendable {
     public init(
         promptBuilders: [PromptBuilder],
         toolPrompts: [String: String] = [:],
-        messageContextProviders: [any MessageContextProvider] = [],
         maxIterations: Int = AIAgentExecutionPolicy.defaultMaxIterations,
         toolTimeout: TimeInterval = AIAgentExecutionPolicy.defaultToolTimeout,
         autoPersist: Bool = AIAgentExecutionPolicy.defaultAutoPersist,
@@ -209,7 +227,6 @@ public struct AIAgentProfile: Sendable {
         self.promptBuilders = promptBuilders
         self.identity = ""
         self.toolPrompts = toolPrompts
-        self.messageContextProviders = messageContextProviders
         self.toolExecutionGate = toolExecutionGate
         self.toolPermissionPolicy = toolPermissionPolicy
         self.executionPolicy = AIAgentExecutionPolicy(
@@ -229,23 +246,19 @@ public struct AIAgentProfile: Sendable {
 
     /// Create a profile with a default assistant identity or a complete identity override.
     ///
-    /// A nonempty `identity` is used verbatim and replaces the entire default identity,
-    /// including its environment context. Otherwise, a short static identity is resolved
+    /// A nonempty `identity` is used verbatim and replaces the entire default identity.
+    /// Otherwise, a short static identity is resolved
     /// once at initialization and wrapped as `promptBuilders[0]`, even when extras exist.
     /// This does not add per-message context or grant SDK runtime inspection access.
     ///
     /// - Parameters:
     ///   - assistantName: Default identity's name. Blank names fall back to "小蓝".
-    ///   - hostAppName: Default identity's host name override. Blank/nil uses
-    ///     Bundle.main's CFBundleDisplayName, then CFBundleName, then "宿主应用".
     ///   - additionalPromptBuilders: Appended after the resolved identity, in order.
     public init(
         identity: String = "",
         assistantName: String = "小蓝",
-        hostAppName: String? = nil,
         additionalPromptBuilders: [PromptBuilder] = [],
         toolPrompts: [String: String] = [:],
-        messageContextProviders: [any MessageContextProvider] = [],
         maxIterations: Int = AIAgentExecutionPolicy.defaultMaxIterations,
         toolTimeout: TimeInterval = AIAgentExecutionPolicy.defaultToolTimeout,
         autoPersist: Bool = AIAgentExecutionPolicy.defaultAutoPersist,
@@ -259,7 +272,7 @@ public struct AIAgentProfile: Sendable {
         fileResources: FileResourceRegistry = FileResourceRegistry()
     ) {
         let resolvedIdentity = identity.isEmpty
-            ? Self.defaultIdentity(assistantName: assistantName, hostAppName: hostAppName)
+            ? Self.defaultIdentity(assistantName: assistantName)
             : identity
         var builders = [PromptBuilder("identity", prompt: resolvedIdentity)]
         builders.append(contentsOf: additionalPromptBuilders)
@@ -267,7 +280,6 @@ public struct AIAgentProfile: Sendable {
         self.init(
             promptBuilders: builders,
             toolPrompts: toolPrompts,
-            messageContextProviders: messageContextProviders,
             maxIterations: maxIterations,
             toolTimeout: toolTimeout,
             autoPersist: autoPersist,
@@ -285,32 +297,21 @@ public struct AIAgentProfile: Sendable {
 
     // MARK: - Default Identity
 
-    private static func defaultIdentity(assistantName: String, hostAppName: String?) -> String {
+    private static func defaultIdentity(assistantName: String) -> String {
         let name = nonBlankName(assistantName) ?? "小蓝"
-        let host = resolveHostAppName(hostAppName)
         return """
-            你是\(name)，由 AppAgent 运行在宿主应用「\(host)」内的 AI 助手。
+            你是\(name)，由 AppAgent 提供的 AI 助手。
             通过当前实际可用的工具调用宿主提供的功能，不假定未提供的能力。
             AppAgent 可有多个对话会话；仅在相应会话工具可用时按需检索和管理，不预载其他会话历史。
             会话管理不扩大 SDK 运行时访问范围，仍须遵守工具范围与授权。
             """
     }
 
-    /// Metadata is injectable so fallback behavior can be tested without changing Bundle.main.
-    static func resolveHostAppName(
-        _ hostAppName: String?,
-        bundleDisplayName: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-        bundleName: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
-    ) -> String {
-        nonBlankName(hostAppName)
-            ?? nonBlankName(bundleDisplayName)
-            ?? nonBlankName(bundleName)
-            ?? "宿主应用"
-    }
-
     private static func nonBlankName(_ value: String?) -> String? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty else { return nil }
+              !value.isEmpty else {
+            return nil
+        }
         return value
     }
 }

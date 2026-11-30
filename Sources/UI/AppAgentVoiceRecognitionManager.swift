@@ -250,7 +250,8 @@ public final class AppAgentVoiceRecognitionManager: NSObject, @unchecked Sendabl
     }
 
     /// 开始录音识别。`locale` 传 nil 时按 `preferredLocales` 优先级自动解析识别语言。
-    public func startRecording(locale: Locale? = nil) -> AsyncStream<AppAgentVoiceRecognitionEvent> {        let sessionID = UUID()
+    public func startRecording(locale: Locale? = nil) -> AsyncStream<AppAgentVoiceRecognitionEvent> {
+        let sessionID = UUID()
         log("startRecording requested locale=\(locale?.identifier ?? "auto") session=\(shortSessionID(sessionID))")
 
         return AsyncStream { continuation in

@@ -90,7 +90,7 @@ extension AppAgentViewController {
                     if let createSession {
                         fresh = await createSession()
                     } else {
-                        fresh = await agent.createSession(title: "对话")
+                        fresh = try await agent.prepareInitialSession()
                     }
                     // 新建也会挂起；不能把期间主动切换的用户拉回来。
                     guard self.agent === agent, archiveOperationToken == operationToken else { return }
@@ -141,7 +141,7 @@ extension AppAgentViewController {
     /// 列表不再按 wire 消息一条条铺开，而是按「一次提问」组装：用户气泡只放用户真的
     /// 说过的话，agent 的工具往返与中间思考全部收进它自己的过程区（见
     /// `ChatMessageAssembler`）。工具与中间发言由记录重建；未持久化的 reasoning
-    /// 在当前会话的展示生命周期中保留，切换会话 / 重启不承诺恢复它。
+    /// 从 Session 的临时 run 内容恢复，切换会话 / 重绑仍在；不跨进程持久化。
     ///
     /// **每轮的状态一律来自 `session.turnRecords`**（落盘的 `AIAgentTurnRecord`）：
     /// 跑到哪一步、是否还在跑、最终答了/空了/失败了/被停了/上次中断了，都在里面。
@@ -168,12 +168,11 @@ extension AppAgentViewController {
         // reasoning 不进 wire，工具在终局才写回；包括已结束的轮次，也要保留已展示内容。
         // switchSession 会清空 chatMessages；startedAt 再隔离清空历史后复用的 turnID。
         let records = session.turnRecords
-        var displayedActivities: [Int: AppAgentActivityTimeline] = [:]
+        let runtime = session.uiState.runActivities
         for message in chatMessages where message.role == .assistant {
             guard let turnID = message.turnID, let activity = message.activity else { continue }
-            if records[turnID]?.startedAt == activity.startedAt {
-                displayedActivities[turnID] = activity
-            } else if records[turnID] != nil || session.messages.isEmpty {
+            if records[turnID]?.startedAt != activity.startedAt,
+               records[turnID] != nil || session.messages.isEmpty {
                 // 清历史后 turnID 会复用；旧轮次的展开选择不能套到新一次执行。
                 expandedActivityTurnIDs.remove(turnID)
                 collapsedActivityTurnIDs.remove(turnID)
@@ -189,9 +188,11 @@ extension AppAgentViewController {
         )
         for index in assembled.indices where assembled[index].role == .assistant {
             guard let turnID = assembled[index].turnID,
-                  let displayed = displayedActivities[turnID],
                   var activity = assembled[index].activity else { continue }
-            activity.preserveDisplayedItems(from: displayed)
+            if let runtime = runtime[turnID], records[turnID]?.startedAt == runtime.startedAt {
+                // 不合并 VC 的旧 live 缓存：discarded 尝试只能以 Core 最新内容为准。
+                activity.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: runtime))
+            }
             assembled[index].activity = activity
         }
 
@@ -274,11 +275,17 @@ extension AppAgentViewController {
     }
 
     func bindUIState() {
-        guard let session = currentSession else { return }
+        guard allowsUIUpdates, let session = currentSession else {
+            inputBar.skillSendMenu = nil
+            return
+        }
+        inputBar.skillSendMenu = makeSkillSendMenu(for: session)
         bindInspectionScene(to: session)
         session.uiState.onChange = { [weak self, weak session] key in
             Task { @MainActor [weak self, weak session] in
-                guard let self, let session, self.currentSession === session else { return }
+                guard let self, self.allowsUIUpdates, let session, self.currentSession === session else {
+                    return
+                }
                 self.handleUIStateChange(key: key)
             }
         }
@@ -345,13 +352,16 @@ extension AppAgentViewController {
             // 无条件再 reload 一遍，幂等无害。
             reloadFromSession(reason: .runningUpdate)
 
+        case SessionUIState.runActivityKey:
+            refreshRunActivity()
+
         case SessionUIState.runStageKey:
             if let record = session.turnRecord(turnID: session.currentTurnID), !record.isFinished,
                let message = chatMessages.last(where: {
                    $0.role == .assistant && $0.turnID == record.turnID
                }), let activity = message.activity, activity.startedAt == record.startedAt {
                 // 阶段通知同样走单行台阶刷新；慢工具/授权等待期间不重建整张表。
-                applyActivity(activity)
+                refreshRunActivity(fallback: activity)
             } else {
                 // 初次 preparing 建立本轮气泡，终局则以已经写回的记录收尾。
                 reloadFromSession(reason: .runningUpdate)
@@ -388,7 +398,9 @@ extension AppAgentViewController {
         complete: @escaping (DecisionOutcome) -> Void
     ) -> Bool {
         // responder 是进程级注册表；别把另一个 agent 的请求排进永远切不到的会话。
-        guard agent?.session(id: sessionId) != nil else { return false }
+        guard allowsDecisionPresentation, agent?.session(id: sessionId) != nil else {
+            return false
+        }
         let pending = AppAgentPendingDecision(id: requestId, request: request, complete: complete)
         pendingDecisions[sessionId, default: []].append(pending)
 
@@ -434,7 +446,9 @@ extension AppAgentViewController {
     /// 把某个会话队首的卡片贴出来。呈现不了时返回 false（不动队列，下次切回来还能再试）。
     @discardableResult
     func presentPendingDecision(for sessionId: String) -> Bool {
-        guard let pending = pendingDecisions[sessionId]?.first else { return false }
+        guard allowsDecisionPresentation, let pending = pendingDecisions[sessionId]?.first else {
+            return false
+        }
         let shown = chatPanelView.presentDecision(pending.request) { [weak self] outcome in
             guard let self else {
                 pending.complete(outcome)
@@ -468,7 +482,7 @@ extension AppAgentViewController {
         return alert
     }
 
-    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = []) {
+    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = [], skillName: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, let session = currentSession else {
             return
@@ -515,7 +529,7 @@ extension AppAgentViewController {
 
         let userMessage = ChatMessage(role: .user, text: trimmed, attachments: attachments)
         // 过程区：本轮的思考 / 工具执行时间线，进行中默认展开（参考 Codex CLI / ChatGPT app）。
-        var timeline = AppAgentActivityTimeline()
+        let timeline = AppAgentActivityTimeline()
         let assistantMessage = ChatMessage(
             role: .assistant,
             text: "",
@@ -534,7 +548,7 @@ extension AppAgentViewController {
 
         // 这一轮的过程区只能写进「发起它的那个会话」的列表里。切走再切回来时列表已经
         // 由 reloadFromSession 重建，旧 Task 若还在跑，写进去的是上一个会话的时间线。
-        let stream = session.sendMessage(trimmed, attachments: attachments)
+        let stream = session.sendMessage(trimmed, attachments: attachments, skillName: skillName)
         // `run` 同步就把任务挂上了，所以这里已经能读到「在跑」，输入栏立刻可以给出停止按钮。
         refreshInputBarRunState()
         let consumerToken = UUID()
@@ -542,37 +556,17 @@ extension AppAgentViewController {
         currentStreamTask = Task { @MainActor [weak self, weak session] in
             for await event in stream {
                 guard !Task.isCancelled, let self, let session,
+                      self.allowsUIUpdates,
                       self.streamConsumerToken == consumerToken,
                       self.currentSession === session else { return }
                 switch event {
-                case .reasoningContent(let delta):
-                    timeline.appendThinking(delta)
-                    self.applyActivity(timeline)
-
-                case .toolCallStarted(let call):
-                    timeline.startTool(
-                        id: call.id,
-                        name: call.name,
-                        argumentsPreview: ChatMessageAssembler.activityDetail(arguments: call.arguments)
-                    )
-                    self.applyActivity(timeline)
-
-                case .toolCallCompleted(let id, let result):
-                    timeline.completeTool(id: id, result: result)
-                    self.applyActivity(timeline)
-
-                case .toolCallFailed(let id, let name, let error):
-                    timeline.failTool(id: id, name: name, message: error.localizedDescription)
-                    self.applyActivity(timeline)
-
-                case .notice(let text):
-                    timeline.appendNotice(text, index: timeline.noticeCount)
-                    self.applyActivity(timeline)
+                case .reasoningContent, .toolCallStarted, .toolCallCompleted, .toolCallFailed, .notice:
+                    // 内容由 Core 累积，消费流只催刷新，重新绑定不需要重建消费者。
+                    self.refreshRunActivity()
 
                 case .completed, .error:
                     // executor 已写回工具往返和 turnRecord。终局统一从记录重建，
                     // 避免 live timeline 与 isStreaming/runStage 的重建互相覆盖。
-                    timeline.finish()
                     self.reloadFromSession(reason: .runningUpdate)
 
                 default:
@@ -581,13 +575,31 @@ extension AppAgentViewController {
             }
             // 流提前断掉（取消 / 释放）时补一次收尾，但同样只在还属于这个会话时写。
             guard !Task.isCancelled, let self, let session,
+                  self.allowsUIUpdates,
+                  self.streamConsumerToken == consumerToken,
                   self.currentSession === session else { return }
             // 流关闭发生在执行器摘掉任务之后：这是「已经不在跑了」最可靠的那一刻。
             self.refreshInputBarRunState()
-            if timeline.isRunning {
-                timeline.finish()
-                self.reloadFromSession(reason: .runningUpdate)
-            }
+            self.reloadFromSession(reason: .runningUpdate)
+        }
+    }
+
+    private func refreshRunActivity(fallback: AppAgentActivityTimeline? = nil) {
+        guard let session = currentSession,
+              let record = session.turnRecord(turnID: session.currentTurnID) else {
+            return
+        }
+        guard !record.isFinished else {
+            reloadFromSession(reason: .runningUpdate)
+            return
+        }
+        if let runtime = session.uiState.runActivity,
+           runtime.turnID == record.turnID, runtime.startedAt == record.startedAt {
+            applyActivity(AppAgentActivityTimeline(activity: runtime))
+        } else if let fallback {
+            applyActivity(fallback)
+        } else {
+            reloadFromSession(reason: .runningUpdate)
         }
     }
 

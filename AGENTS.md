@@ -24,13 +24,18 @@ Demo App 在 `Examples/iOS/AppAgentDemo.xcodeproj`，支持 iOS 和 Mac Catalyst
 ## 架构概览
 
 ```
+AIAgentCentral.default.main  Core 懒建并复用；显式 Agent 不改配置
+
 AIAgent (facade)
   ├── AIAgentProfile         promptBuilders(核心)、identity、memory 配置、工具开关
   ├── modelPolicy: ModelPolicy?  "providerName/modelId" 格式，primary + fallbacks
   ├── toolCentral          ToolCentral (.default 或注入)
   ├── providerCentral      ModelProviderCentral (.default 或注入)
+  ├── hostProfile          HostAppProfile（固定 App 定义）
+  ├── context              AIAgentContext（共享运行时输入，不是进程单例）
   ├── memoryStore          MemoryStore (长期 + 热记忆)
-  ├── sessionManager       AISessionManager → [AISession]
+  ├── sessionManager       AISessionManager → [AISession]；恢复 / 有效实例校验
+  ├── prepareInitialSession()  最后选中有效 → 最近有效 → 首会话（Core 准备）
   └── skillsManager        SkillsManager (技能发现与生命周期)
 
 AISession (单次对话)
@@ -38,14 +43,21 @@ AISession (单次对话)
   ├── modelId: String?         创建时 resolve 的 model id
   ├── agentMask: AIAgentMask?  配置快照 + 弱引用来源 AIAgent（agentMask.agent）
   ├── messages: [AIAgentMessage]
+  ├── context              AISessionContext（会话补充、独立汇报器与默认 Context 引用）
   ├── installedTools       从 toolCentral 创建的 per-session 工具实例
   ├── uiState              SessionUIState (流式文本、错误状态，UI 层通过 onChange 观察)
+  ├── workspace            SessionWorkspace（持久数据，不依赖 UI）
   └── sendMessage(text) → AsyncStream<AIAgentEvent>
         └── LLMExecutor (provider ↔ tool 循环)
               ├── 组装 system prompt + tools
               ├── provider.streamCompletion(modelId:)
               ├── 工具执行 (检查 safetyLevel + delegate 授权)
               └── 循环直到 endTurn 或 maxIterations
+
+AgentUI (@MainActor，UIKit 公开入口，start 返回隐藏)
+  ├── agent / session      只读绑定；try setSession 校验同 Agent 的精确 active 顶层实例
+  ├── show / hide          整套 UI 含小球；setShowMode 不自动唤起隐藏 UI
+  └── workspace            AgentWorkspaceUI（只读；默认 H5，可选 configure(host:)）
 ```
 
 ## 两个 Central — `.default` 模式
@@ -81,19 +93,15 @@ AIAgent.init 接收两者作为参数（默认 `.default`），AISession 通过 
 
 ## System Prompt 组装顺序
 
-`AIAgent.assembleFullSystemPrompt(for:)`:
-1. PromptBuilders (identity 作为 [0]，静态文本或动态闭包)
-2. Memory (热记忆 "# Current Context" + 长期记忆 "# Memory") + `.cacheControl`
-3. Tool prompts ("# Using your tools" — 内置 + 宿主 app toolPrompts 合并)
-4. `.cacheControl`
-5. AISession 级 promptParts
+`LLMExecutor.assembleSystemPrompt(session:tools:)`：固定 Agent/Host 定义 → 工具用法 → `.cacheControl` → Memory/动态规则 → Session Context promptParts。
+事实 Context 单独进入请求消息；首帧全量，后续变化，完整响应后才保留基线与隐藏历史帧。完整契约见 `docs/Context.md`。
 
 ## 内置工具
 
 **自动注册（`AIAgent.registerBuiltInTools()`）**：clarify, memory, todo, file, skill,
 text_to_speech, delegate_task, session, clipboard, haptic, web_fetch, app_user_defaults,
-device_info, host_info, load_tools, app_ui, app_runtime_inspect, screenshot
-（最后三个仅在 `canImport(UIKit)` 时注册）。
+device_info, host_info, load_tools, app_ui, app_runtime_inspect, screenshot, workspace
+（最后四个仅在 `canImport(UIKit)` 时注册）。
 
 **默认宿主桥接**：app_action 由宿主注入 `AppActionProvider` 后自动注册；host file resources
 通过 `FileResourceRegistry` 注入。其他业务 Provider 仍由宿主自行注册。
@@ -132,7 +140,7 @@ H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注�
 
 ### Skills
 - `SkillsManager` actor: 先扫描 metadata，再按需加载 markdown 和 linked resources
-- 一个 `skill` 工具按 catalog → list → load 渐进式暴露能力
+- 普通请求携带有预算的技能摘要，模型按名称 `load`，更多条目可用 `catalog/list` 查询。`session.sendMessage(_:attachments:skillName:)` 把用户选中的正文带入本轮首个请求。
 
 ### Provider
 - `AnthropicProvider`: 内置实现，支持 Anthropic Messages、OpenAI Chat Completions 与 Responses。SSE 流式统一走 `URLSession.bytes`（最低 iOS 15 / macOS 12）。
@@ -141,7 +149,7 @@ H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注�
 - `ConcurrencyLimiter`: actor FIFO 并发控制 (默认 limit=5)
 
 ### UI
-- `AppAgentOverlay` / `AppAgentViewController` (UIKit): overlay 聊天界面，通过 `session.uiState.onChange` 响应式更新；控制器只作为 `AppAgentWindow` 的 root 使用
+- `AgentUI` / `AgentWorkspaceUI` (UIKit)：公开 UI 门面，定制直接经 quickActions / delegate / navigationAccessory；VC/window 是内部实现，不作为宿主 API
 - `ChatMessage` / `ChatMessageCell`: 气泡样式消息
 
 ## 怎么汇报
@@ -181,6 +189,7 @@ AGENTS.md 只留**跨模块、违反就出事**的约定和导航。下面每份
 - `docs/Decisions.md` — `requestDecision` 责任链与决策卡片，continuation 不许漏。
 - `docs/Diagnostics.md` — 落盘日志、诊断包、模拟器能力自检（工具回归的主力手段）。
 - `docs/Dependencies.md` — BODragScroll / BOUIKit 两个兄弟仓的联合开发与发版顺序。
+- `docs/Context.md` — 固定定义、两级动态输入、三种请求角色与缓存边界。改 Profile/Context/请求组装先读。
 - `docs/FileMap.md` — 「我要做 X 就去看 Y」+ 完整文件清单。
 - `docs/Workspace.md` — 会话工作区：数据归会话、SDK 与宿主各管什么、宿主协议、工具与页面 JS、门禁。改 `Sources/UI/Workspace/` 就读它。
 - `docs/SessionHistory.md` / `docs/Providers.md` / `docs/Tools.md` / `docs/Architecture.md` /
@@ -194,6 +203,10 @@ AGENTS.md 只留**跨模块、违反就出事**的约定和导航。下面每份
   终止只走 `TurnJournal` 这一个出口，别自己 yield。→ `docs/TurnLifecycle.md`
 - **一轮的状态只有一个真相来源：`AIAgentTurnRecord`**。不许再从 `uiState` 另读一份拼状态。
   → `docs/TurnLifecycle.md`
+- **Session 是数据，UI 是 UI**：数据随时写入所属 Session，不受前后台或显隐影响；共享 UI 只绑定展示，
+  Bridge 不维护第二份业务真源，前台门禁只保护实际 UI 操作。→ `docs/Workspace.md`
+- **会话创建归 Core**：启动准备与默认选中归 Core，UI 不提供 newSession；`ui.session` 只读，`setSession` 必须是同 Agent 的精确 active 顶层实例。
+  `hide` 不停 run / 删数据，隐藏时改 ShowMode 不唤起；工作区开关只管 UI。→ `docs/UICustomization.md`
 - **wire 层（`AIAgentMessage`）≠ 展示层（`ChatMessage`）**，归属只认 Core 打的 `turnID`，不靠位置猜；
   组装入口只有 `ChatMessageAssembler.assemble(...)` 一个。→ `docs/UILayer.md`
 - **跨重建的 UI 状态（行高、展开态、过程阅读位置）只能挂在稳定身份上**（`turnID` + role，

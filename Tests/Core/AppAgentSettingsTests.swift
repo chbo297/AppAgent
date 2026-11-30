@@ -232,20 +232,20 @@ final class AppAgentSettingsTests: XCTestCase {
         let gate = ReadySignal()
         let preparations = Locked(wrappedValue: 0)
         let agent = makeAgent(profile: .init(
-            additionalPromptBuilders: [PromptBuilder("hold-first-run") { _ in
-                let first = preparations.mutate { count in
-                    count += 1
-                    return count == 1
-                }
-                if first {
-                    entered.fulfill()
-                    await gate.wait()
-                }
-                return nil
-            }],
             autoPersist: false,
             registerBuiltInTools: false
         ))
+        agent.context.promptBuilders = [PromptBuilder("hold-first-run") { _ in
+            let first = preparations.mutate { count in
+                count += 1
+                return count == 1
+            }
+            if first {
+                entered.fulfill()
+                await gate.wait()
+            }
+            return nil
+        }]
         await agent.applyEndpointSettings(validSettings())
         let provider = SettingsCountingProvider()
         await agent.providerCentral.register(name: "host", provider: provider)

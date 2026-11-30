@@ -4,11 +4,24 @@
 //
 //  只改执行它的那个会话的数据。后台会话也能改，切到它时界面才按数据刷新。
 //  插槽里的内容（宿主视图，例如百度地图的子图区）由宿主自己的工具操作。
-//  宿主注册时说明自己有哪些插槽（`AppAgentWorkspaceSlot`），并补一段只属于自己的用法（`hostGuide`）。
+//  SDK 自动注册纯 H5 工具；AgentUI 配置宿主后按 agent 更新插槽描述（`AppAgentWorkspaceSlot`）。
 //
 
-#if canImport(UIKit)
-import UIKit
+import Foundation
+
+/// 宿主声明的一个插槽：名字给模型和数据用（`SessionWorkspace.slots` 的 key），说明给模型看。
+public struct AppAgentWorkspaceSlot: Sendable, Equatable {
+    /// 1-32 个小写字母、数字或下划线，例如 `map`。
+    public let name: String
+
+    /// 这个插槽放的是什么、内容用哪个工具操作，一两句话。
+    public let summary: String
+
+    public init(name: String, summary: String) {
+        self.name = name
+        self.summary = summary
+    }
+}
 
 public struct AppAgentWorkspaceTool: ToolProtocol {
     public let name = "workspace"
@@ -20,12 +33,18 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
 
     static let operations = ["read", "write", "edit", "delete", "set_state", "clear", "show", "hide"]
 
+    /// 原始不可变元数据；重配只换 slots，不从合成后的 usageGuide 反向解析宿主说明。
+    let slots: [AppAgentWorkspaceSlot]
+    let hostGuide: String?
     private let slotNames: [String]
 
     /// - Parameters:
     ///   - slots: 宿主提供的插槽，通常就是 `AppAgentWorkspaceHost.workspaceSlots`；空表示只有 H5 层。
     ///   - hostGuide: 接在通用用法后面的宿主补充说明（`hostApp.invoke` 可调的动作、示例等）。
     public init(slots: [AppAgentWorkspaceSlot] = [], hostGuide: String? = nil) {
+        let slots = Self.validatedSlots(slots)
+        self.slots = slots
+        self.hostGuide = hostGuide
         var description = """
             This conversation's workspace: a custom H5 page shown over the App, for what no existing App page or \
             small change to one can do (layouts, comparisons, interactive panels, demos of a new structure). \
@@ -61,6 +80,51 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         ], required: ["op"])
     }
 
+    /// UI 层安装的实况上报：返回当前可见工作区的 touch / loadFailure / scriptErrors。
+    /// 由 `AgentWorkspaceUI` 启动时安装（Core 不引用 UI，界面只回接这一个 hook）；
+    /// 未安装（无 UI、后台或 macOS）时结果里没有 `live`。
+    @MainActor public static var liveReporter: ((AISession) -> JSONValue?)?
+
+    /// 不可变的 agent 级工具覆盖，只包含描述，不持有 UI、宿主或 Session 数据。
+    /// Core 在创建/恢复/重装工具，以及模型清单合并之后调用本方法。
+    /// 不回写共享 registry，也不丢弃宿主已注册的手册；策略过滤和显式禁用不能被覆盖绕过。
+    static func configuredTools(
+        _ tools: [String: any ToolProtocol],
+        for agent: AIAgent?,
+        policies: [ToolCentral.ToolPolicy]
+    ) -> [String: any ToolProtocol] {
+        guard let original = tools["workspace"] as? AppAgentWorkspaceTool else {
+            return tools
+        }
+        var result = tools
+        let configured: AppAgentWorkspaceTool
+        if let override = agent?.workspaceToolOverride {
+            configured = AppAgentWorkspaceTool(slots: override.slots, hostGuide: override.hostGuide ?? original.hostGuide)
+        } else {
+            configured = original
+        }
+        let surviving = ToolCentral.ToolPolicy.apply(
+            policies, to: Set([configured.name]), groupOf: { _ in
+                configured.group
+            }
+        )
+        if !surviving.contains(configured.name) {
+            result.removeValue(forKey: configured.name)
+        } else {
+            result[configured.name] = configured
+        }
+        return result
+    }
+
+    /// 同一份校验用于 UI 注册和工具 schema；拒绝保留关键字 h5、非法名与重名。
+    static func validatedSlots(_ slots: [AppAgentWorkspaceSlot]) -> [AppAgentWorkspaceSlot] {
+        var seen: Set<String> = []
+        return slots.filter { slot in
+            slot.name != "h5" && SessionWorkspaceLimits.isValidSlotName(slot.name)
+                && seen.insert(slot.name).inserted
+        }
+    }
+
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         arguments["op"]?.stringValue == "read" ? .safe : .moderate
     }
@@ -70,12 +134,6 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
         }
-        let enabled = await MainActor.run {
-            AppAgentWorkspace.shared.isEnabled()
-        }
-        guard op == "read" || enabled else {
-            return .error("workspace is turned off in this app")
-        }
         if op == "read", let path = arguments["path"]?.stringValue {
             guard let text = session.workspace.h5.files[path] else {
                 return .error("no file at \(path)")
@@ -83,17 +141,18 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
             return .json(.object(["path": .string(path), "text": .string(text)]))
         }
         if op != "read" {
+            // 重配与工具表刷新之间的短窗口也只读所属 agent 的元数据，不查询 UI。
+            let configured = session.agentMask?.agent?.workspaceToolOverride ?? self
             do {
                 try session.updateWorkspace { workspace in
-                    try apply(op, arguments: arguments, to: &workspace)
+                    try configured.apply(op, arguments: arguments, to: &workspace)
                 }
             } catch {
                 return .error(error.localizedDescription)
             }
         }
-        let sessionId = session.id
         let live = await MainActor.run {
-            AppAgentWorkspace.shared.liveReport(sessionId: sessionId)
+            Self.liveReporter?(session)
         }
         return .json(Self.overview(session.workspace, live: live))
     }
@@ -201,6 +260,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
             "slots": .object(workspace.slots.mapValues { slot in
                 .object([
                     "shown": .bool(slot.isShown),
+                    "contentKeys": .array(slot.content.keys.sorted().map(JSONValue.string)),
                     "stateKeys": .array(slot.state.keys.sorted().map(JSONValue.string))
                 ])
             })
@@ -271,5 +331,3 @@ extension AppAgentWorkspaceTool {
         - Check live.touch.passesToSlot before telling the user the native view can be dragged.
         """
 }
-
-#endif

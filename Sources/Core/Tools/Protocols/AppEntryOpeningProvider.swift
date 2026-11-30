@@ -1,0 +1,45 @@
+//
+//  AppEntryOpeningProvider.swift
+//  AppAgent
+//
+
+import Foundation
+
+/// Protocol for host apps to expose openable product entries to the agent.
+///
+/// An entry is a product-level destination: opening it may present one page or
+/// start a multi-page flow. Entries belong to the host, not AppAgent's
+/// settings/debug/chat UI. The provider is responsible for this boundary;
+/// entry keys are not an ownership proof.
+public protocol AppEntryOpeningProvider: Sendable {
+    /// List all openable entries (so the LLM knows what's available).
+    func availableEntries() async -> [AppEntry]
+
+    /// Submit a request to open a specific entry.
+    ///
+    /// A normal return means the host accepted/submitted the request. It does not
+    /// confirm that the destination is visible or that the flow has completed.
+    /// Throw when the request cannot be accepted/submitted. Once submitted, do not
+    /// throw solely because presentation is pending or its completion is unknown;
+    /// reporting failure at that point can cause a duplicate request on retry.
+    func openEntry(entryKey: String, parameters: [String: JSONValue]) async throws
+}
+
+/// Describes an openable product entry within the host app.
+public struct AppEntry: Sendable {
+    /// Entry identifier (e.g., "home", "profile", "order_detail").
+    public let key: String
+    /// Human-readable entry name.
+    public let name: String
+    /// Human-readable description for the LLM.
+    public let description: String
+    /// Accepted parameters as a JSON Schema; nil when the entry takes no parameters.
+    public let parameterSchema: Tool.Schema?
+
+    public init(key: String, name: String, description: String, parameterSchema: Tool.Schema? = nil) {
+        self.key = key
+        self.name = name
+        self.description = description
+        self.parameterSchema = parameterSchema
+    }
+}

@@ -8,7 +8,7 @@ import UIKit
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     var hostWindow: UIWindow?
-    var openAPPOverlay: AppAgentOverlay?
+    var agentUI: AgentUI?
     var regionDebugOverlay: AppAgentRegionDebugOverlay?
     var agent: AIAgent?
 
@@ -17,7 +17,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
-        guard let windowScene = scene as? UIWindowScene else { return }
+        guard let windowScene = scene as? UIWindowScene else {
+            return
+        }
 
         Logger.isEnabled = true
         Logger.minimumLevel = .debug
@@ -33,6 +35,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // 样例对话同样是无模型跑法，别让「未配置 API Key」的弹窗盖住要看的面板。
         let showsSampleConversation =
             ProcessInfo.processInfo.arguments.contains("-show-sample-conversation")
+            || ProcessInfo.processInfo.arguments.contains("-show-quick-actions")
 
         // 1) Host app's own window (any normal iOS app would do this).
         let host = UIWindow(windowScene: windowScene)
@@ -43,7 +46,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         DemoAgentHolder.hostTabBarController = tabs
 
         // 2) SDK chat UI – mounted in its own independent overlay window.
-        Task { @MainActor in
+        Task { @MainActor [tabs] in
             // 用户在会话列表的「设置」里填写自己的接口地址、API Key 并选择模型。
             // 未保存配置时保持为空，由 SDK 的统一校验拒绝未完成的配置。
             let settings = AppAgentSettingsStore.loadOrDefault()
@@ -72,30 +75,65 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             )
             self.agent = agent
 
-            // Restore sessions persisted from a previous launch so conversation
-            // history survives the app being killed.
-            try? await agent.restoreAll()
-
-            let overlay: AppAgentOverlay
-            if let latest = agent.allSessions.first {
-                // Resume the most recently updated restored session.
-                overlay = AppAgentOverlay.attach(in: windowScene)
-                overlay.bind(agent: agent, sessionId: latest.id)
-                DemoAgentHolder.currentSessionId = latest.id
-            } else {
-                // Fresh install / no history — create a new session.
-                overlay = await AppAgentOverlay.start(in: windowScene, agent: agent)
-                DemoAgentHolder.currentSessionId = agent.allSessions.first?.id
+            // Core 负责恢复历史和默认选择；UI 启动后保持隐藏，由 App 决定何时展示。
+            let ui: AgentUI
+            do {
+                ui = try await AgentUI.start(in: windowScene, agent: agent)
+            } catch {
+                showAlert(on: tabs, title: "会话恢复失败", message: error.localizedDescription)
+                return
             }
+            DemoAgentHolder.currentSessionId = ui.session?.id
             DemoAgentHolder.agent = agent
-            self.openAPPOverlay = overlay
+            self.agentUI = ui
+
+            // App 注入自己的入口；图标闭包只有在菜单行展示时才调用，设置仍由 AppAgent 自己追加。
+            ui.quickActions = [
+                AppAgentQuickAction(
+                    title: "首页",
+                    imageProvider: {
+                        UIImage(systemName: "house")
+                    },
+                    handler: { [weak tabs] _ in
+                        tabs?.selectedIndex = 0
+                    }
+                ),
+                AppAgentQuickAction(
+                    title: "个人页面",
+                    imageProvider: {
+                        UIImage(systemName: "person.crop.circle")
+                    },
+                    handler: { [weak tabs] _ in
+                        tabs?.selectedIndex = 2
+                    }
+                )
+            ]
+            ui.show()
 
             #if DEBUG
             // 比 AppAgent overlay 再高一层的调试窗口：👻 按钮里可以开关三类响应区域的边框。
             self.regionDebugOverlay = AppAgentRegionDebugOverlay.attach(
                 in: windowScene,
-                target: overlay.viewController
+                target: ui
             )
+
+            // `-show-quick-actions`：不经长按直接弹出小球的快捷操作，截图验观感。
+            // 默认收起态、选中锚点行；`-quick-actions-expanded` 看展开态，`-quick-actions-highlight N` 选中第 N 项。
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-show-quick-actions") {
+                ui.show()
+                let highlightIndex = arguments.firstIndex(of: "-quick-actions-highlight")
+                    .flatMap { index in
+                        arguments.indices.contains(index + 1) ? Int(arguments[index + 1]) : nil
+                    } ?? 0
+                let collapsed = !arguments.contains("-quick-actions-expanded")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    ui.viewController.debugShowQuickActions(
+                        collapsed: collapsed,
+                        highlightedIndex: highlightIndex
+                    )
+                }
+            }
             #endif
 
             if isSelfCheck {
@@ -110,10 +148,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                let sessionId = DemoAgentHolder.currentSessionId,
                let session = agent.allSessions.first(where: { $0.id == sessionId }) {
                 SampleConversation.install(into: session)
-                overlay.show()
+                ui.show()
                 // show() 之后视图才加载完，列表内容要再灌一次才拿得到。
                 DispatchQueue.main.async {
-                    overlay.viewController.reloadFromSession(forceScrollToBottom: true, reason: .browsing)
+                    ui.viewController.reloadFromSession(forceScrollToBottom: true, reason: .browsing)
                 }
                 // 可叠加 -focus-sample-activity / -expand-sample-activity 检查过程区。
                 // 只做程序化定位，不替代真实触摸的命中验证。
@@ -121,7 +159,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if expandsActivity || ProcessInfo.processInfo.arguments.contains("-focus-sample-activity") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                         SampleConversation.focusActivity(
-                            in: overlay.viewController, expanded: expandsActivity
+                            in: ui.viewController, expanded: expandsActivity
                         )
                     }
                 }
@@ -133,8 +171,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             if ProcessInfo.processInfo.arguments.contains("-show-decision-card"),
                let sessionId = DemoAgentHolder.currentSessionId,
                let session = agent.allSessions.first(where: { $0.id == sessionId }) {
-                overlay.show()
-                overlay.viewController.debugPresentDecision(
+                ui.show()
+                ui.viewController.debugPresentDecision(
                     .privateNetworkAccess(host: "10.0.0.5",
                                           url: "http://10.0.0.5/admin/api/users"),
                     on: session,

@@ -26,6 +26,13 @@ public final class AIAgent: @unchecked Sendable {
     @Locked
     public var profile: AIAgentProfile
 
+    /// Fixed host-app definition, snapshotted when building a mask.
+    @Locked
+    public var hostProfile: HostAppProfile
+
+    /// Shared runtime inputs. Masks never copy these into their fixed configuration.
+    public let context: AIAgentContext
+
     /// Tool filtering policy applied to all sessions created by this agent.
     /// Combined with session-level toolPolicy when resolving available tools.
     @Locked
@@ -34,6 +41,10 @@ public final class AIAgent: @unchecked Sendable {
     /// Tool central for this agent. Defaults to `.default` if not overridden at init.
     @Locked
     public var toolCentral: ToolCentral
+
+    /// UI 扩展提供的不可变工具描述，限定到本 Agent，不污染共享 registry。
+    @Locked
+    var workspaceToolOverride: AppAgentWorkspaceTool? = nil
 
     /// Model selection policy for this agent (e.g., primary + fallbacks in "providerName/modelId" format).
     /// If nil, falls back to providerCentral.resolveDefault().
@@ -53,6 +64,8 @@ public final class AIAgent: @unchecked Sendable {
 
     /// AISession lifecycle manager.
     public let sessionManager: AISessionManager
+
+    private let sessionSelectionStore: any SessionSelectionStore
 
     /// Memory store coordinating long-term and hot memory.
     public let memoryStore: MemoryStore
@@ -85,6 +98,7 @@ public final class AIAgent: @unchecked Sendable {
     public func buildMask() -> AIAgentMask {
         AIAgentMask(
             profile: self.profile,
+            hostProfile: self.hostProfile,
             toolPolicy: self.toolPolicy,
             toolCentral: self.toolCentral,
             agent: self
@@ -99,15 +113,20 @@ public final class AIAgent: @unchecked Sendable {
     /// - Parameters:
     ///   - id: Unique identifier (the name in AIAgentCentral).
     ///   - profile: AIAgent profile (prompts, identity, memory, tool settings).
+    ///   - hostProfile: Fixed host-app definition. Default: the main Bundle's App name.
+    ///   - context: Shared runtime inputs retained by reference. Default: a new empty context.
     ///   - toolCentral: Tool registry for this agent. Default: `.default`.
     ///   - providerCentral: Provider registry for this agent. Default: `.default`.
     ///   - modelPolicy: Model selection policy (primary + fallbacks). Default: nil.
     ///   - memoryStorage: Storage backend for long-term memory. Default: FileMemoryStorage.
     ///   - sessionStorage: Storage backend for session persistence. Default: FileSessionStorage.
+    ///   - sessionSelectionStore: Last selected session preference, keyed by agent ID.
     ///   - skillsManager: Skills manager. Default: auto-configured.
     init(
         id: String,
         profile: AIAgentProfile = AIAgentProfile(),
+        hostProfile: HostAppProfile = .fromBundle(),
+        context: AIAgentContext = AIAgentContext(),
         toolCentral: ToolCentral = .`default`,
         providerCentral: ModelProviderCentral = .`default`,
         modelPolicy: ModelPolicy? = nil,
@@ -116,10 +135,13 @@ public final class AIAgent: @unchecked Sendable {
         sessionStorage: any SessionStorage = FileSessionStorage(),
         skillsManager: SkillsManager = SkillsManager(),
         appActionProvider: (any AppActionProvider)? = nil,
-        hostInfoProvider: (any HostInfoProvider)? = nil
+        hostInfoProvider: (any HostInfoProvider)? = nil,
+        sessionSelectionStore: any SessionSelectionStore = UserDefaultsSessionSelectionStore()
     ) {
         self.id = id
         self._profile = Locked(wrappedValue: profile)
+        self._hostProfile = Locked(wrappedValue: hostProfile)
+        self.context = context
         self._toolCentral = Locked(wrappedValue: toolCentral)
         self._providerCentral = Locked(wrappedValue: providerCentral)
         self._modelPolicy = Locked(wrappedValue: modelPolicy)
@@ -128,6 +150,7 @@ public final class AIAgent: @unchecked Sendable {
         self._delegate = WeakLocked(wrappedValue: nil)
         self.memoryStore = MemoryStore(config: profile.memoryConfig, storage: memoryStorage)
         self.sessionManager = AISessionManager(storage: sessionStorage)
+        self.sessionSelectionStore = sessionSelectionStore
         self.skillsManager = skillsManager
         self.appActionProvider = appActionProvider
         self.hostInfoProvider = hostInfoProvider
@@ -227,7 +250,7 @@ public final class AIAgent: @unchecked Sendable {
 
         // Phase 2: Unified progressive skill tool
         if !disabled.contains("skill") {
-            await toolCentral.register(SkillTool(manager: skillsManager))
+            await toolCentral.register(SkillTool())
         }
 
         // Host action bridge. The provider is host-owned, while the tool
@@ -287,12 +310,51 @@ public final class AIAgent: @unchecked Sendable {
         if !disabled.contains("screenshot") {
             await toolCentral.register(ScreenshotTool())
         }
+        if !disabled.contains("workspace") {
+            await toolCentral.register(AppAgentWorkspaceTool())
+        }
         #endif
 
         Logger.info("AIAgent", "registerBuiltInTools: registered built-in tools (disabled: \(disabled))")
     }
 
     // MARK: - AISession Convenience
+
+    /// Restore once, then atomically select the last selected active session, the most recent
+    /// active session, or a first session. Concurrent starts cannot publish duplicate first sessions.
+    /// This does not activate UI; ordinary createSession remains independent of selection.
+    public func prepareInitialSession() async throws -> AISession {
+        try Task.checkCancellation()
+        await ensureReady()
+        while true {
+            try Task.checkCancellation()
+            let result = try await sessionManager.prepareInitialSession(selectionStore: sessionSelectionStore)
+            if result.created {
+                delegate?.aiAgent(self, didCreateSession: result.session)
+            }
+            try Task.checkCancellation()
+
+            // A lifecycle operation or explicit selection may win after the queued operation
+            // completes. Do not return an archived instance or overwrite that newer selection.
+            if let selected = lastSelectedSession {
+                return selected
+            }
+            if sessionManager.isActive(result.session) {
+                return result.session
+            }
+        }
+    }
+
+    /// Remember a selection only if this is the exact active instance owned by this agent.
+    @discardableResult
+    public func recordSelectedSession(_ session: AISession) -> Bool {
+        sessionManager.recordSelectedSession(session, selectionStore: sessionSelectionStore)
+    }
+
+    /// The persisted selection if it still refers to an active session. No UI shadow state.
+    public var lastSelectedSession: AISession? {
+        sessionManager.lastSelectedSession(selectionStore: sessionSelectionStore)
+    }
 
     /// Create a new session.
     @discardableResult
@@ -326,21 +388,14 @@ public final class AIAgent: @unchecked Sendable {
         return session
     }
 
-    /// Restore all sessions from storage.
+    /// Restore sessions once per agent lifetime. Failed loads remain retryable.
     public func restoreAll() async throws {
         // 恢复会话时会从 toolCentral 解析工具表。内置工具的注册是 init 里丢出去的
         // 异步 Task，若不等就绪就解析，拿到的是「注册到一半」的残缺工具集（注册顺序
         // 靠后的 web_fetch / screenshot 会缺），而模型看到的清单是实时全集，于是
         // 出现「清单里有、执行时 Tool not found」。所以必须先等就绪。
         await ensureReady()
-        try await sessionManager.restoreAll()
-        // 会话都在内存里了，顺手清一次没人引用的暂存附件；放后台，不拖启动。
-        if let workspaceRoot = profile.fileResources.descriptor(for: "agent://workspace")?.rootURL {
-            let manager = sessionManager
-            Task.detached(priority: .utility) {
-                await manager.sweepStagedAttachments(workspaceRoot: workspaceRoot)
-            }
-        }
+        _ = try await sessionManager.restoreAllIfNeeded()
     }
 
     /// Compatibility alias for recoverable archive. Never permanently deletes history.

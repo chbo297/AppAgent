@@ -20,6 +20,7 @@ public enum AIAgentMessageType: String, Sendable, Codable {
     case hostState = "host_state"
     case hostStateChange = "host_state_change"
     case hostEvent = "host_event"
+    case context
 }
 
 public enum AIAgentMessageSource: String, Sendable, Codable {
@@ -411,7 +412,7 @@ public struct AIAgentMessage: Sendable, Codable {
             return .tool
         case .hostState, .hostStateChange:
             return .host
-        case .hostEvent:
+        case .hostEvent, .context:
             return .app
         }
     }
@@ -424,7 +425,7 @@ public struct AIAgentMessage: Sendable, Codable {
             return .normal
         case .hostEvent:
             return .collapsed
-        case .toolCall, .toolResult, .hostState, .hostStateChange:
+        case .toolCall, .toolResult, .hostState, .hostStateChange, .context:
             return .hidden
         }
     }

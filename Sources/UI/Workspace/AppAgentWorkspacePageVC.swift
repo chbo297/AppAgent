@@ -2,7 +2,7 @@
 //  AppAgentWorkspacePageVC.swift
 //  AppAgent — 工作区页面：H5 在上，需要时下面垫宿主的插槽视图
 //
-//  只由 `AppAgentWorkspace` 创建和驱动，宿主不直接接触。
+//  只由 `AgentWorkspaceUI` 延迟创建和驱动，宿主不直接接触。
 //
 
 #if canImport(UIKit)
@@ -60,27 +60,34 @@ private final class AppAgentWorkspaceBridgeHandler: NSObject, WKScriptMessageHan
     }
 }
 
-/// 工作区页面：全局只有一个，哪个会话在前台就按哪个会话的数据显示。
-/// 上层 H5、下层宿主的插槽视图，两层按数据各自显示或隐藏。只由 `AppAgentWorkspace` 驱动。
+/// 工作区页面：每个 AgentUI 保留一个，哪个会话在前台就按哪个会话的数据显示。
+/// 上层 H5、下层宿主的插槽视图，两层按数据各自显示或隐藏。只由 `AgentWorkspaceUI` 驱动。
 final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
-    /// 正在显示的页面，就是会话 id。没有显示时为 nil。
-    private(set) var pageId: String?
+    /// 页面绑定的数据所有者；隐藏不解除，文档被替换或释放后不再接收旧来源。
+    private var session: AISession?
+    var pageId: String? {
+        session?.id
+    }
+
+    func isBound(to session: AISession?) -> Bool {
+        session != nil && self.session === session
+    }
     var onCollapse: (() -> Void)?
 
-    /// 页面自己写了一条状态（value 为 nil 表示删掉）。
-    var onStateChange: ((String, String, String?) -> Void)?
     weak var host: AppAgentWorkspaceHost?
-    weak var workspace: AppAgentWorkspace?
+    weak var workspace: AgentWorkspaceUI?
 
-    /// 插槽视图：有插槽显示时才挂在本页，隐藏或离开前台就摘下（每个插槽名全局一个视图）。
+    /// 插槽视图：有插槽显示时才挂在本页，隐藏或离开前台就摘下（每个 AgentUI 每个插槽名一个视图）。
     private(set) var slotView: (any AppAgentWorkspaceSlotView)?
 
     /// 挂着的插槽名。
     private(set) var slotName: String?
 
     /// 插槽视图当前绑定的页面；和 `pageId` 不同时要重新 bind。
-    private var slotPageId: String?
+    private var slotSession: AISession?
+    private var boundSlotContent: [String: String] = [:]
+    private var boundSlotState: [String: String] = [:]
 
     /// 左上角的收起按钮，与对话面板顶栏的工作区开关是同一个 SDK 控件，两处长得一样。
     private let toggleButton = AppAgentPageToggleButton(style: .floating)
@@ -94,7 +101,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 页面眼里的状态：页面自己写的先记在这里，回写的数据再到达时不重复通知页面。
     private var pageState: [String: String] = [:]
     private var isWorkspaceActive = false
-    private var isPageReady = false
+    private(set) var isPageReady = false
 
     /// 正在执行的页面动作；同一时间只跑一个。token 区分新旧动作，超时或宿主返回时只认当前这个。
     private var actionInFlight = false
@@ -175,10 +182,18 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         slotView.view.frame = target
     }
 
-    /// 按一份工作区数据显示。内容没变就不重新加载 WebView；换了页面或内容才重载。
-    func render(pageId: String, workspace data: SessionWorkspace, fallbackTitle: String) throws {
+    /// 当前 Session 是唯一数据源。隐藏或后台写入不依赖本页面；重新绑定时读最新数据。
+    func render(session: AISession) throws {
         loadViewIfNeeded()
-        let source = RenderSource(workspace: data, fallbackTitle: fallbackTitle)
+        let pageChanged = session !== self.session
+        if pageChanged {
+            detachSlotView()
+            releaseWebView()
+            self.session = session
+        }
+        let data = session.workspace
+        let shownSlot = workspace?.displayableSlotName(in: data)
+        let source = RenderSource(workspace: data, fallbackTitle: session.title, hasSlot: shownSlot != nil)
 
         // 会话数据改的时候已整体校验过；只是状态变了（页面 setState、插槽回写）时文件没动，
         // 沿用上次的内容，不重新整份校验和复制。
@@ -186,12 +201,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         if let content, source == renderedSource {
             next = content
         } else {
-            next = try AppAgentWorkspaceH5Content(workspace: data, fallbackTitle: fallbackTitle)
+            next = try AppAgentWorkspaceH5Content(workspace: data, fallbackTitle: session.title, hasSlot: shownSlot != nil)
         }
-        let pageChanged = pageId != self.pageId
-        self.pageId = pageId
-        if let name = data.shownSlot {
-            try attachSlotView(named: name, state: data.slots[name]?.state ?? [:])
+        if let name = shownSlot {
+            try attachSlotView(named: name, content: data.slots[name]?.content ?? [:], state: data.slots[name]?.state ?? [:])
         } else {
             detachSlotView()
         }
@@ -217,10 +230,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         let hasSlot: Bool
         let files: [String: String]
 
-        init(workspace: SessionWorkspace, fallbackTitle: String) {
+        init(workspace: SessionWorkspace, fallbackTitle: String, hasSlot: Bool) {
             title = workspace.title
             self.fallbackTitle = fallbackTitle
-            hasSlot = workspace.shownSlot != nil
+            self.hasSlot = hasSlot
             files = workspace.h5.files
         }
     }
@@ -270,31 +283,38 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func pushState(_ state: [String: String]) {
-        pageState = state
         guard isPageReady, let webView,
               let data = try? JSONEncoder().encode(state),
               let json = String(data: data, encoding: .utf8) else {
             return
         }
         webView.evaluateJavaScript("window.__appAgentWorkspaceState(\(json));", completionHandler: nil)
+        pageState = state
     }
 
-    /// 把这个插槽的视图挂到本页，并按本页数据 bind；已经绑着本页就不动（避免重置用户刚拖的视野）。
-    private func attachSlotView(named name: String, state: [String: String]) throws {
-        guard let pageId, let workspace else {
+    /// Bind on page or dictionary changes; unrelated H5 updates leave the slot alone.
+    private func attachSlotView(named name: String, content: [String: String], state: [String: String]) throws {
+        guard let session, let workspace else {
             throw AppAgentWorkspaceH5Error.invalid("the slot layer needs a host view, but no workspace host is installed")
         }
         if slotName != name {
             detachSlotView()
         }
         let slot = try slotView ?? workspace.sharedSlotView(named: name)
-        if slotPageId != pageId {
-            if slotPageId != nil {
+        if slotSession !== session || boundSlotContent != content || boundSlotState != state {
+            if let slotSession, slotSession !== session {
                 slot.unbind()
             }
-            slotPageId = nil
-            try slot.bind(pageId: pageId, state: state)
-            slotPageId = pageId
+            slotSession = nil
+            do {
+                try slot.bind(session: session, content: content, state: state)
+            } catch {
+                slot.unbind()
+                throw error
+            }
+            slotSession = session
+            boundSlotContent = content
+            boundSlotState = state
         }
         if slot.view.superview !== canvas {
             slot.view.translatesAutoresizingMaskIntoConstraints = true
@@ -314,10 +334,12 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         slotView = nil
         slotName = nil
-        if slotPageId != nil {
+        if slotSession != nil {
             slot.unbind()
         }
-        slotPageId = nil
+        slotSession = nil
+        boundSlotContent = [:]
+        boundSlotState = [:]
         if slot.view.superview === canvas {
             slot.view.removeFromSuperview()
         }
@@ -330,7 +352,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         isWorkspaceActive = active
         webView?.isUserInteractionEnabled = active
         if !active {
-            view.endEditing(true)
+            viewIfLoaded?.endEditing(true)
         }
         invalidateLayout()
     }
@@ -346,7 +368,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         deactivate()
         releaseWebView()
         content = nil
-        pageId = nil
+        session = nil
     }
 
     func receiveBridgeMessage(_ message: WKScriptMessage) {
@@ -357,13 +379,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
               let body = message.body as? [String: Any],
               body["documentID"] as? String == schemeHandler?.documentID,
               let type = body["type"] as? String else {
-            return
-        }
-        guard isWorkspaceActive, isPageReady, canHandleBridgeMessage() else {
-            // 页面在等 invoke 的结果，不回就一直占着「同一时间只跑一个」；send 不等结果，直接丢掉。
-            if type == "invoke", let callID = Self.integer(body["callID"]) {
-                deliverInvokeResult(callID: callID, output: .error("workspace is not active"))
-            }
             return
         }
         if type == "setState" {
@@ -377,7 +392,17 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         if type == "ready" {
-            syncLayoutToWebView()
+            if isPageReady, let session {
+                pushState(session.workspace.h5.state)
+                syncLayoutToWebView()
+            }
+            return
+        }
+        guard isWorkspaceActive, isPageReady, canHandleBridgeMessage() else {
+            // 页面在等 invoke 的结果，不回就一直占着「同一时间只跑一个」；send 不等结果，直接丢掉。
+            if type == "invoke", let callID = Self.integer(body["callID"]) {
+                deliverInvokeResult(callID: callID, output: .error("workspace is not active"))
+            }
             return
         }
         if type == "invoke" || type == "send" {
@@ -469,6 +494,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         isPageReady = true
+        if let session {
+            pushState(session.workspace.h5.state)
+        }
         invalidateLayout()
     }
 
@@ -536,10 +564,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     /// 要求该会话仍在前台、会话内容可见。
     private func canHandleBridgeMessage() -> Bool {
-        guard let pageId else {
+        guard let session else {
             return false
         }
-        return workspace?.canAffectHostUI(sessionId: pageId) == true
+        return workspace?.isEnabled == true && workspace?.canAffectHostUI(session: session) == true
     }
 
     /// `invoke` 等宿主返回的上限；超时回失败并放开「同一时间只跑一个」。`send` 不等返回，不受它限制。
@@ -566,7 +594,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             reject("another invoke is running")
             return
         }
-        guard let name = body["tool"] as? String, let host, host.workspaceCanPerformPageAction(name) else {
+        guard let name = body["tool"] as? String, let host,
+              host.workspaceIsEnabled(), host.workspaceCanPerformPageAction(name) else {
             reject("\(kind) tool is not allowed on this page")
             return
         }
@@ -579,29 +608,56 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let callLabel = callID.map(String.init) ?? "-"
         Logger.info("AppAgentWorkspace", "page \(kind) \(name) call=\(callLabel)")
+        guard let actionSession = session else {
+            reject("workspace session is gone")
+            return
+        }
+        let documentID = schemeHandler?.documentID
         if host.workspacePageActionHidesWorkspace(name) {
             onCollapse?()
         }
         guard waitsForResult, let callID else {
-            Task { @MainActor [weak host] in
-                _ = await host?.workspacePerformPageAction(name, params: params)
+            Task { @MainActor [weak self, weak host] in
+                guard let self, let host, self.canStartPageAction(
+                    name, host: host, session: actionSession, documentID: documentID
+                ) else {
+                    return
+                }
+                _ = await host.workspacePerformPageAction(name, params: params)
             }
             return
         }
         actionInFlight = true
         actionToken &+= 1
         let token = actionToken
-        let documentID = schemeHandler?.documentID
         Task { @MainActor [weak self, weak host] in
-            let output = await host?.workspacePerformPageAction(name, params: params)
-                ?? .error("workspace host is gone")
-            self?.finishPageAction(token: token, documentID: documentID, callID: callID, output: output)
+            guard let self else {
+                return
+            }
+            guard let host, self.canStartPageAction(
+                name, host: host, session: actionSession, documentID: documentID
+            ) else {
+                self.finishPageAction(token: token, documentID: documentID, callID: callID,
+                                      output: .error("workspace is no longer active"))
+                return
+            }
+            let output = await host.workspacePerformPageAction(name, params: params)
+            self.finishPageAction(token: token, documentID: documentID, callID: callID, output: output)
         }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.pageActionTimeout)
             self?.finishPageAction(token: token, documentID: documentID, callID: callID,
                                    output: .error("invoke timed out after 12 s"))
         }
+    }
+
+    /// 从 JS 消息排队到 MainActor 执行前重验所属 Session/文档/宿主，避免隐藏或换会话后才启动动作。
+    /// 动作主动收起工作区不改变会话内容的前台资格，已开始的异步动作由宿主负责后续门禁。
+    private func canStartPageAction(_ name: String, host: AppAgentWorkspaceHost,
+                                    session: AISession, documentID: String?) -> Bool {
+        self.session === session && self.host === host && documentID != nil
+            && schemeHandler?.documentID == documentID && canHandleBridgeMessage()
+            && host.workspaceIsEnabled() && host.workspaceCanPerformPageAction(name)
     }
 
     /// 宿主返回或超时，先到的那个生效。结果只回给发起调用的那份文档，页面已重载就不回。
@@ -638,9 +694,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.evaluateJavaScript("window.__appAgentInvokeResult(\(callID), \(json));", completionHandler: nil)
     }
 
-    /// 页面写了一条状态：先记在页面眼里的状态，再交给数据的主人（会话）。
+    /// 页面写入先提交到绑定 Session；页面缓存只反映通过校验的状态。
     private func receiveState(key: Any?, value: Any?) {
-        guard let pageId,
+        guard let session,
               let key = key as? String, !key.isEmpty, key.utf8.count <= 256 else {
             return
         }
@@ -648,13 +704,16 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard text != nil || value is NSNull else {
             return
         }
-        var next = pageState
-        next[key] = text
-        guard SessionWorkspaceLimits.stateBytes(next) <= SessionWorkspaceLimits.maximumStateBytes else {
-            return
+        do {
+            try session.updateH5State([key: text])
+            pageState[key] = text
+            if pageState != session.workspace.h5.state {
+                pushState(session.workspace.h5.state)
+            }
+        } catch {
+            Logger.warning("AppAgentWorkspace", "page state rejected: \(error.localizedDescription)")
+            pushState(session.workspace.h5.state)
         }
-        pageState = next
-        onStateChange?(pageId, key, text)
     }
 
     @objc private func keyboardChanged(_ notification: Notification) {
@@ -695,6 +754,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func releaseWebView() {
+        actionToken &+= 1
+        actionInFlight = false
         guard let webView else {
             return
         }

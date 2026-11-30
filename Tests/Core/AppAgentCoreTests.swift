@@ -3,6 +3,19 @@ import XCTest
 
 final class AppAgentCoreTests: XCTestCase {
 
+    func testToolTimeoutCanAlwaysBeScheduled() {
+        var policy = AIAgentExecutionPolicy()
+        let defaultDeadline = policy.toolTimeoutNanoseconds
+        for invalid in [-1.0, Double.infinity, Double.nan, Double.greatestFiniteMagnitude] {
+            policy.toolTimeout = invalid
+            XCTAssertEqual(policy.toolTimeoutNanoseconds, defaultDeadline)
+        }
+        policy.toolTimeout = 0
+        XCTAssertEqual(policy.toolTimeoutNanoseconds, 0)
+        policy.toolTimeout = 0.25
+        XCTAssertEqual(policy.toolTimeoutNanoseconds, 250_000_000)
+    }
+
     // MARK: - JSONValue
 
     func testJSONValueCodableRoundTrip() throws {
@@ -1824,7 +1837,7 @@ final class AppAgentCoreTests: XCTestCase {
         let config = AIAgentProfile(identity: "Test")
         XCTAssertEqual(config.identity, "Test")
         XCTAssertEqual(config.promptBuilders.count, 1) // identity as promptBuilders[0]
-        XCTAssertTrue(config.messageContextProviders.isEmpty)
+        XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
         XCTAssertEqual(config.maxIterations, 70)
         XCTAssertTrue(config.autoPersist)
         XCTAssertTrue(config.memoryConfig.longTermEnabled)
@@ -1832,41 +1845,34 @@ final class AppAgentCoreTests: XCTestCase {
 
     // MARK: - MessageContextFormatter
 
-    func testMessageContextFormatterWithEntries() {
+    func testMessageContextFormatterWithEntries() throws {
         let entries = [
             MessageContextEntry(label: "Current time", value: "2026-04-11T14:30:00.000Z"),
             MessageContextEntry(label: "User location", value: "Tokyo, Japan")
         ]
-        let result = MessageContextFormatter.format(entries: entries, userText: "What's the weather?")
-
-        let expected = """
-        --- CONTEXT ENTRY BEGIN ---
-        Current time: 2026-04-11T14:30:00.000Z
-        --- CONTEXT ENTRY END ---
-
-        --- CONTEXT ENTRY BEGIN ---
-        User location: Tokyo, Japan
-        --- CONTEXT ENTRY END ---
-
-        --- USER MESSAGE BEGIN ---
-        What's the weather?
-        --- USER MESSAGE END ---
-        """
-        XCTAssertEqual(result, expected)
+        let result = try XCTUnwrap(MessageContextFormatter.message(
+            .init(scopes: ["agent": entries]), previous: nil, turnID: 1
+        ))
+        XCTAssertEqual(result.messageType, .context)
+        XCTAssertEqual(result.displayPolicy, .hidden)
+        XCTAssertFalse(result.opensTurn)
+        XCTAssertTrue(result.text.contains("context_state"))
+        XCTAssertTrue(result.text.contains("Tokyo, Japan"))
     }
 
     func testMessageContextFormatterNoEntries() {
-        let result = MessageContextFormatter.format(entries: [], userText: "Hello")
-        XCTAssertEqual(result, "Hello", "Should return raw text when no context entries")
+        let result = MessageContextFormatter.message(.init(scopes: [:]), previous: nil, turnID: 1)
+        XCTAssertNil(result)
     }
 
-    func testMessageContextFormatterSingleEntry() {
+    func testMessageContextFormatterSingleEntry() throws {
         let entries = [MessageContextEntry(label: "Current time", value: "2026-04-11")]
-        let result = MessageContextFormatter.format(entries: entries, userText: "Hi")
-
-        XCTAssertTrue(result.hasPrefix("--- CONTEXT ENTRY BEGIN ---"))
-        XCTAssertTrue(result.contains("Current time: 2026-04-11"))
-        XCTAssertTrue(result.contains("--- USER MESSAGE BEGIN ---\nHi\n--- USER MESSAGE END ---"))
+        let before = MessageContextSnapshot(scopes: ["session": entries])
+        XCTAssertNil(MessageContextFormatter.message(before, previous: before, turnID: 1))
+        let after = MessageContextSnapshot(scopes: ["session": []])
+        let result = try XCTUnwrap(MessageContextFormatter.message(after, previous: before, turnID: 1))
+        XCTAssertTrue(result.text.contains("context_change"))
+        XCTAssertTrue(result.text.contains("\"session\":[]"))
     }
 
     // MARK: - BuiltInMessageContext
@@ -2118,7 +2124,11 @@ final class AppAgentCoreTests: XCTestCase {
             name: "test",
             profile: AIAgentProfile(
                 identity: "Test",
-                additionalPromptBuilders: [PromptBuilder("controlled-run-order") { session in
+                autoPersist: false,
+                registerBuiltInTools: false
+            ),
+            context: AIAgentContext(
+                promptBuilders: [PromptBuilder("controlled-run-order") { session in
                     if session.currentTurnID == 1 {
                         firstEntered.fulfill()
                         await firstGate.wait()
@@ -2127,9 +2137,7 @@ final class AppAgentCoreTests: XCTestCase {
                         await secondGate.wait()
                     }
                     return nil
-                }],
-                autoPersist: false,
-                registerBuiltInTools: false
+                }]
             ),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/fixed-model"),

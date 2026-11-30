@@ -17,28 +17,29 @@ public extension AppAgentEndpointSettings {
         }
         let settings = normalized
 
-        // 保序分组：protocol -> [modelId]
+        // 保序分组：protocol -> [模型引用及其能力声明]
         var order: [APIProtocol] = []
-        var grouped: [APIProtocol: [String]] = [:]
+        var grouped: [APIProtocol: [AppAgentModelRef]] = [:]
         for ref in settings.enabledModels {
             if grouped[ref.apiProtocol] == nil {
                 grouped[ref.apiProtocol] = []
                 order.append(ref.apiProtocol)
             }
-            grouped[ref.apiProtocol]?.append(ref.modelId)
+            grouped[ref.apiProtocol]?.append(ref)
         }
 
         return order.compactMap { proto in
-            guard let ids = grouped[proto], !ids.isEmpty else {
+            guard let refs = grouped[proto], !refs.isEmpty else {
                 return nil
             }
-            let specs = ids.map { id in
+            let specs = refs.map { ref in
                 ModelSpec(
-                    id: id,
+                    id: ref.modelId,
                     reasoning: false,
                     inputModalities: ["text"],
                     contextWindow: contextWindow,
-                    maxTokens: maxTokens
+                    maxTokens: maxTokens,
+                    supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching
                 )
             }
             let provider = AnthropicProvider(
@@ -68,6 +69,12 @@ public extension AIAgent {
     /// 空配置或无效配置取消所有会话的运行并清除模型选择，保留聊天历史和宿主注册项。
     func applyEndpointSettings(_ settings: AppAgentEndpointSettings) async {
         await providerCentral.applyEndpointSettings(settings, to: self)
+    }
+}
+
+extension AIAgent {
+    func applyInitialEndpointSettings(_ settings: AppAgentEndpointSettings, whileCurrent current: Locked<Bool>) async {
+        await providerCentral.applyInitialEndpointSettings(settings, to: self, whileCurrent: current)
     }
 }
 
@@ -166,6 +173,18 @@ private struct EndpointRunProvider: ModelProvider {
 }
 
 extension ModelProviderCentral {
+    fileprivate func applyInitialEndpointSettings(
+        _ settings: AppAgentEndpointSettings, to agent: AIAgent, whileCurrent current: Locked<Bool>
+    ) {
+        // Invalidation and the complete synchronous provider commit share one boundary.
+        current.mutate { isCurrent in
+            guard isCurrent else {
+                return
+            }
+            applyEndpointSettings(settings, to: agent)
+        }
+    }
+
     // Registration, resolution and publication share one actor turn with no suspension.
     // An earlier valid apply cannot resume after a clear and republish its provider.
     fileprivate func applyEndpointSettings(_ settings: AppAgentEndpointSettings, to agent: AIAgent) {

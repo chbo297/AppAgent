@@ -37,6 +37,43 @@ extension AISession {
         persistSoon()
     }
 
+    /// 业务内容与交互配置独立合并；nil 删除键，不改变插槽显隐。
+    public func updateSlotContent(_ changes: [String: String?], slot name: String) throws {
+        try updateWorkspace { workspace in
+            var slot = workspace.slots[name] ?? SessionWorkspace.Slot()
+            for (key, value) in changes {
+                slot.content[key] = value
+            }
+            workspace.slots[name] = slot
+        }
+    }
+
+    public func updateSlotState(_ changes: [String: String?], slot name: String) throws {
+        try updateWorkspace { workspace in
+            var slot = workspace.slots[name] ?? SessionWorkspace.Slot()
+            for (key, value) in changes {
+                slot.state[key] = value
+            }
+            workspace.slots[name] = slot
+        }
+    }
+
+    public func slotContent(slot name: String) -> [String: String] {
+        workspace.slots[name]?.content ?? [:]
+    }
+
+    public func slotState(slot name: String) -> [String: String] {
+        workspace.slots[name]?.state ?? [:]
+    }
+
+    public func updateH5State(_ changes: [String: String?]) throws {
+        try updateWorkspace { workspace in
+            for (key, value) in changes {
+                workspace.h5.state[key] = value
+            }
+        }
+    }
+
     /// 改本会话的工作区：改完整体校验，超限或 `change` 抛错就整笔不改。返回改后的数据。
     @discardableResult
     public func updateWorkspace(_ change: (inout SessionWorkspace) throws -> Void) throws -> SessionWorkspace {
@@ -82,7 +119,24 @@ extension AISession {
         Task {
             try? await Task.sleep(nanoseconds: Self.interfaceSaveDelay)
             session.interfaceSavePending = false
-            try? await manager.saveSession(session)
+            // 清标记在 save 之前：saving 期间的新写入必须还能另排一次保存。
+            // 每次重试都让 manager 在串行队列里取最新快照，不捕获旧快照。
+            for attempt in 0...3 {
+                do {
+                    try await manager.saveSession(session)
+                    return
+                } catch SessionLifecycleError.inactive {
+                    // 归档/替换后的旧对象不再有保存资格，这是正常生命周期，不重试。
+                    return
+                } catch {
+                    if attempt == 3 {
+                        Logger.error("AISession", "interface save failed after 3 retries: session=\(session.id), error=\(error)")
+                        return
+                    }
+                    Logger.warning("AISession", "interface save failed; retry \(attempt + 1)/3: session=\(session.id), error=\(error)")
+                    try? await Task.sleep(nanoseconds: Self.interfaceSaveDelay << attempt)
+                }
+            }
         }
     }
 

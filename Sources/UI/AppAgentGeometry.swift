@@ -43,6 +43,9 @@ public enum AppAgentInputBarMetrics {
     /// 完全收起宽度：8 + 40 + 8。
     public static let collapsedMinWidth: CGFloat = innerPadding * 2 + buttonSize
 
+    /// 左侧圆形按钮的真实边界：收起、展开均占完整的 56pt 方格，其他按钮仍用 buttonSize。
+    public static let menuButtonSide: CGFloat = collapsedMinWidth
+
     /// 最小展开宽度：8 + 40 + 8 + 80 + 8 + 40 + 8 + 40 + 8。
     public static let minimumExpandedWidth: CGFloat = innerPadding * 5 + buttonSize * 3 + minimumInputAreaWidth
 

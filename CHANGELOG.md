@@ -8,6 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Changed
+- Skills 支持首轮摘要和用户显式选择。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
+- **Breaking（0.1.0，未发布）**：原生公开 UI 从 `AppAgentOverlay` / `AppAgentViewController` / `AppAgentWorkspace`
+  收口为 `@MainActor AgentUI` / `AgentWorkspaceUI`，不留旧别名；VC/window 为内部实现。`try await AgentUI.start(in:agent:showMode:)`
+  返回隐藏 UI，默认 Agent / 初始有效 Session 由 Core 复用与准备，显式 Agent 保留配置；会话只读绑定经 `try ui.setSession(session)`
+  校验同 Agent 的精确 active 顶层实例，UI 无 newSession。整套 show/hide 含小球、不停 run / 删数据；隐藏时 setShowMode 不自动显示。
+  quickActions / delegate / navigationAccessory / onNavigationAccessoryTapped / invalidateHostReservedBottomHeight 直接经 ui；
+  ui.workspace 默认纯 H5、可选 configure(host:)，isEnabled 只控制 UI，数据仍归 SessionWorkspace；工作区导航独立于宿主导航。
+  仅记录破坏性变更，未打 tag 或发布；完整契约见 `docs/UICustomization.md`。
+- 固定定义与运行时输入分层：新增 HostAppProfile、AIAgentContext、AISessionContext；宿主状态与消息 Provider 移出 Profile，Session 保留独立上下文基线。
+  App 名称与 Bundle 默认解析仅归 HostAppProfile，移除 Profile 的 hostAppName 入口；接入示例与会话来源生命周期已对齐。
+  固定定义先于 Memory/动态规则建立缓存边界；变化事实以独立、分来源的 context 消息发送，不改写用户请求。
+  Anthropic 缓存断点预算含增长消息，且与 Responses 同一开关：两侧都只在模型声明
+  `supportsExplicitPromptCaching` 时下发自动断点（Anthropic 侧此前无条件下发，不识字段的兼容网关会被打挂）；
+  Responses 的 `prompt_cache_options` / `prompt_cache_breakpoint` 为显式缓存扩展字段，仅对实现该扩展的网关生效。
+- Core/UI 边界收口：`AppAgentWorkspaceTool`（含 `AppAgentWorkspaceSlot`）移入 `Sources/Core/Tools/`，
+  UI 类型的 `AppAgentRuntimeOwned` 标记移到 `Sources/UI/AppAgentUIRuntimeConformances.swift`；
+  Core 不再引用任何 UI 类型，workspace 前台实况经 `AppAgentWorkspaceTool.liveReporter` 单点回接。
+  标准每模型端点配置透传显式缓存能力；动态 Context 采集后的取消/旧 run 不再启动模型请求。
+  默认 Agent 配置完成后才发布；会话准备取消不再继续发布首会话或改写选择，测试依赖按实例隔离。
+  成功观察按所属轮次增量提交到完整历史，停止/替换不丢已收到的事实；普通 Context 成功提交与宿主来源校验分离。
+  恢复中途取消仍通知已发布会话；首次准备与显式恢复共用附件清扫调度，保留引用及年龄保护。
+- Session 数据与共享 UI 解耦：H5/插槽数据 API 移到 `AISession`，页面与插槽绑定 Session 实例；
+  隐藏 H5 可写所属会话，删除 inactive pendingState，加载完成同步最新状态，文档替换释放旧 invoke 占用。
+  Core 按轮保存临时过程、UI 重绑定从 Session 重建；恢复校验与保存失败有限重试沿用现有数据链。
+  工作区工具覆盖保留宿主补充手册与插槽元数据，不回写共享工具注册中心。
+- Quick actions 支持 App 经 `ui.quickActions` 注入有序的 `AppAgentQuickAction`（标题、
+  懒加载 imageProvider、带选中时间的 handler），最近优先、AppAgent设置在最远端；松手关闭菜单后回调，取消不执行。
+  图标仅在对应行首次可见时创建，当次菜单缓存/关闭释放；列表超高时原按钮行固定，边缘停留滚动操作区。
+- `AIAgent.context.hostStateProvider`（默认 nil）作为所有会话的默认状态来源；会话 install 覆盖、remove 回默认。
+  支持值类型的赋值绑定身份，保留每会话基线 / 事件，切换清旧缓存并全量重发，迟到读取与提交不可污染新来源。
+- 工作区插槽拆成 `content`（业务展示数据）与 `state`（交互配置），各 2 MiB；H5 仍为 files + state。
+  插槽绑定改为 `bind(session:content:state:)`，新增 `AISession.updateSlotContent` / `slotContent`；落盘与概览同步，无旧格式迁移。
+- 长按小球从 touchesBegan 起算 0.7 秒呼出 Quick actions：原按钮与无尾箭头融合为底部一行，箭头靠行另一端，
+  其余操作紧挨着排在上方，松手展开/收起或打开原设置页，滑远/取消不执行。触发当帧可见，仅保留短回弹；
+  所有菜单行统一56pt，原圆形按钮真实边界统一56×56pt，圆环位置和大小不变；收窄时新增留白不抢其他按钮命中。
+  按下圆形图标放大 25%，结束恢复。
+  `AppAgentInputBarDelegate` 新增 `inputBar(_:didReceiveQuickActionsGesture:)`，时长常量
+  `AppAgentInputBar.quickActionsPressDuration`。Demo 用 `-show-quick-actions` 截图验观感。
 - 热修复 JS 桥新增方法拦截与反射调用：`appagent.hook / hookClass(className, selector, 'before'|'after'|'instead', fn)`、
   `call / callClass / newObject`，ObjC 侧引擎是 `AppAgentMethodHook`（ObjCSupport，消息转发实现，按类型编码装拆箱
   数字 / BOOL / SEL / CGRect 等结构体）。拦截归槽位所有：eval 失败、`setEnabled(false)`、`remove`、同名重新 `apply`
@@ -18,18 +56,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   不给会话起标题；并发上限、终止事件、turnRecord 与 `sendMessage` 一致。`isAppRequest` / `opensTurn` 供判断。
   会话自动起标题改为只看用户真正说过的话。
 - 新增会话工作区（`Sources/UI/Workspace/`，见 `docs/Workspace.md`）：数据归会话（`AISession.workspace`，随会话落盘、
-  归档、恢复），全局一个容器、一个页面，每个插槽名一个视图，界面只跟当前会话。宿主按名字声明插槽
+  归档、恢复），每个 AgentUI 懒建一个容器、一个页面，每个插槽名一个视图，界面只跟当前会话。宿主可选按名字声明插槽
   （`AppAgentWorkspaceSlot`），插槽铺满 H5 下方、同一时间显示一个；H5 与各插槽各自显隐，state 都是 String→String。
   `workspace` 工具 op：read / write / edit / delete / set_state / clear / show / hide（`target` 不传 = 整体，h5，或插槽名）。
   页面 JS 为 `window.appAgent.workspace` 与 `window.hostApp.invoke`（`docs/Workspace.md`「页面 JS 约定 v1」）。
   工作区和对话面板同属会话内容，放在对话界面的会话容器 `AppAgentSessionContainerView` 里（工作区在面板之下），
-  输入栏收成小球时一起收起，不进宿主界面层级。宿主只实现 `AppAgentWorkspaceHost`（开关、插槽、页面动作），
-  插槽视图 `bind(pageId:state:)`。不提供借用工作区显示非会话页面的接口。页面动作两种：`hostApp.invoke` 等宿主返回（同一时间一个，12 秒超时），
+  输入栏收成小球时一起收起，不进宿主界面层级。纯 H5 不需安装；宿主可选实现 `AppAgentWorkspaceHost`（扩展开关、插槽、页面动作），
+  插槽视图 `bind(session:content:state:)`。不提供借用工作区显示非会话页面的接口。页面动作两种：`hostApp.invoke` 等宿主返回（同一时间一个，12 秒超时），
   `hostApp.send` 单向发出不等结果；都不要求用户点击；动作前是否收起工作区由宿主按动作决定
   （`workspacePageActionHidesWorkspace`，默认收起）。
 - 对话面板档位归会话：`AISession.chatPanel`（collapsed / half / full），切会话恢复各自档位；`session` 工具 op='chat_panel'
-  （原 op='ui'）。输入栏小球/展开仍是全局状态。
-- 展示状态相关 API 统一用 UI 命名：`AppAgentUIDelegate`、`AppAgentUIState`、`AppAgentViewController.uiState`
+  （原 op='ui'）。输入栏小球/展开归 AgentUI，不属于会话。
+- 展示状态相关 API 统一用 UI 命名：`AppAgentUIDelegate`、`AppAgentUIState`、`ui.delegate` / `ui.state`
   （原 `presentationDelegate` / `presentationState`）。
 - 宿主业务工具与 SDK 内置工具分开注册。宿主把工具打包成 `HostToolSet`（namespace、显示名、一句话用途、工具），
   经 `ToolCentral.registerHost(_:)` 注册：工具写本地短名，模型看到 `<namespace>_<name>`；重名、非法名、
@@ -147,8 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   带 `class` 的读写会在控制器树里找最上层实例；未声明 key 报「not a declared property/ivar」，不再误报集合遍历受限。
 - 属性观察改为按运行时声明直接读取 getter/ivar，保留明确允许的 UIKit 只读 getter；
   所有 scope 拒绝把普通方法或 KVC 的 `get<Key>` 猜测当成属性，堵住 `.safe` 读取的副作用入口。
-- `AppNavigationProvider.navigate` 保留 Void API，正常返回仅承诺请求已受理/提交；
-  `app_navigate` 返回 `submitted: true`、`completion: "unconfirmed"` 与明确的提交文案，
+- `AppEntryOpeningProvider.openEntry` 保留 Void API，正常返回仅承诺入口请求已受理/提交；
+  `open_entry` 返回 `submitted: true`、`completion: "unconfirmed"` 与明确的提交文案，
   `success` 仅表示提交成功，不再声称页面已呈现。提交后不得仅因呈现未确认而抛错，避免诱导重复请求。
 - Endpoint Settings 默认地址、密钥、请求头和模型列表均为空，移除内置的默认端点、
   地址与请求头；宿主须显式提供自己的接入配置。
@@ -173,13 +211,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 语音识别引擎可切换：新增 `AppAgentVoiceRecognitionCentral`（内置「系统识别」，可注册其他引擎），
   `AppAgentVoiceRecognitionProviding` 与识别事件上下文的构造器改为 public。设置页新增「语音识别」入口
   （注册了不止一个引擎才出现），用户选择持久化，下一次语音输入起生效；选中的引擎没打包进来或没配凭据时回退系统识别。
-- `AppAgentViewController.navigationAccessory` / `onNavigationAccessoryTapped`：宿主可在对话面板顶栏
+- `ui.navigationAccessory` / `ui.onNavigationAccessoryTapped`：宿主可在对话面板顶栏
   （会话设置按钮左侧）挂一个配套页面开关；读屏读出「已展开 / 已收起」。nil 隐藏，状态由宿主维护。
   `AppAgentNavigationAccessory` 只剩 `isActive` 与 `accessibilityName`，图形不再由宿主传 SF Symbol。
 - 新增公开控件 `AppAgentPageToggleButton`（`.bar` / `.floating` 两种底）：一个小窗口图形，展开时上格占大半并着强调色，
   收起时折成顶端一条强调色细线，切换带弹簧动画（减弱动态效果时直接切换），视觉 36pt、点按区域 44pt。
   顶栏开关用它，宿主页面里的收起按钮也用它，两处长得一样。
-- `AppAgentViewController.hostReservedBottomHeight`：宿主底部控件占用、要求让出的高度（叠加在系统安全区之上，
+- 宿主经 `ui.delegate.appAgentHostReservedBottomHeight()` 提供底部控件占用、要求让出的高度（叠加在系统安全区之上，
   不属于安全区）。对话面板收在 peek 时输入栏据此抬高；向半屏展开的过程中输入栏随面板底部延伸同步回到安全区位置，
   半屏及以上面板铺到屏幕底部。键盘弹起时仍贴键盘，收起态胶囊不受影响。
   对话面板四角在任何展示高度都保持圆角，展开到半屏以上不再变成直角。
@@ -192,13 +230,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   换行瞬间文字区没有跟着长高（首行以下被裁掉）、长高瞬间用未更新的 `contentSize` 判断滚动把首行滚掉。
   现在文字容器宽度跟随 frame，草稿变化先重排文字区再通知宿主，滚动判定改用内容排版高度。
 - 输入栏最多展开高度从 3 行放宽到 7 行（`AppAgentTextView.maximumVisibleLineCount`），超出后框内滚动。
-- 宿主底部预留高度改为「宿主提供、SDK 拉取」：`hostReservedBottomHeight` 对宿主只读，值来自新增的
-  `AppAgentPresentationDelegate.appAgentHostReservedBottomHeight()`（默认 0）。设置 `presentationDelegate` 时取一次，
-  宿主页面切换后调用 `AppAgentViewController.invalidateHostReservedBottomHeight()` 重新取，值变了才重排。
-  配套页面展开（`navigationAccessory.isActive`）期间输入栏不让出预留高度，收起后恢复，宿主不必再为工作区自己归零。
+- 宿主底部预留高度改为「宿主提供、SDK 拉取」：值来自
+  `AppAgentUIDelegate.appAgentHostReservedBottomHeight()`（默认 0）。设置 `ui.delegate` 时取一次，
+  宿主页面切换后调用 `ui.invalidateHostReservedBottomHeight()` 重新取，值变了才重排。
+  宿主 navigationAccessory 或独立工作区开关 active 期间输入栏不让出预留高度，收起后恢复，宿主不必再为工作区自己归零。
   生效值变化时输入栏与停在 peek 的面板一起用 0.2 秒过渡；修复面板停在 peek 时预留高度变小，面板仍停在旧高度、
   比输入栏高出一截。
-- 修复：宿主挂上 overlay 后、首次布局前调用 `setInputBarCollapsed(true, animated:)`，首帧布局会按默认展开态
+- 修复：首次布局前请求收起曾被默认展开态
   覆盖掉这次收起，导致悬浮球启动时是展开的。现在首次布局前的请求一律记到 `startsInputBarCollapsed`，由首帧按它落位。
 - 统一 `file` 资源工具和 `FileResourceRegistry`：通过 `agent://` / `host://` 逻辑 URI
   发现、读取、写入、搜索、删除和按需解析真实地址；宿主可以注册源码、文档、日志等资源。
@@ -228,6 +266,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- 轮次记录加 `runID` 归属：运行中 clearHistory 归零编号后，旧 run 迟到的阶段推进/说明/终局
+  与复用同号的新记录 runID 对不上即丢弃，不再把新一轮错误盖成「已停止/失败」并冻结阶段条
+  （消息面此前已用消息 ID 锚定，记录面补齐同一防护）。回归见 `Tests/Core/TurnRecordOwnershipTests.swift`。
+- 工具超时改为硬超时：到点按超时失败返回并协作取消工具任务，不再等不合作的工具收尾
+  （旧实现把超时塞进任务组，组退出时等所有子任务，卡死的工具会让超时永远发不出来、整轮挂死）。
+  等用户作答的工具（`waitsForUser`，如 `clarify`、权限/选择卡片）不套超时；迟到的工具结果被丢弃。
+  回归见 `Tests/Core/ToolTimeoutTests.swift`。
+- Anthropic Messages 协议补解析 `message_start` 的 `input_tokens`：此前 `.usage` 要求同帧双非空，
+  token 统计一次也发不出去；现在 `message_start` 存输入、`message_delta` 凑齐后发一次完整 usage。
+- Anthropic 新版 stop_reason（`pause_turn` / `refusal`）显式建模，不再落入 `.unknown` 按协议错误终止整轮：
+  已产出正文（含拒答说明）照常交付。
+- `FileMemoryStorage`：`memory.json` 解码失败时先把原文件隔离为 `memory.corrupted.json` 再返回空，
+  不再让下一次 append 拿空数组覆盖掉全部历史记忆。
+- `DefaultHotfixProvider.setEnabled`：重新开启的 eval 失败（含被取消）时把槽位回滚为未启用，
+  不再留「`list` 显示已启用、实际 hook 没装上」的假状态。
 - 无参工具调用（如 `screenshot`）经 Chat Completions / Responses 网关回传 `"arguments":""` 时按 `{}` 处理，
   不再判为坏 JSON 终止整轮。其余残缺工具调用改抛 `ModelError.malformedToolCall`，归类为可重试，
   重发同一请求而不是直接失败。

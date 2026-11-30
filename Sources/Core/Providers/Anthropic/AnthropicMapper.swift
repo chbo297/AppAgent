@@ -106,6 +106,31 @@ enum AnthropicMapper {
 
     // MARK: - Tools: ContentOrCacheControl → Anthropic JSON
 
+    /// Reserve one breakpoint for growing messages, one for tools, and up to two for system.
+    static func applyCacheBreakpoints(
+        system: inout [[String: Any]], tools: inout [[String: Any]], messages: inout [[String: Any]]
+    ) {
+        for index in tools.indices where index != tools.indices.last {
+            tools[index].removeValue(forKey: "cache_control")
+        }
+        let marked = system.indices.filter { index in
+            system[index]["cache_control"] != nil
+        }
+        for index in marked.dropFirst(2) {
+            system[index].removeValue(forKey: "cache_control")
+        }
+        guard let index = messages.indices.last else {
+            return
+        }
+        if let text = messages[index]["content"] as? String {
+            messages[index]["content"] = [["type": "text", "text": text,
+                                             "cache_control": ["type": "ephemeral"]]]
+        } else if var blocks = messages[index]["content"] as? [[String: Any]], let last = blocks.indices.last {
+            blocks[last]["cache_control"] = ["type": "ephemeral"]
+            messages[index]["content"] = blocks
+        }
+    }
+
     /// Convert tool segments to Anthropic tools array format.
     /// Each .content(Tool) becomes a tool definition dict.
     /// A .cacheControl attaches cache_control to the preceding tool.
@@ -138,15 +163,27 @@ enum AnthropicMapper {
     ///
     /// Returns an array because some SSE events (e.g. `message_delta`) can
     /// carry both a usage report and a stop reason in a single payload.
+    /// `inputTokens` carries the value reported by `message_start` (Anthropic
+    /// reports input tokens only there, output tokens only in `message_delta`).
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
-        activeToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)]
+        activeToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
+        inputTokens: inout Int?
     ) throws -> [ProviderStreamEvent] {
         let decoder = JSONDecoder()
 
         guard let data = sseEvent.data.data(using: .utf8) else { return [] }
 
         switch sseEvent.event {
+        case "message_start":
+            guard let parsed = try? decoder.decode(SSEMessageStart.self, from: data) else {
+                return []
+            }
+            if let input = parsed.message.usage?.inputTokens {
+                inputTokens = input
+            }
+            return []
+
         case "content_block_start":
             guard let parsed = try? decoder.decode(SSEContentBlockStart.self, from: data) else { return [] }
             if parsed.contentBlock.type == "tool_use",
@@ -202,7 +239,11 @@ enum AnthropicMapper {
             guard let parsed = try? decoder.decode(SSEMessageDelta.self, from: data) else { return [] }
             var events: [ProviderStreamEvent] = []
 
-            if let usage = parsed.usage, let input = usage.inputTokens, let output = usage.outputTokens {
+            // input_tokens 只在 message_start 上报，output_tokens 只在 message_delta 上报；
+            // 两半都拿到才发一次 .usage（此前要求同帧双非空，usage 永远发不出去）。
+            let input = parsed.usage?.inputTokens ?? inputTokens
+            let output = parsed.usage?.outputTokens
+            if let input, let output {
                 Logger.debug("AnthropicMapper", "SSE message_delta: usage inputTokens=\(input), outputTokens=\(output)")
                 events.append(.usage(inputTokens: input, outputTokens: output))
             }

@@ -3,6 +3,7 @@
 //  AppAgent
 //
 
+import Darwin
 import Foundation
 
 /// Manages skill discovery, loading, and lifecycle.
@@ -25,7 +26,14 @@ public actor SkillsManager {
 
     private let bundledSkillsURL: URL?
     private let userSkillsURL: URL
-    private var cachedMetadata: [String: SkillMetadata]?
+
+    private struct Entry {
+        let metadata: SkillMetadata
+        let directory: URL
+        let isUserSkill: Bool
+    }
+
+    private var cachedEntries: [String: Entry]?
 
     /// Initialize with optional custom paths.
     public init(bundledSkillsURL: URL? = nil, userSkillsURL: URL? = nil) {
@@ -40,39 +48,78 @@ public actor SkillsManager {
 
     /// List metadata only. Bodies and linked resources are never loaded here.
     public func listSkills(category: String? = nil) -> [SkillMetadata] {
-        let all = loadMetadata()
+        let all = entries().values.map(\.metadata)
         if let category {
             // `catalog` groups skills without a category under "uncategorized"; that name must list them.
             let includesUncategorized = category == "uncategorized"
-            return StableSort.byName(all.values.filter {
+            return StableSort.byName(all.filter {
                 $0.category == category || (includesUncategorized && $0.category == nil)
-            }) { $0.name }
+            }, key: \.name)
         }
-        return StableSort.byName(Array(all.values)) { $0.name }
+        return StableSort.byName(all, key: \.name)
     }
 
-    /// Load a skill's full content by name.
-    public func skill(named name: String) -> Skill? {
-        guard let metadata = loadMetadata()[name] else {
+    public func metadata(named name: String) -> SkillMetadata? {
+        entries()[name]?.metadata
+    }
+
+    /// Read just the markdown instructions of the discovered skill.
+    public func instructions(named name: String) -> String? {
+        guard let entry = entries()[name],
+              let url = regularFile("SKILL.md", in: entry.directory),
+              let raw = try? String(contentsOf: url, encoding: .utf8) else {
             return nil
         }
-        return loadSkill(named: name, metadata: metadata)
+        var start = raw.startIndex
+        while start < raw.endIndex {
+            let end = raw[start...].firstIndex { character in
+                character == "\n" || character == "\r\n"
+            } ?? raw.endIndex
+            let delimiter = raw[start..<end].trimmingCharacters(in: .whitespacesAndNewlines) == "---"
+            if start == raw.startIndex && !delimiter {
+                break
+            }
+            if start != raw.startIndex && delimiter {
+                return raw[end...].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            start = end == raw.endIndex ? end : raw.index(after: end)
+        }
+        return raw
+    }
+
+    /// Read the instructions and all readable linked resources.
+    public func skill(named name: String) -> Skill? {
+        guard let entry = entries()[name], let body = instructions(named: name) else {
+            return nil
+        }
+        let metadata = entry.metadata
+        var linkedFiles: [String: String] = [:]
+        for path in metadata.linkedFiles {
+            linkedFiles[path] = readFile(path, in: entry.directory)
+        }
+        return Skill(
+            name: metadata.name,
+            description: metadata.description,
+            category: metadata.category,
+            content: body,
+            linkedFiles: linkedFiles
+        )
     }
 
     /// Get a linked file's content within a skill.
     public func linkedFile(skillName: String, filePath: String) -> String? {
-        guard let metadata = loadMetadata()[skillName],
-              metadata.linkedFiles.contains(filePath),
-              let url = skillURL(named: skillName, metadata: metadata)?
-                .appendingPathComponent(filePath) else {
+        guard let entry = entries()[skillName],
+              entry.metadata.linkedFiles.contains(where: {
+                  $0.utf8.elementsEqual(filePath.utf8)
+              }) else {
             return nil
         }
-        return try? String(contentsOf: url, encoding: .utf8)
+        return readFile(filePath, in: entry.directory)
     }
 
     /// Invalidate the metadata cache after a skill changes.
     public func invalidateCache() {
-        cachedMetadata = nil
+        cachedEntries = nil
     }
 
     // MARK: - Skill Management
@@ -80,7 +127,9 @@ public actor SkillsManager {
     /// Create a new user skill.
     public func createSkill(name: String, content: String, category: String? = nil) throws {
         try validateComponent(name)
-        if let category { try validateComponent(category) }
+        if let category {
+            try validateComponent(category)
+        }
         let skillDir: URL
         if let category {
             skillDir = userSkillsURL.appendingPathComponent(category).appendingPathComponent(name)
@@ -93,39 +142,24 @@ public actor SkillsManager {
         try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
         let destination = try validatedMutationTarget(skillFile)
         try content.write(to: destination, atomically: true, encoding: .utf8)
-        cachedMetadata = nil
+        invalidateCache()
     }
 
     /// Delete a user skill.
     public func deleteSkill(name: String) throws {
         try validateComponent(name)
-        // Only allow deleting from user skills directory
-        let fm = FileManager.default
-        let possiblePaths = try? fm.contentsOfDirectory(at: userSkillsURL, includingPropertiesForKeys: nil)
-            .flatMap { url -> [URL] in
-                if url.lastPathComponent == name {
-                    return [url]
-                }
-                // Check inside category subdirectories
-                let sub = url.appendingPathComponent(name)
-                if fm.fileExists(atPath: sub.path) {
-                    return [sub]
-                }
-                return []
-            }
-
-        guard let skillDir = possiblePaths?.first else {
+        guard let entry = entries()[name], entry.isUserSkill else {
             throw AIAgentError.toolExecutionFailed(toolName: "skill", underlying:
                 NSError(domain: "SkillsManager", code: 404,
                         userInfo: [NSLocalizedDescriptionKey: "Skill '\(name)' not found in user skills"]))
         }
-        _ = try validatedMutationTarget(skillDir)
-        // A category or a redirected directory is not a deletable skill.
-        guard fm.fileExists(atPath: skillDir.appendingPathComponent("SKILL.md").path) else {
+        let destination = try validatedMutationTarget(entry.directory)
+        guard destination.pathComponents == entry.directory.pathComponents,
+              regularFile("SKILL.md", in: entry.directory) != nil else {
             throw mutationError("Target is not a user skill.")
         }
-        try fm.removeItem(at: skillDir)
-        cachedMetadata = nil
+        try FileManager.default.removeItem(at: destination)
+        invalidateCache()
     }
 
     // MARK: - Private
@@ -154,161 +188,146 @@ public actor SkillsManager {
         NSError(domain: "SkillsManager", code: 403, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func loadMetadata() -> [String: SkillMetadata] {
-        if let cached = cachedMetadata {
+    private func entries() -> [String: Entry] {
+        if let cached = cachedEntries {
             return cached
         }
 
-        var skills: [String: SkillMetadata] = [:]
-
-        // Load bundled skills
+        // First match wins: user before bundled, then stable directory-component order.
+        var skills: [String: Entry] = [:]
+        discover(in: userSkillsURL, isUserSkill: true, into: &skills)
         if let bundled = bundledSkillsURL {
-            loadMetadataFrom(directory: bundled, into: &skills)
+            discover(in: bundled, isUserSkill: false, into: &skills)
         }
-
-        // Load user skills (override bundled with same name)
-        loadMetadataFrom(directory: userSkillsURL, into: &skills)
-
-        cachedMetadata = skills
+        cachedEntries = skills
         return skills
     }
 
-    private func loadMetadataFrom(directory: URL, into skills: inout [String: SkillMetadata]) {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) else {
+    private func discover(in root: URL, isUserSkill: Bool, into skills: inout [String: Entry]) {
+        guard let directory = SandboxPathResolver.canonicalURL(root) else {
             return
         }
-
-        for item in contents {
-            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir else { continue }
-
-            let skillFile = item.appendingPathComponent("SKILL.md")
-            if fm.fileExists(atPath: skillFile.path) {
-                // Direct skill directory
-                if let skill = parseMetadata(
-                    at: skillFile,
-                    dirName: item.lastPathComponent,
-                    category: nil
-                ) {
-                    skills[skill.name] = skill
-                }
+        for item in subdirectories(of: directory) {
+            if FileManager.default.fileExists(atPath: item.appendingPathComponent("SKILL.md").path) {
+                discoverSkill(in: item, category: nil, isUserSkill: isUserSkill, into: &skills)
             } else {
-                // Category subdirectory — scan inside
-                if let subContents = try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: [.isDirectoryKey]) {
-                    for subItem in subContents {
-                        let subIsDir = (try? subItem.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                        guard subIsDir else { continue }
-                        let subSkillFile = subItem.appendingPathComponent("SKILL.md")
-                        if fm.fileExists(atPath: subSkillFile.path) {
-                            if let skill = parseMetadata(
-                                at: subSkillFile,
-                                dirName: subItem.lastPathComponent,
-                                category: item.lastPathComponent
-                            ) {
-                                skills[skill.name] = skill
-                            }
-                        }
-                    }
+                for child in subdirectories(of: item) {
+                    discoverSkill(in: child, category: item.lastPathComponent, isUserSkill: isUserSkill, into: &skills)
                 }
             }
         }
     }
 
-    private func parseMetadata(
-        at url: URL,
-        dirName: String,
-        category: String?
-    ) -> SkillMetadata? {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    private func subdirectories(of directory: URL) -> [URL] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let children = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
+        let directories = (children ?? []).filter { child in
+            let values = try? child.resourceValues(forKeys: keys)
+            return values?.isDirectory == true && values?.isSymbolicLink == false
+        }
+        return StableSort.byName(directories, key: \.lastPathComponent)
+    }
 
-        var name = dirName
+    private func discoverSkill(
+        in directory: URL,
+        category: String?,
+        isUserSkill: Bool,
+        into skills: inout [String: Entry]
+    ) {
+        guard let url = regularFile("SKILL.md", in: directory), let lines = frontmatter(at: url) else {
+            return
+        }
+        var name = directory.lastPathComponent
         var description = ""
         var skillCategory = category
-
-        let lines = raw.components(separatedBy: "\n")
-        if lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) == "---",
-           let closing = lines.indices.dropFirst().first(where: {
-               lines[$0].trimmingCharacters(in: .whitespacesAndNewlines) == "---"
-           }) {
-            let frontmatter = lines[1..<closing]
-            for line in frontmatter {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.hasPrefix("name:") {
-                    name = Self.metadataValue(trimmed.dropFirst(5))
-                } else if trimmed.hasPrefix("description:") {
-                    description = Self.metadataValue(trimmed.dropFirst(12))
-                } else if trimmed.hasPrefix("category:") {
-                    skillCategory = Self.metadataValue(trimmed.dropFirst(9))
-                }
+        var userInvocable = true
+        var modelInvocable = true
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":") else {
+                continue
+            }
+            let value = Self.metadataValue(line[line.index(after: colon)...])
+            switch line[..<colon] {
+            case "name":
+                name = value
+            case "description":
+                description = value
+            case "category":
+                skillCategory = value
+            case "user-invocable":
+                userInvocable = value.lowercased() != "false"
+            case "disable-model-invocation":
+                modelInvocable = value.lowercased() != "true"
+            default:
+                continue
             }
         }
-
-        return SkillMetadata(
+        guard skills[name] == nil else {
+            return
+        }
+        let metadata = SkillMetadata(
             name: name,
             description: description,
             category: skillCategory,
-            linkedFiles: linkedFilePaths(in: url.deletingLastPathComponent())
+            linkedFiles: linkedFilePaths(in: directory),
+            userInvocable: userInvocable,
+            modelInvocable: modelInvocable
         )
+        skills[name] = Entry(metadata: metadata, directory: directory, isUserSkill: isUserSkill)
     }
 
-    private func loadSkill(named name: String, metadata: SkillMetadata) -> Skill? {
-        guard let url = skillURL(named: name, metadata: metadata),
-              let raw = try? String(contentsOf: url, encoding: .utf8) else {
+    /// Stop at the closing delimiter so discovery never decodes the instructions.
+    private func frontmatter(at url: URL) -> [String]? {
+        guard let stream = fopen(url.path, "r") else {
             return nil
         }
-        let lines = raw.components(separatedBy: "\n")
-        let body: String
-        if lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) == "---",
-           let closing = lines.indices.dropFirst().first(where: {
-               lines[$0].trimmingCharacters(in: .whitespacesAndNewlines) == "---"
-           }) {
-            body = lines.dropFirst(closing + 1)
-                .joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            body = raw
+        var buffer: UnsafeMutablePointer<CChar>?
+        var capacity = 0
+        defer {
+            free(buffer)
+            fclose(stream)
         }
-        var linkedFiles: [String: String] = [:]
-        for path in metadata.linkedFiles {
-            if let content = try? String(
-                contentsOf: url.deletingLastPathComponent().appendingPathComponent(path),
-                encoding: .utf8
-            ) {
-                linkedFiles[path] = content
+        var inHeader = false
+        var lines: [String] = []
+        while true {
+            let count = getline(&buffer, &capacity, stream)
+            guard count >= 0, let bytes = buffer else {
+                return ferror(stream) == 0 ? [] : nil
+            }
+            guard let line = String(bytes: UnsafeRawBufferPointer(start: bytes, count: count), encoding: .utf8) else {
+                return nil
+            }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "---" {
+                if inHeader {
+                    return lines
+                }
+                inHeader = true
+            } else if inHeader {
+                lines.append(trimmed)
+            } else {
+                return []
             }
         }
-        return Skill(
-            name: metadata.name,
-            description: metadata.description,
-            category: metadata.category,
-            content: body,
-            linkedFiles: linkedFiles
-        )
     }
 
-    private func skillURL(named name: String, metadata: SkillMetadata) -> URL? {
-        let roots = [userSkillsURL, bundledSkillsURL].compactMap { $0 }
-        for root in roots {
-            let direct = root.appendingPathComponent(name).appendingPathComponent("SKILL.md")
-            if FileManager.default.fileExists(atPath: direct.path) {
-                return direct
-            }
-            if let categories = try? FileManager.default.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey]
-            ) {
-                for category in categories {
-                    let candidate = category
-                        .appendingPathComponent(name)
-                        .appendingPathComponent("SKILL.md")
-                    if FileManager.default.fileExists(atPath: candidate.path) {
-                        return candidate
-                    }
-                }
-            }
+    /// `directory` was discovered under a canonical root. Check against that same
+    /// pathname even if a directory or resource has since been replaced by a link.
+    private func regularFile(_ path: String, in directory: URL) -> URL? {
+        let candidate = directory.appendingPathComponent(path)
+        guard let resolved = SandboxPathResolver.canonicalURL(candidate),
+              resolved.pathComponents.starts(with: directory.pathComponents),
+              (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            return nil
         }
-        return nil
+        return resolved
+    }
+
+    private func readFile(_ path: String, in directory: URL) -> String? {
+        guard let url = regularFile(path, in: directory) else {
+            return nil
+        }
+        return try? String(contentsOf: url, encoding: .utf8)
     }
 
     private func linkedFilePaths(in skillDirectory: URL) -> [String] {
@@ -316,7 +335,8 @@ public actor SkillsManager {
         var result: [String] = []
         for directory in ["references", "templates", "scripts", "assets"] {
             let root = skillDirectory.appendingPathComponent(directory)
-            guard let files = try? fileManager.enumerator(
+            guard (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                  let files = fileManager.enumerator(
                 at: root,
                 includingPropertiesForKeys: [.isRegularFileKey],
                 options: [.skipsHiddenFiles]
@@ -325,7 +345,8 @@ public actor SkillsManager {
             }
             for case let file as URL in files {
                 guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                      let relative = relativePath(of: file, from: skillDirectory) else {
+                      let relative = relativePath(of: file, from: skillDirectory),
+                      regularFile(relative, in: skillDirectory) != nil else {
                     continue
                 }
                 result.append(relative)
@@ -345,7 +366,9 @@ public actor SkillsManager {
 
     private static func metadataValue(_ raw: Substring) -> String {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.count >= 2 else { return value }
+        guard value.count >= 2 else {
+            return value
+        }
         if value.first == "\"", value.last == "\"" {
             return (try? JSONDecoder().decode(String.self, from: Data(value.utf8)))
                 ?? String(value.dropFirst().dropLast())

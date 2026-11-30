@@ -11,17 +11,23 @@ public struct SkillMetadata: Sendable {
     public let description: String
     public let category: String?
     public let linkedFiles: [String]
+    public let userInvocable: Bool
+    public let modelInvocable: Bool
 
     public init(
         name: String,
         description: String,
         category: String? = nil,
-        linkedFiles: [String] = []
+        linkedFiles: [String] = [],
+        userInvocable: Bool = true,
+        modelInvocable: Bool = true
     ) {
         self.name = name
         self.description = description
         self.category = category
         self.linkedFiles = linkedFiles
+        self.userInvocable = userInvocable
+        self.modelInvocable = modelInvocable
     }
 }
 

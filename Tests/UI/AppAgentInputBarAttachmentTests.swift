@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import UIKit
 import XCTest
 @testable import AppAgent
 
@@ -44,7 +45,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         XCTAssertEqual(inputBar.attachmentStrip.thumbnails.count, 5)
         XCTAssertTrue(inputBar.attachmentStrip.addButton.isHidden, "图片选满 4 张后不再显示加号格")
         XCTAssertLessThanOrEqual(inputBar.attachmentStrip.frame.maxY, inputBar.inputAreaContainer.frame.minY)
-        XCTAssertEqual(inputBar.attachmentStrip.frame.minX, inputBar.menuButton.frame.minX, accuracy: 0.001, "缩略图左边与最左侧圆形按钮对齐")
+        XCTAssertEqual(inputBar.attachmentStrip.frame.minX, AppAgentInputBarMetrics.innerPadding, accuracy: 0.001, "缩略图仍沿用原有的8pt内容边距，不跟按钮扩大后的命中边界移动")
         XCTAssertEqual(inputBar.attachmentStrip.frame.maxX, width - AppAgentInputBarMetrics.innerPadding, accuracy: 0.001)
         XCTAssertEqual(inputBar.plusButton.frame.maxY, grownHeight - 8, accuracy: 0.001, "按钮仍贴底")
 
@@ -62,6 +63,28 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         inputBar.removeAllAttachments()
         XCTAssertEqual(inputBar.expandedHeight(forWidth: width), singleLineHeight, accuracy: 0.001)
         XCTAssertEqual(inputBar.trailingAction, .plus)
+    }
+
+    func testSkillMenuIsASecondarySendActionForAnIdleDraft() {
+        let inputBar = AppAgentInputBar(frame: .zero)
+        let menu = UIMenu(title: "Skills", children: [UIAction(title: "Summarize") { _ in
+        }])
+        inputBar.skillSendMenu = menu
+        XCTAssertNil(inputBar.trailingActionButton.menu)
+
+        inputBar.text = "Summarize the notes"
+        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
+        XCTAssertFalse(inputBar.trailingActionButton.showsMenuAsPrimaryAction)
+
+        inputBar.setRunActive(true)
+        XCTAssertNil(inputBar.trailingActionButton.menu)
+        inputBar.setRunActive(false)
+        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
+
+        inputBar.text = ""
+        XCTAssertNil(inputBar.trailingActionButton.menu)
+        inputBar.addAttachments([file("notes")])
+        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
     }
 
     /// 面板展开时加号变成叉，再点一次收起、变回加号。

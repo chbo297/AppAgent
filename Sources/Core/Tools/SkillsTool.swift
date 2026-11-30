@@ -45,10 +45,15 @@ public struct SkillTool: ToolProtocol {
     public let group: String = "skills"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
-    private let manager: SkillsManager
+    private let managerOverride: SkillsManager?
+
+    /// Resolve the owning agent's skills when this tool executes.
+    public init() {
+        managerOverride = nil
+    }
 
     public init(manager: SkillsManager) {
-        self.manager = manager
+        managerOverride = manager
     }
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
@@ -63,33 +68,46 @@ public struct SkillTool: ToolProtocol {
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+        guard let manager = resolvedManager(in: session) else {
+            return .error("No skills manager is available for this session.")
+        }
         let op = arguments["op"]?.stringValue ?? "catalog"
 
         switch op {
         case "catalog":
-            return await catalog()
+            return await catalog(manager: manager)
         case "list":
-            return await list(category: arguments["category"]?.stringValue)
+            return await list(category: arguments["category"]?.stringValue, manager: manager)
         case "load":
+            if let path = arguments["file_path"], path.stringValue == nil {
+                return .error("Expected a linked resource path string for file_path.")
+            }
             return await load(
                 name: arguments["name"]?.stringValue,
-                filePath: arguments["file_path"]?.stringValue
+                filePath: arguments["file_path"]?.stringValue,
+                session: session,
+                manager: manager
             )
         case "create":
             return try await create(
                 name: arguments["name"]?.stringValue,
                 category: arguments["category"]?.stringValue,
-                content: arguments["content"]?.stringValue
+                content: arguments["content"]?.stringValue,
+                manager: manager
             )
         case "delete":
-            return try await delete(name: arguments["name"]?.stringValue)
+            return try await delete(name: arguments["name"]?.stringValue, manager: manager)
         default:
             return .error("Unknown op '\(op)'. Use catalog, list, load, create, or delete.")
         }
     }
 
-    private func catalog() async -> Tool.Output {
-        let skills = await manager.listSkills()
+    func resolvedManager(in session: AISession) -> SkillsManager? {
+        managerOverride ?? session.agentMask?.skillsManager
+    }
+
+    private func catalog(manager: SkillsManager) async -> Tool.Output {
+        let skills = await manager.listSkills().filter(\.modelInvocable)
         var counts: [String: Int] = [:]
         for skill in skills {
             let category = skill.category ?? "uncategorized"
@@ -110,8 +128,8 @@ public struct SkillTool: ToolProtocol {
         ]))
     }
 
-    private func list(category: String?) async -> Tool.Output {
-        let skills = await manager.listSkills(category: category)
+    private func list(category: String?, manager: SkillsManager) async -> Tool.Output {
+        let skills = await manager.listSkills(category: category).filter(\.modelInvocable)
         let items = skills.map { skill in
             var item: [String: JSONValue] = [
                 "name": .string(skill.name),
@@ -130,18 +148,20 @@ public struct SkillTool: ToolProtocol {
         ]))
     }
 
-    private func load(name: String?, filePath: String?) async -> Tool.Output {
+    // Keep the permission check and read on the same discovery entry across skill mutations.
+    private func load(name: String?, filePath: String?, session: AISession, manager: isolated SkillsManager) -> Tool.Output {
         guard let name, !name.isEmpty else {
             return .error("Missing required parameter: name for op='load'.")
         }
-        guard let skill = await manager.skill(named: name) else {
-            return .error("Skill '\(name)' not found. Use op='catalog' or op='list' first.")
+        let notFound = Tool.Output.error("Skill '\(name)' not found. Use op='catalog' or op='list' first.")
+        guard let skill = manager.metadata(named: name),
+              skill.modelInvocable || (filePath != nil && session.hasExplicitlySelectedSkill(name)) else {
+            return notFound
         }
 
-        if let filePath, !filePath.isEmpty {
-            guard let content = skill.linkedFiles[filePath] else {
-                let available = skill.linkedFiles.keys.sorted().joined(separator: ", ")
-                return .error("Linked file '\(filePath)' not found. Available: \(available)")
+        if let filePath {
+            guard let content = manager.linkedFile(skillName: name, filePath: filePath) else {
+                return .error("Linked file '\(filePath)' is unavailable.")
             }
             return .json(.object([
                 "name": .string(skill.name),
@@ -150,23 +170,24 @@ public struct SkillTool: ToolProtocol {
             ]))
         }
 
+        guard let body = manager.instructions(named: name) else {
+            return notFound
+        }
         var result: [String: JSONValue] = [
             "name": .string(skill.name),
             "description": .string(skill.description),
-            "content": .string(skill.content)
+            "content": .string(body)
         ]
         if let category = skill.category {
             result["category"] = .string(category)
         }
         if !skill.linkedFiles.isEmpty {
-            result["linked_files"] = .array(
-                skill.linkedFiles.keys.sorted().map { JSONValue.string($0) }
-            )
+            result["linked_files"] = .array(skill.linkedFiles.map(JSONValue.string))
         }
         return .json(.object(result))
     }
 
-    private func create(name: String?, category: String?, content: String?) async throws -> Tool.Output {
+    private func create(name: String?, category: String?, content: String?, manager: SkillsManager) async throws -> Tool.Output {
         guard let name, !name.isEmpty else {
             return .error("Missing required parameter: name for op='create'.")
         }
@@ -181,7 +202,7 @@ public struct SkillTool: ToolProtocol {
         ]))
     }
 
-    private func delete(name: String?) async throws -> Tool.Output {
+    private func delete(name: String?, manager: SkillsManager) async throws -> Tool.Output {
         guard let name, !name.isEmpty else {
             return .error("Missing required parameter: name for op='delete'.")
         }

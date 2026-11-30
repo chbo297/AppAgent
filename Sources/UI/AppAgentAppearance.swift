@@ -29,6 +29,10 @@ enum AppAgentAppearance {
     static let errorBackground = dynamicColor(light: 0xFDE8E8, dark: 0x3A2024)
     static let errorText = dynamicColor(light: 0xC81E1E, dark: 0xFF8A8A)
 
+    /// 长按小球的快捷操作：选中行的灰色胶囊、面板下方整屏的轻压暗。
+    static let quickActionsHighlight = dynamicColor(light: 0x000000, dark: 0xFFFFFF, alpha: 0.12)
+    static let quickActionsDimming = dynamicColor(light: 0x0F172A, dark: 0x000000, alpha: 0.14)
+
     static func inputBarShadowOpacity(for traitCollection: UITraitCollection) -> Float {
         traitCollection.userInterfaceStyle == .dark ? 0.42 : 0.14
     }

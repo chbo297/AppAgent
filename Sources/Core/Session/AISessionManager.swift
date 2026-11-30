@@ -11,6 +11,15 @@ import Foundation
 /// Thread-safe via property wrappers.
 public final class AISessionManager: @unchecked Sendable {
 
+    /// Posted synchronously after a committed lifecycle change, on the operation's executor.
+    /// Object is this manager; userInfo contains `change` (LifecycleChange) and `sessionIDs` ([String]).
+    /// Observers must schedule async work, never block the posting thread awaiting preparation.
+    public static let sessionsDidChangeNotification = Notification.Name("AISessionManagerSessionsDidChange")
+
+    public enum LifecycleChange: String, Sendable {
+        case created, archived, restored, purged, merged, restoredAll
+    }
+
     /// Active sessions keyed by ID.
     @Locked
     public private(set) var sessions: [String: AISession] = [:]
@@ -19,6 +28,17 @@ public final class AISessionManager: @unchecked Sendable {
     public let storage: any SessionStorage
     private let lifecycleQueue = SessionLifecycleQueue()
     private let runAdmissionLock = ReadersWriterLock()
+
+    // Accessed only inside lifecycleQueue operations, including across storage awaits.
+    private var didRestoreAll = false
+
+    /// Tracks the one startup sweep so internal callers can await background maintenance.
+    @Locked
+    private(set) var initialAttachmentSweepTask: Task<Int, Never>? = nil
+
+    /// Internal async observation point for controlled materialization tests.
+    @Locked
+    var materializationObserver: (@Sendable (String) async -> Void)? = nil
 
     /// Back-reference to the owning AIAgent.
     @WeakLocked
@@ -62,6 +82,10 @@ public final class AISessionManager: @unchecked Sendable {
         self._agent = WeakLocked(wrappedValue: nil)
     }
 
+    func setLifecycleEnqueueObserver(_ observer: (@Sendable () -> Void)?) async {
+        await lifecycleQueue.setEnqueueObserver(observer)
+    }
+
     // MARK: - Session ID Generation
 
     /// Generate a unique session ID, checking against existing sessions.
@@ -98,12 +122,30 @@ public final class AISessionManager: @unchecked Sendable {
         provider: (any ModelProvider)? = nil,
         modelId: String? = nil
     ) async -> AISession {
+        let session = await makeSession(title: title, toolPolicy: toolPolicy, provider: provider, modelId: modelId)
+        $sessions.mutate {
+            $0[session.id] = session
+        }
+        notifyLifecycle(.created, sessionIDs: [session.id])
+        return session
+    }
+
+    /// Build without publishing, so preparation can recheck for a concurrent background creation.
+    private func makeSession(
+        title: String = "New Chat",
+        toolPolicy: ToolCentral.ToolPolicy? = nil,
+        provider: (any ModelProvider)? = nil,
+        modelId: String? = nil
+    ) async -> AISession {
         let mask = agent?.buildMask()
 
         // Build policy chain: agent policy (from mask) + session policy
         var policies: [ToolCentral.ToolPolicy] = []
         if let agentPolicy = mask?.toolPolicy {
             policies.append(agentPolicy)
+        }
+        if let mask {
+            policies.append(.init(excludedNames: mask.profile.disabledBuiltInTools))
         }
         if let sessionPolicy = toolPolicy {
             policies.append(sessionPolicy)
@@ -113,6 +155,11 @@ public final class AISessionManager: @unchecked Sendable {
         if let registry = mask?.toolCentral ?? agent?.toolCentral {
             installedTools = await registry.resolveTools(policies: policies)
         }
+        #if canImport(UIKit)
+        installedTools = AppAgentWorkspaceTool.configuredTools(
+            installedTools, for: mask?.agent, policies: policies
+        )
+        #endif
 
         let agentId = agent?.id ?? "unknown"
         let sessionId = generateSessionID(agentId: agentId)
@@ -127,7 +174,6 @@ public final class AISessionManager: @unchecked Sendable {
         )
         session.toolPolicy = toolPolicy
 
-        $sessions.mutate { $0[session.id] = session }
         Logger.info("AISessionManager", "createSession: id=\(session.id), title=\"\(title)\", modelId=\(modelId ?? "nil"), installedTools=\(installedTools.count)")
         return session
     }
@@ -148,6 +194,7 @@ public final class AISessionManager: @unchecked Sendable {
                 throw error
             }
             _ = $sessions.mutate { $0.removeValue(forKey: id) }
+            notifyLifecycle(.archived, sessionIDs: [id])
         }
     }
 
@@ -169,6 +216,7 @@ public final class AISessionManager: @unchecked Sendable {
             let session = await materialize(archived)
             _ = try await storage.restoreArchived(id: id)
             $sessions.mutate { $0[id] = session }
+            notifyLifecycle(.restored, sessionIDs: [id])
             return session
         }
     }
@@ -181,6 +229,7 @@ public final class AISessionManager: @unchecked Sendable {
                 throw SessionLifecycleError.notFound(id)
             }
             try await storage.purgeArchived(id: id)
+            notifyLifecycle(.purged, sessionIDs: [id])
         }
     }
 
@@ -201,8 +250,13 @@ public final class AISessionManager: @unchecked Sendable {
         }
     }
 
-    /// Restore all sessions from storage.
+    /// Restore once after a successful load. Failures can be retried without creating a session.
     public func restoreAll() async throws {
+        _ = try await restoreAllIfNeeded()
+    }
+
+    @discardableResult
+    func restoreAllIfNeeded() async throws -> Bool {
         // 内置工具的注册是 AIAgent.init 丢出去的异步 Task，没就绪就解析工具表会拿到
         // 「注册到一半」的残缺集合（靠后注册的 web_fetch / screenshot 会缺），而模型
         // 看到的清单是实时全集，于是出现「清单里有、执行时 Tool not found」。
@@ -210,14 +264,159 @@ public final class AISessionManager: @unchecked Sendable {
         // 所以闸门放在这里才真的守得住（`ensureReady` 幂等）。
         await agent?.ensureReady()
 
-        try await lifecycleQueue.run { [self] in
-            let snapshots = try await storage.loadAll().filter { owns($0) }
-            for snapshot in snapshots where sessions[snapshot.id] == nil {
-                let session = await materialize(snapshot)
-                $sessions.mutate { $0[session.id] = session }
-            }
-            Logger.info("AISessionManager", "restoreAll: loaded \(snapshots.count) owned sessions")
+        return try await lifecycleQueue.run { [self] in
+            try await restoreAllWithinLifecycle()
         }
+    }
+
+    /// Called only from lifecycleQueue; never enqueue a restore recursively.
+    private func restoreAllWithinLifecycle() async throws -> Bool {
+        guard !didRestoreAll else {
+            return false
+        }
+        let snapshots = try await storage.loadAll().filter {
+            owns($0) && $0.archivedAt == nil
+        }
+        try Task.checkCancellation()
+        var restoredIDs: [String] = []
+        defer {
+            // Cancellation does not roll back published sessions. Notify their committed IDs
+            // before releasing the queue; a retry skips them and must not notify them again.
+            if didRestoreAll || !restoredIDs.isEmpty {
+                notifyLifecycle(.restoredAll, sessionIDs: restoredIDs)
+            }
+        }
+        for snapshot in snapshots where sessions[snapshot.id] == nil {
+            let session = await materialize(snapshot)
+            try Task.checkCancellation()
+            let inserted = $sessions.mutate { active in
+                guard active[session.id] == nil else {
+                    return false
+                }
+                active[session.id] = session
+                return true
+            }
+            if inserted {
+                restoredIDs.append(session.id)
+            }
+        }
+        didRestoreAll = true
+        scheduleInitialAttachmentSweep()
+        Logger.info("AISessionManager", "restoreAll: loaded \(snapshots.count) owned sessions")
+        return true
+    }
+
+    /// The successful restore transition is shared by preparation and every restore entry point.
+    /// Never await a sweep here: it queues its own reference read behind this lifecycle operation.
+    private func scheduleInitialAttachmentSweep() {
+        guard let workspaceRoot = agent?.profile.fileResources.descriptor(for: "agent://workspace")?.rootURL else {
+            return
+        }
+        initialAttachmentSweepTask = Task.detached(priority: .utility) { [self] in
+            await sweepStagedAttachments(workspaceRoot: workspaceRoot)
+        }
+    }
+
+    /// Restore and select share one lifecycle operation; no queued restore/create callback.
+    func prepareInitialSession(
+        selectionStore: any SessionSelectionStore
+    ) async throws -> (session: AISession, created: Bool) {
+        try await lifecycleQueue.run(cancellable: true) { [self] in
+            _ = try await restoreAllWithinLifecycle()
+            try Task.checkCancellation()
+            if let selected = selectInitialSession(selectionStore: selectionStore) {
+                return (selected, false)
+            }
+            try Task.checkCancellation()
+            let resolved = await agent?.resolveProvider()
+            try Task.checkCancellation()
+            let candidate = await makeSession(provider: resolved?.provider, modelId: resolved?.modelId)
+
+            // Background createSession can publish while tools/providers are resolving. Validate
+            // and choose under the same lock as publication and recordSelectedSession.
+            let result = $sessions.mutate { active -> (session: AISession, created: Bool)? in
+                guard !Task.isCancelled else {
+                    return nil
+                }
+                let selected = preferredSession(in: active, selectionStore: selectionStore)
+                let session = selected ?? candidate
+                if selected == nil {
+                    active[session.id] = session
+                }
+                selectionStore.record(sessionID: session.id, agentID: agent?.id ?? "unknown")
+                return (session, selected == nil)
+            }
+            guard let result else {
+                throw CancellationError()
+            }
+            if result.created {
+                notifyLifecycle(.created, sessionIDs: [result.session.id])
+            }
+            return result
+        }
+    }
+
+    private func preferredSession(
+        in active: [String: AISession], selectionStore: any SessionSelectionStore
+    ) -> AISession? {
+        if let id = selectionStore.selectedSessionID(agentID: agent?.id ?? "unknown"),
+           let selected = active[id], selected.delegationDepth == 0 {
+            return selected
+        }
+        return active.values.filter {
+            $0.delegationDepth == 0
+        }.sorted {
+            if $0.updatedAt != $1.updatedAt {
+                return $0.updatedAt > $1.updatedAt
+            }
+            return $0.id < $1.id
+        }.first
+    }
+
+    private func selectInitialSession(selectionStore: any SessionSelectionStore) -> AISession? {
+        $sessions.mutate { active in
+            guard !Task.isCancelled else {
+                return nil
+            }
+            guard let selected = preferredSession(in: active, selectionStore: selectionStore) else {
+                return nil
+            }
+            selectionStore.record(sessionID: selected.id, agentID: agent?.id ?? "unknown")
+            return selected
+        }
+    }
+
+    func recordSelectedSession(_ session: AISession, selectionStore: any SessionSelectionStore) -> Bool {
+        $sessions.mutate { active in
+            guard active[session.id] === session, session.delegationDepth == 0 else {
+                return false
+            }
+            selectionStore.record(sessionID: session.id, agentID: agent?.id ?? "unknown")
+            return true
+        }
+    }
+
+    func lastSelectedSession(selectionStore: any SessionSelectionStore) -> AISession? {
+        $sessions.mutate { active in
+            guard let id = selectionStore.selectedSessionID(agentID: agent?.id ?? "unknown"),
+                  let session = active[id], session.delegationDepth == 0 else {
+                return nil
+            }
+            return session
+        }
+    }
+
+    /// ID equality alone is insufficient after archive/restore replaces an instance.
+    public func isActive(_ session: AISession) -> Bool {
+        sessions[session.id] === session
+    }
+
+    private func notifyLifecycle(_ change: LifecycleChange, sessionIDs: [String]) {
+        NotificationCenter.default.post(
+            name: Self.sessionsDidChangeNotification,
+            object: self,
+            userInfo: ["change": change, "sessionIDs": sessionIDs]
+        )
     }
 
     /// 清掉没有任何会话引用的暂存附件（见 `AttachmentFileStaging.sweep`）。
@@ -250,12 +449,14 @@ public final class AISessionManager: @unchecked Sendable {
     }
 
     private func materialize(_ snapshot: SessionSnapshot) async -> AISession {
+        await materializationObserver?(snapshot.id)
         var mask = agent?.buildMask()
         if let persistedPolicy = snapshot.executionPolicy, let currentMask = mask {
             var profile = currentMask.profile
             profile.executionPolicy = persistedPolicy
             mask = AIAgentMask(
                 profile: profile,
+                hostProfile: currentMask.hostProfile,
                 toolPolicy: currentMask.toolPolicy,
                 toolCentral: currentMask.toolCentral,
                 agent: currentMask.agent
@@ -268,9 +469,22 @@ public final class AISessionManager: @unchecked Sendable {
         // 和 createSession 走同一条策略链：恢复出来的会话不该比新建的多拿工具。
         var policies: [ToolCentral.ToolPolicy] = []
         if let agentPolicy = mask?.toolPolicy { policies.append(agentPolicy) }
+        if let mask {
+            policies.append(.init(excludedNames: mask.profile.disabledBuiltInTools))
+        }
         var installedTools: [String: any ToolProtocol] = [:]
         if let registry = mask?.toolCentral ?? agent?.toolCentral {
             installedTools = await registry.resolveTools(policies: policies)
+        }
+        #if canImport(UIKit)
+        installedTools = AppAgentWorkspaceTool.configuredTools(
+            installedTools, for: mask?.agent, policies: policies
+        )
+        #endif
+        var workspace = snapshot.workspace ?? SessionWorkspace()
+        if let violation = SessionWorkspaceLimits.violation(in: workspace) {
+            Logger.warning("AISessionManager", "Rejected restored workspace: session=\(snapshot.id), reason=\(violation); chat retained")
+            workspace = SessionWorkspace()
         }
         let session = AISession(
             id: snapshot.id, title: snapshot.title, agentMask: mask, installedTools: installedTools,
@@ -279,7 +493,7 @@ public final class AISessionManager: @unchecked Sendable {
             turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),
             chatPanel: snapshot.chatPanel ?? .half,
-            workspace: snapshot.workspace ?? SessionWorkspace()
+            workspace: workspace
         )
         // 进程死过一次：标「上次中断」，不自动重放有副作用的工具。
         session.markUnfinishedTurnsAsInterrupted()
@@ -348,6 +562,7 @@ public final class AISessionManager: @unchecked Sendable {
             }
             try await storage.save(session: result.toSnapshot())
             $sessions.mutate { $0[result.id] = result }
+            notifyLifecycle(.created, sessionIDs: [result.id])
             return result
         }
     }
@@ -378,6 +593,7 @@ public final class AISessionManager: @unchecked Sendable {
             let result = await materialize(snapshot)
             try await storage.save(session: result.toSnapshot())
             $sessions.mutate { $0[result.id] = result }
+            notifyLifecycle(.merged, sessionIDs: [result.id] + sourceIDs)
             return result
         }
     }

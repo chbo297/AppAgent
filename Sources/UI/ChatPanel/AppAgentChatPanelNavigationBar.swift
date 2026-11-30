@@ -29,12 +29,15 @@ final class AppAgentChatPanelNavigationBar: UIView {
     var onNewSessionRequested: (() -> Void)?
     var onSessionSettingsRequested: (() -> Void)?
     var onAccessoryTapped: (() -> Void)?
+    /// SDK 工作区独立拥有，不覆盖宿主的 accessory/onAccessoryTapped。
+    var onWorkspaceTapped: (() -> Void)?
 
     let sessionListButton = UIButton(type: .system)
     let collapseButton = UIButton(type: .system)
     let newSessionButton = UIButton(type: .system)
     let sessionSettingsButton = UIButton(type: .system)
     let accessoryButton = AppAgentPageToggleButton(style: .bar)
+    let workspaceButton = AppAgentPageToggleButton(style: .bar)
 
     var accessory: AppAgentNavigationAccessory? {
         didSet {
@@ -46,9 +49,21 @@ final class AppAgentChatPanelNavigationBar: UIView {
         }
     }
 
+    var workspaceAccessory: AppAgentNavigationAccessory? {
+        didSet {
+            guard workspaceAccessory != oldValue else {
+                return
+            }
+            applyWorkspaceAccessory(previous: oldValue)
+            setNeedsLayout()
+        }
+    }
+
     var title: String = "对话" {
         didSet {
-            guard title != oldValue else { return }
+            guard title != oldValue else {
+                return
+            }
             titleLabel.text = title
         }
     }
@@ -98,8 +113,17 @@ final class AppAgentChatPanelNavigationBar: UIView {
             width: buttonSize,
             height: buttonSize
         )
-        accessoryButton.frame = CGRect(
+        workspaceButton.frame = CGRect(
             x: max(newSessionButton.frame.maxX, sessionSettingsButton.frame.minX - 6 - buttonSize),
+            y: buttonY,
+            width: buttonSize,
+            height: buttonSize
+        )
+
+        let accessoryRightEdge = workspaceButton.isHidden
+            ? sessionSettingsButton.frame.minX : workspaceButton.frame.minX
+        accessoryButton.frame = CGRect(
+            x: max(newSessionButton.frame.maxX, accessoryRightEdge - 6 - buttonSize),
             y: buttonY,
             width: buttonSize,
             height: buttonSize
@@ -107,7 +131,7 @@ final class AppAgentChatPanelNavigationBar: UIView {
         // 让标题相对整条导航栏水平居中：左右各预留两侧内容中较宽的一侧宽度，
         // 使标题 frame 关于 bounds.midX 对称。
         let leftContentWidth = newSessionButton.frame.maxX
-        let rightEdge = accessoryButton.isHidden ? sessionSettingsButton.frame.minX : accessoryButton.frame.minX
+        let rightEdge = accessoryButton.isHidden ? accessoryRightEdge : accessoryButton.frame.minX
         let rightContentWidth = bounds.width - rightEdge
         let titleSideInset = max(leftContentWidth, rightContentWidth) + 8
         titleLabel.frame = CGRect(
@@ -176,6 +200,10 @@ final class AppAgentChatPanelNavigationBar: UIView {
         accessoryButton.addTarget(self, action: #selector(didTapAccessoryButton), for: .touchUpInside)
         addSubview(accessoryButton)
 
+        workspaceButton.isHidden = true
+        workspaceButton.addTarget(self, action: #selector(didTapWorkspaceButton), for: .touchUpInside)
+        addSubview(workspaceButton)
+
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLabel.textAlignment = .center
@@ -220,6 +248,16 @@ final class AppAgentChatPanelNavigationBar: UIView {
         accessoryButton.setExpanded(accessory.isActive, animated: previous != nil)
     }
 
+    private func applyWorkspaceAccessory(previous: AppAgentNavigationAccessory?) {
+        guard let workspaceAccessory else {
+            workspaceButton.isHidden = true
+            return
+        }
+        workspaceButton.isHidden = false
+        workspaceButton.accessibilityName = workspaceAccessory.accessibilityName
+        workspaceButton.setExpanded(workspaceAccessory.isActive, animated: previous != nil)
+    }
+
     @objc func didTapSessionListButton() {
         onSessionListRequested?()
     }
@@ -238,6 +276,10 @@ final class AppAgentChatPanelNavigationBar: UIView {
 
     @objc func didTapAccessoryButton() {
         onAccessoryTapped?()
+    }
+
+    @objc func didTapWorkspaceButton() {
+        onWorkspaceTapped?()
     }
 }
 

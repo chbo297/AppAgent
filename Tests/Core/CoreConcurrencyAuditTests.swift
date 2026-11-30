@@ -12,7 +12,7 @@ final class CoreConcurrencyAuditTests: XCTestCase {
             [original], session: session, turnID: 1, isFirstIteration: true)
         let wrapped = try XCTUnwrap(prepared.first)
         XCTAssertTrue(wrapped.text.contains("host question"))
-        XCTAssertNotEqual(wrapped.text, original.text)
+        XCTAssertEqual(wrapped.text, original.text, "Context must not rewrite factual events or user requests")
         XCTAssertEqual(wrapped.id, original.id)
         XCTAssertEqual(wrapped.createdAt, original.createdAt)
         XCTAssertEqual(wrapped.turnID, original.turnID)
@@ -90,11 +90,12 @@ final class CoreConcurrencyAuditTests: XCTestCase {
     func testSimultaneousSessionStartsRespectTopLevelLimit() async {
         let gate = ReadySignal()
         let agent = AIAgent(
-            id: "run-limit", profile: .init(
-                additionalPromptBuilders: [PromptBuilder("hold-run") { _ in
+            id: "run-limit", profile: .init(autoPersist: false, registerBuiltInTools: false),
+            context: AIAgentContext(
+                promptBuilders: [PromptBuilder("hold-run") { _ in
                     await gate.wait()
                     return nil
-                }], autoPersist: false, registerBuiltInTools: false),
+                }]),
             toolCentral: ToolCentral(), providerCentral: ModelProviderCentral(),
             memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage())
         let provider = AuditReplyProvider()
@@ -123,8 +124,9 @@ final class CoreConcurrencyAuditTests: XCTestCase {
         let secondGate = ReadySignal()
         let provider = AuditReplyProvider()
         let agent = AIAgent(
-            id: "stale-stream", profile: .init(
-                additionalPromptBuilders: [PromptBuilder("gate") { session in
+            id: "stale-stream", profile: .init(autoPersist: false, registerBuiltInTools: false),
+            context: AIAgentContext(
+                promptBuilders: [PromptBuilder("gate") { session in
                     if session.currentTurnID == 1 {
                         firstEntered.fulfill()
                         await firstGate.wait()
@@ -133,7 +135,7 @@ final class CoreConcurrencyAuditTests: XCTestCase {
                         await secondGate.wait()
                     }
                     return nil
-                }], autoPersist: false, registerBuiltInTools: false),
+                }]),
             toolCentral: ToolCentral(), providerCentral: ModelProviderCentral(),
             memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage())
         let session = await agent.sessionManager.createSession(provider: provider, modelId: "audit")

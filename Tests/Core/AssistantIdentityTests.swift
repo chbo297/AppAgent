@@ -9,26 +9,33 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertEqual(profile.promptBuilders.count, 1)
         XCTAssertEqual(profile.promptBuilders.first?.name, "identity")
         XCTAssertEqual(textSegments(profile), [profile.identity])
-        XCTAssertTrue(profile.identity.hasPrefix("你是小蓝，由 AppAgent 运行在宿主应用「"))
-        XCTAssertTrue(profile.identity.contains("内的 AI 助手"))
+        XCTAssertTrue(profile.identity.hasPrefix("你是小蓝，由 AppAgent 提供的 AI 助手。"))
         XCTAssertTrue(profile.identity.contains("宿主提供的功能"))
         XCTAssertTrue(profile.identity.contains("多个对话会话"))
-        XCTAssertTrue(profile.messageContextProviders.isEmpty)
+        XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
     }
 
-    func testAssistantAndHostNamesAreInjectable() {
-        let profile = AIAgentProfile(assistantName: "小青", hostAppName: "测试应用")
+    func testAssistantAndHostDefinitionsRemainSeparate() async {
+        let profile = AIAgentProfile(assistantName: "小青")
+        let host = HostAppProfile(name: "测试应用")
+        let agent = AIAgent(id: "identity-scopes", profile: profile, hostProfile: host,
+                            sessionStorage: InMemorySessionStorage())
+        let session = await agent.createSession()
+        let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let prompt = OpenAIResponsesMapper.toInstructions(parts)
 
         XCTAssertTrue(profile.identity.hasPrefix(
-            "你是小青，由 AppAgent 运行在宿主应用「测试应用」内的 AI 助手。"
+            "你是小青，由 AppAgent 提供的 AI 助手。"
         ))
+        XCTAssertFalse(profile.identity.contains("测试应用"))
+        XCTAssertEqual(prompt.components(separatedBy: "测试应用").count - 1, 1)
         XCTAssertFalse(profile.identity.contains("小蓝"))
         XCTAssertEqual(textSegments(profile), [profile.identity])
     }
 
     func testBlankAssistantNameFallsBackToXiaoLan() {
         for name in ["", " \n\t"] {
-            let profile = AIAgentProfile(assistantName: name, hostAppName: "测试应用")
+            let profile = AIAgentProfile(assistantName: name)
             XCTAssertTrue(profile.identity.hasPrefix("你是小蓝，"))
         }
     }
@@ -37,8 +44,7 @@ final class AssistantIdentityTests: XCTestCase {
         let identity = "  你是自定义助理，只遵循宿主指定的角色。\n"
         let profile = AIAgentProfile(
             identity: identity,
-            assistantName: "不应出现的名字",
-            hostAppName: "不应出现的宿主"
+            assistantName: "不应出现的名字"
         )
 
         XCTAssertEqual(profile.identity, identity)
@@ -60,13 +66,12 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertEqual(profile.promptBuilders.filter { $0.name == "identity" }.count, 1)
         let combined = textSegments(profile).joined(separator: "\n")
         XCTAssertEqual(combined.components(separatedBy: "你是小蓝").count - 1, 1)
-        XCTAssertTrue(profile.messageContextProviders.isEmpty)
+        XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
     }
 
     func testEmptyIdentityWithExtrasStillUsesDefault() {
         let profile = AIAgentProfile(
             identity: "",
-            hostAppName: "测试应用",
             additionalPromptBuilders: [PromptBuilder("保留这条规则。")]
         )
 
@@ -100,55 +105,79 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(empty.promptBuilders.isEmpty)
     }
 
-    func testHostNameResolutionPrefersOverrideThenDisplayNameThenBundleName() {
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            "指定宿主", bundleDisplayName: "显示名称", bundleName: "BundleName"
-        ), "指定宿主")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            nil, bundleDisplayName: "显示名称", bundleName: "BundleName"
+    func testMixedProfileBuildersKeepTheirOrderAcrossCacheBoundary() async throws {
+        let profile = AIAgentProfile(promptBuilders: [
+            PromptBuilder("fixed"),
+            PromptBuilder("dynamic", resolver: { _ in
+                "dynamic body"
+            }),
+            PromptBuilder("closing rule")
+        ], registerBuiltInTools: false)
+        let agent = AIAgent(id: "mixed-builders", profile: profile, hostProfile: HostAppProfile(),
+                            toolCentral: ToolCentral(), memoryStorage: InMemoryMemoryStorage(),
+                            sessionStorage: InMemorySessionStorage())
+        let session = await agent.createSession()
+        let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let text = parts.compactMap { part -> String? in
+            if case .content(let prompt) = part {
+                return prompt.text
+            }
+            return nil
+        }
+        XCTAssertEqual(text, ["fixed", "dynamic body", "closing rule"])
+        XCTAssertEqual(parts.count, 4)
+        if case .cacheControl = parts[1] {
+        } else {
+            XCTFail("The first dynamic builder starts the uncached tail")
+        }
+    }
+
+    func testHostNameResolutionPrefersDisplayNameThenBundleName() {
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: "显示名称", bundleName: "BundleName"
         ), "显示名称")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            nil, bundleDisplayName: nil, bundleName: "BundleName"
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: nil, bundleName: "BundleName"
         ), "BundleName")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            nil, bundleDisplayName: nil, bundleName: nil
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: nil, bundleName: nil
         ), "宿主应用")
+        XCTAssertEqual(HostAppProfile(name: "指定宿主").name, "指定宿主")
     }
 
     func testHostNameResolutionTrimsNamesAndSkipsBlankCandidates() {
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            " 指定宿主 \n", bundleDisplayName: "显示名称", bundleName: "BundleName"
-        ), "指定宿主")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            " \n", bundleDisplayName: " 显示名称 ", bundleName: "BundleName"
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: " 显示名称 ", bundleName: "BundleName"
         ), "显示名称")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            "", bundleDisplayName: "\t", bundleName: " BundleName\n"
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: "\t", bundleName: " BundleName\n"
         ), "BundleName")
-        XCTAssertEqual(AIAgentProfile.resolveHostAppName(
-            "\n", bundleDisplayName: "", bundleName: " \t"
+        XCTAssertEqual(HostAppProfile.resolveName(
+            bundleDisplayName: "", bundleName: " \t"
         ), "宿主应用")
     }
 
-    func testDefaultHostUsesMainBundleMetadata() {
+    func testDefaultHostUsesMainBundleMetadata() async {
         let expectedHost = ["CFBundleDisplayName", "CFBundleName"]
             .compactMap { Bundle.main.object(forInfoDictionaryKey: $0) as? String }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty } ?? "宿主应用"
 
-        for hostName: String? in [nil, "", " \n"] {
-            let profile = AIAgentProfile(hostAppName: hostName)
-            XCTAssertTrue(profile.identity.contains("宿主应用「\(expectedHost)」"))
-        }
+        XCTAssertEqual(HostAppProfile.fromBundle().name, expectedHost)
+        let agent = await AIAgentCentral().create(name: "default-host",
+                                               sessionStorage: InMemorySessionStorage())
+        XCTAssertEqual(agent.hostProfile.name, expectedHost)
+        let empty = AIAgent(id: "empty-host", hostProfile: HostAppProfile(),
+                            sessionStorage: InMemorySessionStorage())
+        XCTAssertNil(empty.hostProfile.systemPrompt)
     }
 
     func testIdentityIsStableAndDoesNotAdvertiseUnavailableToolsOrExpandScope() {
         let profile = AIAgentProfile(
-            hostAppName: "测试应用",
             registerBuiltInTools: false,
             disabledBuiltInTools: ["session"]
         )
-        let other = AIAgentProfile(hostAppName: "测试应用")
+        let other = AIAgentProfile()
 
         XCTAssertEqual(textSegments(profile), textSegments(other))
         XCTAssertTrue(profile.identity.contains("当前实际可用的工具"))
@@ -157,7 +186,7 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(profile.identity.contains("不扩大 SDK 运行时访问范围"))
         XCTAssertTrue(profile.identity.contains("工具范围与授权"))
         XCTAssertFalse(profile.identity.contains("session"))
-        XCTAssertTrue(profile.messageContextProviders.isEmpty)
+        XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
     }
 
     func testSessionToolPromptsDescribeOnDemandHistoryAndArchiveOnlyDeletion() throws {

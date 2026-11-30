@@ -83,6 +83,14 @@ let agent = await AIAgentCentral.default.create(
 let session = await agent.createSession(title: "First chat")
 ```
 
+For reusable startup rather than an intentional new conversation, use `try await agent.prepareInitialSession()` in Core.
+It restores and selects the last selected/activated valid top-level session, then the most recent valid one, otherwise prepares the first.
+Ordinary `createSession` does not change that selection. The implicit default agent is `await AIAgentCentral.default.main`;
+explicit agents retain their configuration.
+
+For built-in UIKit UI, `try await AgentUI.start(in:agent:showMode:)` prepares a session and returns hidden.
+Retain it and call `ui.show()` explicitly. See [UI Customization](UICustomization.md) for binding and direct customization APIs.
+
 ## Send a Message
 
 ```swift

@@ -84,6 +84,36 @@ public struct AppAgentActivityTimeline: Equatable {
         self.roundCount = max(0, roundCount)
     }
 
+    /// 只转换当前 run 的临时内容；阶段/终局仍由 assembler 应用 turnRecord。
+    init(activity: SessionRunActivity) {
+        self.init(startedAt: activity.startedAt)
+        for event in activity.events {
+            let count = items.count
+            let finished = items.map(\.finishedAt)
+            switch event.value {
+            case .reasoning(let text):
+                appendThinking(text)
+            case .toolStarted(let call):
+                setStage(.tooling)
+                startTool(id: call.id, name: call.name,
+                          argumentsPreview: ChatMessageAssembler.activityDetail(arguments: call.arguments))
+            case .toolCompleted(let id, let result):
+                completeTool(id: id, result: result)
+            case .toolFailed(let id, let name, let message):
+                failTool(id: id, name: name, message: message)
+            }
+            // 时间属于 Core 事件，不能每次重建都变成当前时间。
+            for index in items.indices {
+                if index >= count {
+                    items[index].startedAt = event.date
+                }
+                if items[index].finishedAt != nil, index >= finished.count || items[index].finishedAt != finished[index] {
+                    items[index].finishedAt = event.date
+                }
+            }
+        }
+    }
+
     public var isRunning: Bool { finishedAt == nil }
     public var isEmpty: Bool { items.isEmpty }
     /// 是否需要在消息 cell 中占用过程区。

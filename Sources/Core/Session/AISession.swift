@@ -106,14 +106,8 @@ public final class AISession: @unchecked Sendable {
     @Locked
     public var toolPolicy: ToolCentral.ToolPolicy?
 
-    /// Session-level system prompt parts (may contain .cacheControl markers).
-    @Locked
-    public var promptParts: [ContentOrCacheControl<SystemPrompt>] = []
-
-    /// Session-scoped message context providers (combined with agent-level providers).
-    /// Use for conversation-specific context like active document, visible map region, etc.
-    @Locked
-    public var messageContextProviders: [any MessageContextProvider] = []
+    /// Session-scoped runtime inputs and reporting baseline, independent of history and UI.
+    public let context: AISessionContext
 
     /// 当前这一轮「用户提问 → agent 答复」的编号。`addUserMessage` 时递增，
     /// agent 侧产生的消息（工具调用 / 工具结果）都打上同一个号，作为它们的归属。
@@ -209,7 +203,9 @@ public final class AISession: @unchecked Sendable {
     /// 这个会话的宿主状态汇报器：每次请求模型前读宿主状态，只把模型还不知道的部分发出去。
     ///
     /// 同一个宿主来源可以装在多个会话上，但「模型已经看到了什么」只属于这个会话。
-    public let hostStateReporter: HostStateReporter
+    public var hostStateReporter: HostStateReporter {
+        context.hostStateReporter
+    }
 
     // MARK: - Computed Properties
 
@@ -238,6 +234,7 @@ public final class AISession: @unchecked Sendable {
     public init(id: String,
          title: String = "New Chat",
          agentMask: AIAgentMask? = nil,
+         context: AISessionContext? = nil,
          installedTools: [String: any ToolProtocol] = [:],
          messages: [AIAgentMessage] = [],
          provider: (any ModelProvider)? = nil,
@@ -257,6 +254,7 @@ public final class AISession: @unchecked Sendable {
         self._title = TrackedLocked(wrappedValue: title, isEqual: ==)
         self._messages = TrackedLocked(wrappedValue: messages)
         self.agentMask = agentMask
+        self.context = context ?? AISessionContext(defaultContext: agentMask?.agent?.context)
         self._modelSelection = Locked(
             wrappedValue: ModelSelection(
                 provider: provider,
@@ -277,7 +275,6 @@ public final class AISession: @unchecked Sendable {
         self._workspace = TrackedLocked(wrappedValue: workspace, isEqual: ==)
         self._toolPolicy = Locked(wrappedValue: nil)
         self._decisionResponders = Locked(wrappedValue: .default)
-        self.hostStateReporter = HostStateReporter()
         self.uiState = SessionUIState()
         self.delegationDepth = delegationDepth
         // LLMExecutor is initialized below after all stored properties are set
@@ -289,44 +286,63 @@ public final class AISession: @unchecked Sendable {
 
     // MARK: - Host Context
 
-    /// 装上宿主状态来源（一般是一个 `HostStateStore`）并读一次。之后每次请求模型前都会再读。
+    /// Override the agent context's default state source for this session and read once.
     @discardableResult
     public func installHostStateProvider(
         _ provider: any HostStateProvider
     ) async throws -> Bool {
-        try await hostStateReporter.installProvider(provider)
+        try await context.installHostStateProvider(provider)
     }
 
-    /// 卸下宿主状态来源；之后的请求不再带宿主状态。
+    /// Clear the session override and return to the shared agent context's source.
     public func removeHostStateProvider() async {
-        await hostStateReporter.removeProvider()
+        await context.removeHostStateProvider()
     }
 
     // MARK: - Tool Management
 
     /// Refresh installedTools using diff — preserves existing instances, adds new ones, removes stale ones.
-    public func reinstallTools() async {
+    public func reinstallTools(replacing names: Set<String> = []) async {
         guard let central = agentMask?.toolCentral else { return }
 
         var policies: [ToolCentral.ToolPolicy] = []
         if let agentPolicy = agentMask?.toolPolicy {
             policies.append(agentPolicy)
         }
+        if let mask = agentMask {
+            policies.append(.init(excludedNames: mask.profile.disabledBuiltInTools))
+        }
         if let sessionPolicy = toolPolicy {
             policies.append(sessionPolicy)
         }
 
-        let newTools = await central.resolveTools(policies: policies)
+        let resolvedTools = await central.resolveTools(policies: policies)
+        #if canImport(UIKit)
+        let newTools = AppAgentWorkspaceTool.configuredTools(
+            resolvedTools, for: agentMask?.agent, policies: policies
+        )
+        #else
+        let newTools = resolvedTools
+        #endif
 
-        var merged: [String: any ToolProtocol] = [:]
-        for (name, newTool) in newTools {
-            if let existing = installedTools[name] {
-                merged[name] = existing
-            } else {
-                merged[name] = newTool
+        $installedTools.mutate { installed in
+            var merged: [String: any ToolProtocol] = [:]
+            for (name, newTool) in newTools {
+                #if canImport(UIKit)
+                // Workspace is immutable metadata, not a stateful per-session tool.
+                if newTool is AppAgentWorkspaceTool {
+                    merged[name] = newTool
+                    continue
+                }
+                #endif
+                if let existing = installed[name], !names.contains(name) {
+                    merged[name] = existing
+                } else {
+                    merged[name] = newTool
+                }
             }
+            installed = merged
         }
-        installedTools = merged
     }
 
     // MARK: - Agent Interaction
@@ -339,9 +355,10 @@ public final class AISession: @unchecked Sendable {
     /// stream is returned (no `.error` event, so the rejection does not pollute history).
     public func sendMessage(
         _ text: String,
-        attachments: [AIAgentMessage.Attachment] = []
+        attachments: [AIAgentMessage.Attachment] = [],
+        skillName: String? = nil
     ) -> AsyncStream<AIAgentEvent> {
-        startRun(.user(text, attachments: attachments))
+        startRun(.user(text, attachments: attachments, skillName: skillName))
     }
 
     /// App 代替用户发起一轮：`text` 作为这一轮的请求发给模型，面板不显示用户气泡，只显示 agent 的回复。
@@ -462,8 +479,45 @@ public final class AISession: @unchecked Sendable {
         updatedAt = Date()
     }
 
+    /// Merge only this turn's newly accepted messages under the existing history lock.
+    /// A late run must not overwrite newer turns or restore a cleared history.
+    func commitTurnMessages(_ accepted: [AIAgentMessage], turnID: Int) {
+        let turnMessages = accepted.filter { message in
+            message.turnID == turnID
+        }
+        let acceptedIDs = Set(turnMessages.map(\.id))
+        let changed = $messages.mutate { history -> Bool in
+            // Turn numbers can be reused after clearHistory; require a surviving
+            // message identity from this accepted turn, not just its number.
+            guard let last = history.lastIndex(where: { message in
+                message.turnID == turnID && acceptedIDs.contains(message.id)
+            }) else {
+                return false
+            }
+            var insertionIndex = last + 1
+            var changed = false
+            // Existing IDs are immutable anchors. Insert missing messages in their
+            // accepted order, including observations before the original request.
+            for message in turnMessages.reversed() {
+                if let existing = history.firstIndex(where: { saved in
+                    saved.turnID == turnID && saved.id == message.id
+                }) {
+                    insertionIndex = existing
+                } else {
+                    history.insert(message, at: insertionIndex)
+                    changed = true
+                }
+            }
+            return changed
+        }
+        if changed {
+            updatedAt = Date()
+        }
+    }
+
     /// Clear all messages.
     public func clearHistory() {
+        uiState.clearRunActivities()
         messages = []
         currentTurnID = 0
         turnRecords = [:]
@@ -478,36 +532,50 @@ public final class AISession: @unchecked Sendable {
     }
 
     /// 开一轮：`LLMExecutor` 在 `.preparing` 时调用。同号重开（重试）会覆盖旧记录。
-    func openTurnRecord(turnID: Int, modelRef: String?) {
+    /// `runID` 把记录绑到这次运行：clearHistory 归零编号后，旧 run 的迟到写入
+    /// 与复用同号的新记录 runID 对不上，会被下面的归属校验丢弃。
+    func openTurnRecord(turnID: Int, modelRef: String?, runID: UUID? = nil) {
         $turnRecords.mutate {
             $0[turnID] = AIAgentTurnRecord(
-                turnID: turnID, stage: .preparing, modelRef: modelRef, roundCount: 0
+                turnID: turnID, stage: .preparing, modelRef: modelRef, roundCount: 0, runID: runID
             )
         }
     }
 
+    /// 归属校验：编号会因 clearHistory 复用，写记录必须认出自哪个 run。
+    /// nil == nil 也算匹配（旧快照与测试手工开出的记录不带 runID）。
+    private func turnRecord(_ record: AIAgentTurnRecord, isOwnedBy runID: UUID?) -> Bool {
+        record.runID == runID
+    }
+
     /// 执行循环开始时记轮数；只增不减，迟到的更新不能改写终局。
-    func advanceTurnRound(turnID: Int, roundCount: Int) {
+    func advanceTurnRound(turnID: Int, roundCount: Int, runID: UUID? = nil) {
         $turnRecords.mutate {
-            guard var record = $0[turnID], !record.isFinished else { return }
+            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), !record.isFinished else {
+                return
+            }
             record.roundCount = max(record.roundCount ?? 0, roundCount)
             $0[turnID] = record
         }
     }
 
     /// 记一条给用户的过程说明；终局之后的迟到说明不再写入。
-    func appendTurnNotice(turnID: Int, text: String) {
+    func appendTurnNotice(turnID: Int, text: String, runID: UUID? = nil) {
         $turnRecords.mutate {
-            guard var record = $0[turnID], !record.isFinished else { return }
+            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), !record.isFinished else {
+                return
+            }
             record.notices = (record.notices ?? []) + [text]
             $0[turnID] = record
         }
     }
 
     /// 推进阶段。记录已经有终局了就不再动它（终局是不可逆的）。
-    func advanceTurnStage(turnID: Int, stage: AIAgentRunStage, modelRef: String? = nil) {
+    func advanceTurnStage(turnID: Int, stage: AIAgentRunStage, modelRef: String? = nil, runID: UUID? = nil) {
         $turnRecords.mutate {
-            guard var record = $0[turnID], record.outcome == nil else { return }
+            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), record.outcome == nil else {
+                return
+            }
             record.stage = stage
             if let modelRef = modelRef { record.modelRef = modelRef }
             $0[turnID] = record
@@ -515,9 +583,11 @@ public final class AISession: @unchecked Sendable {
     }
 
     /// 关一轮：写入终局。**一轮只能通过这里结束**，重复调用只有第一次生效。
-    func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil) {
+    func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil, runID: UUID? = nil) {
         $turnRecords.mutate {
-            guard var record = $0[turnID] else { return }
+            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID) else {
+                return
+            }
             guard record.outcome == nil else { return }
             record.outcome = outcome
             record.endedAt = Date()
@@ -667,6 +737,12 @@ public final class AISession: @unchecked Sendable {
             var next: [String: any ToolProtocol] = [:]
             next.reserveCapacity(tools.count)
             for tool in tools {
+                #if canImport(UIKit)
+                if tool is AppAgentWorkspaceTool {
+                    next[tool.name] = tool
+                    continue
+                }
+                #endif
                 next[tool.name] = installed[tool.name] ?? tool
             }
             installed = next

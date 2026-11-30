@@ -42,7 +42,8 @@ extension AppAgentViewController {
     /// 打开 AppAgent 层级内的设置面板（用 overlay 窗口最上层 VC 呈现）。
     /// 落地页给两个入口：「模型配置」push 进模型/API 页；「总是显示思考过程」开关就地生效。
     /// 保存和清除都应用到现有会话，保留当前聊天记录与会话选择。
-    private func presentSettings() {
+    /// 入口有两个：会话列表底部的设置按钮、长按小球的快捷操作。
+    func presentSettings() {
         let menuVC = AppAgentSettingsMenuViewController()
         menuVC.onModelSettingsSaved = { [weak self] settings in
             guard let self, let agent = self.agent else { return }

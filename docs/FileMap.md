@@ -12,11 +12,13 @@
 | **加新内置工具** | `Core/Tools/` 新建文件 → `Core/Agent/AIAgent.swift` registerBuiltInTools() 注册 → `Core/Agent/AIAgentProfile.swift` defaultBuiltInToolPrompts 加提示词 |
 | **加宿主 app 注入工具** | 同上 + `Core/Tools/Protocols/` 新建 Provider 协议 |
 | **改 session 管理** | `Core/Session/AISession.swift` + `Core/Session/AISessionManager.swift` |
-| **改 prompt 组装** | `Core/Agent/AIAgent.swift` assembleFullSystemPrompt() → `Core/Agent/PromptBuilder.swift` → `Core/Memory/MemoryStore.swift` assembleMemoryPrompts() |
+| **改默认 Agent / 初始会话选择** | `Core/Agent/AIAgentCentral.swift` + `Core/Agent/AIAgent.swift` prepareInitialSession() + `Core/Session/AISessionManager.swift` + `SessionSelectionStore.swift` |
+| **改 prompt/Context 组装** | `Core/Session/LLMExecutor.swift` assembleSystemPrompt() → `Core/Agent/AIAgentContext.swift` / `Core/Session/AISessionContext.swift`（先读 Context.md） |
 | **改执行循环** | `Core/Session/LLMExecutor.swift` runLoop() + `Core/Agent/ToolLoopDetector.swift` + `Core/Agent/ContextCompressor.swift` |
 | **查「切后台回来不动 / 一直转圈」** | `Core/Foundation/StreamIdleGuard.swift` + `Core/Foundation/BackgroundActivity.swift` + `Core/Session/LLMExecutor.swift` 流消费段（先读 `docs/TurnLifecycle.md` → 打断与恢复） |
 | **改 provider/模型** | `Core/Model/ModelProvider.swift` 协议 + `Core/Providers/Anthropic/` 参考实现 + `Core/Model/ModelProviderCentral.swift` |
-| **改 UI** | `UI/AppAgentOverlay.swift` + `UI/AppAgentViewController/` + `Core/Session/SessionUIState.swift`（先读 `docs/UILayer.md`） |
+| **改 UI** | `UI/AgentUI.swift`（公开入口）+ `UI/AppAgentViewController/`（内部渲染）+ `Core/Session/SessionUIState.swift`（先读 `docs/UILayer.md`） |
+| **改工作区** | `UI/Workspace/AgentWorkspaceUI.swift`（UI）+ `Core/Session/SessionWorkspace.swift` / `AISession+Workspace.swift`（持久数据；先读 `docs/Workspace.md`） |
 | **改 memory 系统** | `Core/Memory/MemoryStore.swift` 协调 + `Core/Memory/MemoryStorage.swift` 协议 + `Core/Tools/MemoryTool.swift` LLM 接口 |
 | **加测试** | `Tests/Core/AppAgentCoreTests.swift`（用 InMemorySessionStorage / InMemoryMemoryStorage 隔离） |
 
@@ -26,11 +28,13 @@
 
 | 文件 | 职责 |
 |------|------|
-| `AIAgent.swift` | 顶层 facade：持有 session/memory/skills，组装 system prompt，注册内置工具 |
+| `AIAgent.swift` | 顶层 facade：持有 session/memory/skills、固定 hostProfile 与共享 Context，注册内置工具；prepareInitialSession / recordSelectedSession 的 Core 入口 |
+| `HostAppProfile.swift` | App 固定定义，值类型，唯一 systemPrompt 渲染入口 |
+| `AIAgentContext.swift` | Agent 实例共享的运行时输入与默认宿主状态来源 |
 | `AIAgentProfile.swift` | Agent 配置：promptBuilders、identity、maxIterations、toolPrompts、memoryConfig |
 | `AIAgentDelegate.swift` | 宿主 app 回调协议：session 生命周期 + `policyFor(request:)` 策略钩子（非交互；呈现由 AppAgent 面板负责） |
 | `AIAgentMask.swift` | session 创建时的不可变配置快照（profile、toolPolicy、toolCentral），解耦 session 与 Agent 运行时变更 |
-| `AIAgentCentral.swift` | 全局 Agent 注册中心 actor，提供懒加载 "main" agent |
+| `AIAgentCentral.swift` | Agent 注册中心 actor：懒建并复用 main、仅隐式创建应用已存配置；resolveAgent 保留显式实例 |
 | `PromptBuilder.swift` | 静态文本 / 动态闭包的 system prompt 片段 |
 | `ToolLoopDetector.swift` | 检测工具调用循环（精确重复 + A-B 乒乓），防止无限执行 |
 | `ContextCompressor.swift` | 上下文压缩协议 |
@@ -45,7 +49,9 @@
 | 文件 | 职责 |
 |------|------|
 | `AISession.swift` | 单次对话：持有 provider、modelId、messages、tools、uiState；sendMessage 创建 Executor 驱动对话；`requestDecision` 是「等用户拍板」的唯一入口 |
-| `AISessionManager.swift` | Session 生命周期管理：创建、删除、持久化、恢复 |
+| `AISessionManager.swift` | Session 生命周期管理：创建、删除、持久化、恢复；串行准备初始会话、校验精确 active 实例与生命周期通知 |
+| `SessionSelectionStore.swift` | 按 agent ID 保存最后选中有效顶层 Session；UserDefaults 默认实现，选择不属于 UI |
+| `SessionWorkspace.swift` + `AISession+Workspace.swift` | 会话持久工作区数据、整次校验、H5/插槽 content/state 读写、变更通知和保存重试；不依赖工作区 UI |
 | `AISession+Permission.swift` | 会话级权限授予（「在本会话中允许」）与撤销，随 `SessionSnapshot.permissionGrants` 落盘 |
 | `LLMExecutor.swift` | LLM ↔ tool 执行循环引擎：流式调用、工具执行、重试、上下文压缩 |
 | `SessionDecisionCenter.swift` | `DecisionRequest` / `DecisionOption` / `DecisionOutcome` / `DecisionResponder` + 进程级 `DecisionResponderCentral` 注册表 |
@@ -99,7 +105,8 @@
 | `ClipboardTool.swift` | 系统剪贴板读写 |
 | `HapticTool.swift` | 触觉反馈 |
 | `AppActionTool.swift` | 通过 AppActionProvider 执行宿主 app 业务动作 |
-| `AppNavigateTool.swift` | 通过 AppNavigationProvider 执行应用内导航 |
+| `AppOpenEntryTool.swift` | 通过 AppEntryOpeningProvider 打开产品功能入口 |
+| `AppAgentWorkspaceTool.swift` | `workspace` 工具 + `AppAgentWorkspaceSlot`：会话工作区的 H5 文件/状态/显隐；前台实况只经 `liveReporter` hook 由 UI 回接 |
 | `AppStateTool.swift` | 现读会话装上的 `HostStateProvider`（`app_state` 工具） |
 | `WebSearchTool.swift` | 通过 WebSearchProvider 执行网络搜索 |
 | `WebFetchTool.swift` | 抓任意 http(s) URL：HTML→文本 / raw / head，可 save_as 落盘；SSRF 拦截 + 不可信栅栏 |
@@ -118,7 +125,7 @@
 | 文件 | 职责 |
 |------|------|
 | `AppActionProvider.swift` | AppActionProvider 协议 + AppAction 数据结构 |
-| `AppNavigationProvider.swift` | AppNavigationProvider 协议 + AppRoute 数据结构 |
+| `AppEntryOpeningProvider.swift` | AppEntryOpeningProvider 协议 + AppEntry 数据结构 |
 
 > **注**: `WebSearchProvider` 协议直接定义在 `WebSearchTool.swift` 内，不在此目录。
 
@@ -178,13 +185,15 @@
 
 | 目录 / 文件 | 职责 |
 |------|------|
-| `UI/AppAgentOverlay.swift` + `AppAgentWindow.swift` | 宿主集成入口：穿透 overlay window（`windowLevel = .normal + 1`）+ 门面 |
+| `UI/AgentUI.swift` | 唯一公开 UI 门面：start 返回隐藏、精确 Session 绑定、整套显隐与 ShowMode、直接定制属性；持有 AgentWorkspaceUI |
+| `UI/AppAgentWindow.swift` | 内部穿透 window（`windowLevel = .normal + 1`），不作为原生公开 API |
 | `UI/AppAgentSessionContainerView.swift` | 会话容器：输入栏之下，装工作区容器和对话面板容器，收起成小球时整体淡出 |
-| `UI/AppAgentViewController/` | 主控制器与其分片：ChatPanel、输入栏布局/委托、键盘、session 绑定与侧栏、语音输入 |
+| `UI/AppAgentViewController/` | 内部主控制器与其分片：ChatPanel、输入栏布局/委托、键盘、session 绑定与侧栏、QuickActions 接线、语音输入 |
+| `UI/AppAgentQuickAction.swift` + `AppAgentQuickActionsView.swift` + `AppAgentQuickActionsLayout.swift` + `AppAgentQuickActionsPressGestureRecognizer.swift` | 公开快捷入口描述与内部菜单：延迟图片、松手 Date 回调、布局/命中与长按 |
 | `UI/AppAgentInputBar.swift` + `AppAgentInputBarFramePolicy.swift` + `AppAgentMenuButton` + `AppAgentTextView` | 底部胶囊输入栏：多行草稿、布局压缩阶段、pan 手势、扩大后的输入命中区、右侧动作槽（加号/发送/停止） |
 | `UI/AppAgentAttachmentPicker.swift` + `AppAgentAttachmentViews.swift` | 输入栏加号面板：图片 / 文件选择、附件缩略图行 |
 | `UI/AppAgentPageToggleButton.swift` | 公开的配套页面开关控件（顶栏与宿主页面共用） |
-| `UI/Workspace/` | 会话工作区：`AppAgentWorkspace`（唯一入口）、宿主协议 `AppAgentWorkspaceHost` / 插槽视图、容器（会话容器里的子控制器）与页面 VC、状态落盘、`workspace` 工具、H5 内容/触摸/scheme/桥脚本（见 `docs/Workspace.md`） |
+| `UI/Workspace/` | `AgentWorkspaceUI`（ui.workspace）：可选 configure(host:)、UI 开关、懒容器/页面/插槽、独立导航开关；AppAgentWorkspaceHost / 插槽协议、H5 内容/触摸/scheme/桥脚本；workspace 工具与持久数据归 Core（见 `docs/Workspace.md`） |
 | `UI/ChatPanel/` | BODragScroll 面板：coordinator、几何/detent、消息列表、导航栏、过程区（timeline + view）、决策卡片（`AppAgentDecisionCardView` + `AppAgentDecisionOptionRow` + `AppAgentDecisionPresenter`） |
 | `UI/ChatMessage.swift` + `ChatMessageCell.swift` | 展示层消息模型与气泡 cell（正文为可选中 UITextView，附过程区） |
 | `UI/ChatMessageAssembler.swift` | 把 wire 记录组装成用户视角的对话列表（按 turnID 归属，工具往返收进过程区） |

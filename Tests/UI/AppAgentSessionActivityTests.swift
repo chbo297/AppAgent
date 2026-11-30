@@ -16,6 +16,23 @@ final class AppAgentSessionActivityTests: XCTestCase {
             - AppAgentChatMessageListView.latestReplyUserTailHeight
     )
 
+    @discardableResult
+    private func recordActivity(_ events: [SessionRunActivity.Payload], in session: AISession) throws -> UUID {
+        let turnID = session.currentTurnID
+        let record = try XCTUnwrap(session.turnRecord(turnID: turnID))
+        let runID = UUID()
+        session.uiState.beginRunActivity(runID: runID)
+        session.uiState.openRunActivity(runID: runID, turnID: turnID, startedAt: record.startedAt)
+        for event in events {
+            session.uiState.appendRunActivity(event, runID: runID, turnID: turnID)
+        }
+        return runID
+    }
+
+    private func activity(in session: AISession) throws -> AppAgentActivityTimeline {
+        AppAgentActivityTimeline(activity: try XCTUnwrap(session.uiState.runActivity))
+    }
+
     func testReusedTurnAfterClearDoesNotInheritCollapseChoice() async throws {
         let demo = await AppAgentFailureDemo.make()
         let session = demo.session
@@ -106,9 +123,11 @@ final class AppAgentSessionActivityTests: XCTestCase {
         controller.switchSession(to: session.id)
         session.uiState.onChange = nil // 精确驱动与生产相同的通知入口，不依赖调度时序。
 
-        var timeline = AppAgentActivityTimeline()
-        timeline.appendThinking("先检查结构")
-        timeline.startTool(id: "slow", name: "web_fetch", argumentsPreview: "url=example")
+        let runID = try recordActivity([
+            .reasoning("先检查结构"),
+            .toolStarted(.init(id: "slow", name: "web_fetch", arguments: ["url": .string("example")]))
+        ], in: session)
+        var timeline = try activity(in: session)
         controller.applyActivity(timeline)
         var message = try XCTUnwrap(controller.chatMessages.last)
         message.isActivityExpanded = false
@@ -131,7 +150,8 @@ final class AppAgentSessionActivityTests: XCTestCase {
         XCTAssertEqual(controller.chatMessages.last?.activity?.items, timeline.items)
         XCTAssertFalse(try XCTUnwrap(controller.chatMessages.last).isActivityExpanded)
 
-        timeline.appendThinking("等待期间收到的新内容")
+        session.uiState.appendRunActivity(.reasoning("等待期间收到的新内容"), runID: runID, turnID: turnID)
+        timeline = try activity(in: session)
         controller.applyActivity(timeline)
         XCTAssertEqual(controller.chatMessages.last?.activity?.furthestStage, .tooling)
 
@@ -161,8 +181,8 @@ final class AppAgentSessionActivityTests: XCTestCase {
         session.uiState.onChange = nil
 
         let reasoning = (1...30).map { "思考明细第 \($0) 行" }.joined(separator: "\n")
-        var live = AppAgentActivityTimeline()
-        live.appendThinking(reasoning)
+        try recordActivity([.reasoning(reasoning)], in: session)
+        let live = try activity(in: session)
         controller.applyActivity(live)
         session.updateMessages(session.messages + [
             AIAgentMessage(role: .assistant, content: [.text("最终答案")], turnID: turnID)
@@ -234,10 +254,12 @@ final class AppAgentSessionActivityTests: XCTestCase {
             controller.switchSession(to: session.id)
             session.uiState.onChange = nil
 
-            var live = AppAgentActivityTimeline()
-            live.appendThinking("已经展示的思考")
-            live.startTool(id: "read", name: "file_read", argumentsPreview: "path=a")
-            live.failTool(id: "read", name: "file_read", message: "完整错误\n最后一行")
+            try recordActivity([
+                .reasoning("已经展示的思考"),
+                .toolStarted(.init(id: "read", name: "file_read", arguments: ["path": .string("a")])),
+                .toolFailed(id: "read", name: "file_read", message: "完整错误\n最后一行")
+            ], in: session)
+            let live = try activity(in: session)
             controller.applyActivity(live)
             session.closeTurnRecord(turnID: turnID, outcome: outcome, stage: .requesting)
             controller.reloadFromSession(reason: .browsing)
@@ -285,10 +307,8 @@ final class AppAgentSessionActivityTests: XCTestCase {
         session.uiState.onChange = nil
 
         let call = AIAgentMessage.ToolCall(id: "read", name: "file_read", arguments: [:])
-        var live = AppAgentActivityTimeline()
-        live.appendThinking("先确认文件位置")
-        live.startTool(id: call.id, name: call.name, argumentsPreview: "")
-        live.appendThinking("等待读取结果")
+        try recordActivity([.reasoning("先确认文件位置"), .toolStarted(call), .reasoning("等待读取结果")], in: session)
+        let live = try activity(in: session)
         controller.applyActivity(live)
         var expanded = try XCTUnwrap(controller.chatMessages.last)
         expanded.isActivityExpanded = true

@@ -11,10 +11,26 @@ import UIKit
 /// Hosts a draggable ChatPanel and an input bar (AppAgentInputBar).
 /// All layout is done via manual frames in `viewDidLayoutSubviews`.
 ///
-/// **只能作为 `AppAgentWindow` 的 rootViewController 使用**（由 `AppAgentOverlay` 装配）。
+/// **只能作为 `AppAgentWindow` 的 rootViewController 使用**（由 `AgentUI` 装配）。
 /// 不支持宿主把它塞进自己的 VC 层级：面板几何、键盘联动、决策卡片定位都按「独占一个穿透
 /// window」推导，嵌进宿主容器后这些前提都不成立。宿主要自定义 UI 就直接对着 `AISession` 写。
-public class AppAgentViewController: UIViewController {
+class AppAgentViewController: UIViewController {
+    weak var uiOwner: AgentUI?
+    var isManagedByAgentUI = false
+    var onSessionSelected: ((AISession) -> Void)?
+    private var activationValidity: Locked<Bool>?
+    private static weak var bindingOwner: AppAgentViewController?
+
+    var allowsUIUpdates: Bool {
+        guard let uiOwner else {
+            return !isManagedByAgentUI // 仅 SDK 内部独立控制器；owner 释放不能恢复 UI 权限。
+        }
+        return uiOwner.isVisible && AgentUI.foreground === uiOwner
+    }
+
+    var allowsDecisionPresentation: Bool {
+        allowsUIUpdates && (uiOwner == nil || !inputBar.isCollapsed)
+    }
 
     // MARK: - Public API
 
@@ -25,10 +41,11 @@ public class AppAgentViewController: UIViewController {
     public var agent: AIAgent? {
         didSet {
             if oldValue !== agent {
-                if let currentSessionId {
+                if allowsUIUpdates, let currentSessionId {
                     oldValue?.session(id: currentSessionId)?.uiState.onChange = nil
                 }
                 detachStreamConsumer()
+                boundSession = nil
                 // 旧 agent 的请求不结束、不替用户拍板：只是不再由这块面板展示，回到 presenter 挂着，
                 // 等能展示那个会话的面板（或换绑回来）再贴出来。
                 pendingDecisions.removeAll()
@@ -44,10 +61,9 @@ public class AppAgentViewController: UIViewController {
             // 让纯 UI 调试无需模型配置也能跑。
             usesFixedDebugReply = (agent == nil)
             // 让 session 的 'switch' 能真正切换当前展示的会话（核心不认识 current session）。
-            oldValue?.activateSessionHandler = nil
-            agent?.activateSessionHandler = { [weak self] sessionId in
-                DispatchQueue.main.async { self?.switchSession(to: sessionId) }
-                return true
+            if allowsUIUpdates {
+                oldValue?.activateSessionHandler = nil
+                activateUIBinding()
             }
             guard isViewLoaded else { return }
             reloadSessionSidebarItems()
@@ -66,8 +82,8 @@ public class AppAgentViewController: UIViewController {
         }
     }
 
-    /// 绑定了本控制器的工作区（`AppAgentWorkspace.install` 时设置）；会话切换、展示状态、面板隐藏直接送过去。
-    weak var workspace: AppAgentWorkspace?
+    /// AgentUI 装配的工作区；会话切换、展示状态、面板隐藏直接送过去。
+    weak var workspace: AgentWorkspaceUI?
 
     /// 上一次报出去的展示状态，用来判等去重。
     var lastReportedUIState: AppAgentUIState?
@@ -82,19 +98,33 @@ public class AppAgentViewController: UIViewController {
 
     /// The currently displayed session ID.
     public private(set) var currentSessionId: String?
+    private weak var boundSession: AISession?
 
     /// Convenience: the current session object.
     public var currentSession: AISession? {
-        guard let id = currentSessionId else { return nil }
-        return agent?.session(id: id)
+        boundSession
     }
 
     /// Switch to a different session.
     public func switchSession(to sessionId: String) {
+        guard let selected = agent?.session(id: sessionId), agent?.sessionManager.isActive(selected) == true,
+              selected.delegationDepth == 0 else {
+            return
+        }
+        if currentSession === selected {
+            _ = agent?.recordSelectedSession(selected)
+            onSessionSelected?(selected)
+            return
+        }
         let old = currentSessionId
         detachStreamConsumer()
-        currentSession?.uiState.onChange = nil
+        if allowsUIUpdates {
+            currentSession?.uiState.onChange = nil
+        }
         currentSessionId = sessionId
+        boundSession = selected
+        _ = agent?.recordSelectedSession(selected)
+        onSessionSelected?(selected)
         // 展开态是「这个会话里用户点开了哪些轮」，换会话就不再适用。
         expandedActivityTurnIDs.removeAll()
         collapsedActivityTurnIDs.removeAll()
@@ -107,10 +137,14 @@ public class AppAgentViewController: UIViewController {
             chatPanelView.listView.setMessages([])
         }
         // 换会话要回到最新一条。
-        reloadFromSession(forceScrollToBottom: true, reason: .browsing)
+        if allowsUIUpdates {
+            reloadFromSession(forceScrollToBottom: true, reason: .browsing)
+        }
         bindUIState()
         if let session = currentSession {
-            applySessionChatPanel(session.chatPanel, animated: true)
+            if allowsUIUpdates {
+                applySessionChatPanel(session.chatPanel, animated: true)
+            }
         }
         if isViewLoaded {
             presentPendingDecision(for: sessionId)
@@ -193,6 +227,8 @@ public class AppAgentViewController: UIViewController {
     /// 展开 resize 期间，当前位置以零速度抬手是否会收起；仅在结果翻转时触发反馈。
     var expandedResizeWouldCollapseAtZeroVelocity: Bool?
     var collapsedMoveTracking: AppAgentCollapsedInputBarMoveTracking?
+    /// 长按小球呼出的快捷操作；只在那次长按期间存在。
+    var quickActionsView: AppAgentQuickActionsView?
     var storedExpandedInputBarWidth: CGFloat?
     var storedCollapsedInputBarPlacement: CGPoint?
     var expandedResizeStableWidth: CGFloat?
@@ -257,6 +293,20 @@ public class AppAgentViewController: UIViewController {
     /// 用户点了 `navigationAccessory` 按钮。SDK 不改按钮状态，由宿主切换页面后再更新 `navigationAccessory`。
     public var onNavigationAccessoryTapped: (() -> Void)?
 
+    var workspaceAccessory: AppAgentNavigationAccessory? {
+        didSet {
+            chatPanelView.navigationBar.workspaceAccessory = workspaceAccessory
+            if workspaceAccessory?.isActive != oldValue?.isActive {
+                relayoutForHostReservedBottomChange()
+            }
+        }
+    }
+    var onWorkspaceTapped: (() -> Void)?
+
+    /// App 配置的快捷入口，数组顺序按离手指从近到远排列，均位于 AppAgent 设置之前。
+    /// 注册不加载图标；菜单打开后固定当次快照，修改数组仅影响下次展示。赋值 [] 清空。
+    public var quickActions: [AppAgentQuickAction] = []
+
     /// inputBar 布局偏好的持久化存储；frame 策略本身在 AppAgentInputBarFramePolicy。
     let inputBarLayoutStore: AppAgentInputBarLayoutStoring = AppAgentUserDefaultsInputBarLayoutStore()
 
@@ -315,6 +365,7 @@ public class AppAgentViewController: UIViewController {
     }
 
     deinit {
+        activationValidity?.wrappedValue = false
         // 不结清在等的授权/澄清请求：它们挂在 presenter 上继续等用户，presenter 只弱引用面板，
         // 面板没了它们自动回到「没人展示」，下一个面板 attach 时再贴出来。→ docs/Decisions.md
         // 也不取消流消费者（见 `detachStreamConsumer`）：它只弱引用面板，下一个事件到达时自己退出。
@@ -333,12 +384,16 @@ public class AppAgentViewController: UIViewController {
     /// 把「等用户拍板」的呈现权拿到 AppAgent 自己手上：卡片在对话面板内弹，
     /// 宿主 app 不需要实现任何异步回调。
     private func registerDecisionPresenter() {
-        guard registersDecisionPresenter else { return }
+        guard registersDecisionPresenter, allowsDecisionPresentation else {
+            return
+        }
         decisionPresenterAttached = true
         decisionPresenter.attach(
             self,
             present: { [weak self] request, sessionId, requestId, complete in
-                guard let self else { return false }
+                guard let self, self.allowsDecisionPresentation else {
+                    return false
+                }
                 return self.enqueueDecision(request, sessionId: sessionId,
                                             requestId: requestId, complete: complete)
             },
@@ -347,6 +402,67 @@ public class AppAgentViewController: UIViewController {
                 self?.cancelDecision(requestId: requestId)
             }
         )
+    }
+
+    func activateUIBinding() {
+        guard allowsUIUpdates else {
+            return
+        }
+        if Self.bindingOwner !== self {
+            Self.bindingOwner?.deactivateUIBinding()
+            Self.bindingOwner = self
+        }
+        activationValidity?.wrappedValue = false
+        let validity = Locked(wrappedValue: true)
+        activationValidity = validity
+        agent?.activateSessionHandler = { [weak self, weak agent, validity] sessionId in
+            guard validity.wrappedValue,
+                  let selected = agent?.session(id: sessionId), selected.delegationDepth == 0,
+                  agent?.sessionManager.isActive(selected) == true else {
+                return false
+            }
+            Task { @MainActor [weak self] in
+                guard validity.wrappedValue, let self, self.allowsUIUpdates else {
+                    return
+                }
+                self.switchSession(to: sessionId)
+            }
+            return true
+        }
+        bindUIState()
+        updateDecisionPresentationEligibility()
+    }
+
+    func deactivateUIBinding() {
+        inputBar.skillSendMenu = nil
+        detachStreamConsumer()
+        activationValidity?.wrappedValue = false
+        activationValidity = nil
+        if Self.bindingOwner === self {
+            Self.bindingOwner = nil
+            agent?.activateSessionHandler = nil
+            currentSession?.uiState.onChange = nil
+        }
+        decisionPresenter.detach(self)
+        decisionPresenterAttached = false
+        pendingDecisions.removeAll()
+        dismissDecisionCard()
+    }
+
+    func updateDecisionPresentationEligibility() {
+        if allowsDecisionPresentation {
+            if !decisionPresenterAttached {
+                registerDecisionPresenter()
+            }
+            if let sessionId = currentSessionId {
+                presentPendingDecision(for: sessionId)
+            }
+        } else if decisionPresenterAttached {
+            decisionPresenter.detach(self)
+            decisionPresenterAttached = false
+            pendingDecisions.removeAll()
+            dismissDecisionCard()
+        }
     }
 
 #if DEBUG

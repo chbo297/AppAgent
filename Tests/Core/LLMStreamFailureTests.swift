@@ -2,6 +2,61 @@ import XCTest
 @testable import AppAgent
 
 final class LLMStreamFailureTests: XCTestCase {
+    func testCoreActivitySurvivesUnobservedRunAndRejectsLateUpdates() async throws {
+        let provider = ScriptedProvider(steps: [
+            .events([
+                .reasoningDelta("先分析"),
+                .toolCall(.init(id: "missing", name: "missing_tool", arguments: [:])),
+                .done(stopReason: .toolUse)
+            ]),
+            .events([.reasoningDelta("继续分析"), .textDelta("答案"), .done(stopReason: .endTurn)])
+        ])
+        let central = ModelProviderCentral()
+        await central.register(name: "p", provider: provider)
+        let agent = makeAgent(central: central, policy: .init(primary: "p/m"))
+        let session = await agent.createSession()
+        XCTAssertNil(session.uiState.onChange)
+        for await _ in session.sendMessage("测试") {
+            // 没有 UI 消费逻辑：Core 必须自行累积 reasoning 和工具失败。
+        }
+        let activity = try XCTUnwrap(session.uiState.runActivity)
+        XCTAssertEqual(activity.turnID, 1)
+        XCTAssertEqual(activity.startedAt, session.turnRecord(turnID: 1)?.startedAt)
+        XCTAssertEqual(activity.events.count, 4)
+        guard case .reasoning("先分析") = activity.events[0].value,
+              case .toolStarted(let call) = activity.events[1].value,
+              case .toolFailed("missing", "missing_tool", _) = activity.events[2].value,
+              case .reasoning("继续分析") = activity.events[3].value else {
+            return XCTFail("Reasoning/tool order must survive without VC")
+        }
+        XCTAssertEqual(call.id, "missing")
+        let sameID = AISession(id: session.id)
+        XCTAssertNil(sameID.uiState.runActivity, "Temporary contents belong to the Session instance")
+        session.uiState.appendRunActivity(.reasoning("late"), runID: activity.runID, turnID: 1)
+        XCTAssertEqual(session.uiState.runActivity?.events.count, 4, "Terminal run rejects late updates")
+
+        let nextID = UUID()
+        session.uiState.beginRunActivity(runID: nextID)
+        session.uiState.openRunActivity(runID: nextID, turnID: 2, startedAt: Date())
+        session.uiState.appendRunActivity(.reasoning("new"), runID: nextID, turnID: 2)
+        session.uiState.openRunActivity(runID: activity.runID, turnID: 1, startedAt: activity.startedAt)
+        session.uiState.appendRunActivity(.reasoning("old run"), runID: activity.runID, turnID: 2)
+        session.uiState.appendRunActivity(.reasoning("old turn"), runID: nextID, turnID: 1)
+        session.uiState.finishRunActivity(runID: activity.runID)
+        XCTAssertEqual(session.uiState.runActivity?.runID, nextID)
+        XCTAssertEqual(session.uiState.runActivity?.events.count, 1)
+        XCTAssertEqual(session.uiState.runActivities[1]?.events.count, 4, "New run must retain the old Session-owned contents")
+
+        // 重建磁盘数据不会重复恢复一份 reasoning 历史。
+        let storage = InMemorySessionStorage()
+        try await storage.save(session: session.toSnapshot())
+        let restored = AIAgent(id: agent.id, profile: .init(registerBuiltInTools: false), sessionStorage: storage)
+        try await restored.restoreAll()
+        XCTAssertNil(restored.session(id: session.id)?.uiState.runActivity)
+        session.clearHistory()
+        XCTAssertTrue(session.uiState.runActivities.isEmpty)
+    }
+
     func testProtocolFailuresAreNotLoggedAsSuccessAndCarryRequestID() async throws {
         let previousEnabled = AppAgentDebugLog.shared.isEnabled
         AppAgentDebugLog.shared.isEnabled = true
@@ -106,10 +161,25 @@ final class LLMStreamFailureTests: XCTestCase {
             XCTAssertEqual(replies.map(\.text), [failures == 1 ? "完整回答" : "半截回答 2"])
             XCTAssertTrue(replies.allSatisfy { $0.toolCalls.isEmpty })
             XCTAssertEqual(replies.first?.turnID, 1)
+            let observations = session.messages.filter { message in
+                message.messageType == .context
+            }
+            XCTAssertEqual(observations.count, failures == 1 ? 1 : 0,
+                           "Only a complete successful attempt may commit its context frame")
+            if let observation = observations.first {
+                XCTAssertTrue(provider.requests.last?.contains { message in
+                    message.id == observation.id
+                } ?? false)
+                XCTAssertFalse(provider.requests.first?.contains { message in
+                    message.id == observation.id
+                } ?? false, "The failed attempt must not be recorded as model-observed context")
+            }
             let record = try XCTUnwrap(session.turnRecord(turnID: 1))
             XCTAssertTrue(record.isFinished)
             if failures == 1 {
                 XCTAssertEqual(record.outcome, .answered)
+                let activity = try XCTUnwrap(session.uiState.runActivity)
+                XCTAssertTrue(activity.events.isEmpty, "Discarded attempts must not leak reasoning/tools into final answer")
             } else {
                 XCTAssertEqual(record.failedStage, .streaming)
             }
@@ -134,7 +204,7 @@ final class LLMStreamFailureTests: XCTestCase {
         XCTAssertEqual(session.turnRecord(turnID: 1)?.outcome, .answered)
     }
 
-    /// 换模型后重放给备用模型的历史要重新整理：最新请求带上下文包装，不是原始文本。
+    /// 换模型后重建请求视图：用户原文不变，事实上下文独立重发全量。
     func testFallbackReplaysPreparedProviderViewNotRawHistory() async throws {
         let central = ModelProviderCentral()
         let primary = PartialFailureProvider(failures: 1)
@@ -148,8 +218,11 @@ final class LLMStreamFailureTests: XCTestCase {
 
         let primaryUser = try XCTUnwrap(primary.requests.first?.last { $0.role == .user })
         let replayUser = try XCTUnwrap(fallback.requests.last?.last { $0.role == .user })
-        XCTAssertNotEqual(primaryUser.text, "测试", "首轮请求本来就带上下文包装")
+        XCTAssertEqual(primaryUser.text, "测试")
         XCTAssertEqual(replayUser.text, primaryUser.text)
+        XCTAssertTrue(fallback.requests.last?.contains { message in
+            message.messageType == .context && message.text.contains("context_state")
+        } ?? false)
     }
 
     func testSSEErrorsPreserveProtocolDetailsAndRetryOnlyKnownTransientFailures() throws {
@@ -290,19 +363,20 @@ final class LLMStreamFailureTests: XCTestCase {
     func testAnthropicTruncatedToolCallIsDiscardedOnlyWhenOutputLimitHit() throws {
         for (stop, shouldThrow) in [("max_tokens", false), ("tool_use", true)] {
             var calls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
+            var inputTokens: Int?
             let lines: [(String, String)] = [
                 ("content_block_start", #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"file"}}"#),
                 ("content_block_delta", #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a"}}"#),
                 ("content_block_stop", #"{"type":"content_block_stop","index":0}"#)
             ]
             for (name, data) in lines {
-                XCTAssertTrue(try AnthropicMapper.parseSSEEvent(SSEEvent(event: name, data: data), activeToolCalls: &calls).isEmpty)
+                XCTAssertTrue(try AnthropicMapper.parseSSEEvent(SSEEvent(event: name, data: data), activeToolCalls: &calls, inputTokens: &inputTokens).isEmpty)
             }
             let delta = SSEEvent(event: "message_delta", data: #"{"type":"message_delta","delta":{"stop_reason":""# + stop + #""}}"#)
             if shouldThrow {
-                XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls))
+                XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls, inputTokens: &inputTokens))
             } else {
-                let events = try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls)
+                let events = try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls, inputTokens: &inputTokens)
                 XCTAssertEqual(events.count, 2)
                 guard case .discardedToolCall("file") = events.first, case .done(.maxTokens) = events.last else {
                     return XCTFail("应报被丢弃的调用名 + maxTokens，交给执行器续写")
@@ -538,6 +612,7 @@ private final class PartialFailureProvider: ModelProvider, @unchecked Sendable {
                     return
                 }
                 continuation.yield(.textDelta("半截回答 \(attempt)"))
+                continuation.yield(.reasoningDelta("discarded thinking \(attempt)"))
                 continuation.yield(.toolCall(.init(id: "unexecuted", name: "never_execute", arguments: [:])))
                 continuation.finish(throwing: ModelError.httpError(statusCode: 503, body: "流中断"))
             } else {

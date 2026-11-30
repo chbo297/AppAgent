@@ -89,7 +89,7 @@ extension AppAgentViewController {
     /// 布局实际使用的预留高度。配套页面展开时盖住了宿主底部控件，输入栏回到安全区位置；
     /// 非有限或负值按 0 处理，避免宿主传错值把输入栏推出可用区。
     var effectiveHostReservedBottomHeight: CGFloat {
-        guard navigationAccessory?.isActive != true else {
+        guard navigationAccessory?.isActive != true, workspaceAccessory?.isActive != true else {
             return 0
         }
         return hostReservedBottomHeight.isFinite ? max(0, hostReservedBottomHeight) : 0
@@ -196,6 +196,10 @@ extension AppAgentViewController {
             currentUIChangeReason = nil
         }
         if didChange {
+            if quickActionsView != nil {
+                inputBar.cancelQuickActionsPress()
+                dismissQuickActions()
+            }
             inputBar.setInputBarFrame(targetFrame, animation: animation)
         }
         // inputBar 手势 changed 使用 `.immediate`，ChatPanel frame 与 alpha 会随每个 frame 直接更新；
@@ -212,6 +216,7 @@ extension AppAgentViewController {
         // 故意**不**按 `didChange` 短路：键盘顶起时 inputBar 可能没动、面板容器却整体上移了，
         // 那也是宿主要知道的遮挡变化。重复通知由状态判等去重。
         notifyUIStateChangeIfNeeded(reason: reason, animation: animation.uiAnimation)
+        updateDecisionPresentationEligibility()
     }
 
     func didInputBarFrameChange(from oldFrame: CGRect, to newFrame: CGRect) -> Bool {

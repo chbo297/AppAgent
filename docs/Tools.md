@@ -52,7 +52,7 @@ prevent another thread replacing a file between validation and I/O.
 `HostInspectionContext` on every call. Custom providers must enforce it before
 enumeration, target resolution, mutation and patch re-enabling. Do not store a
 mutable global scope on a shared provider. `HostStateProvider`,
-`AppActionProvider` and `AppNavigationProvider` are host-only contracts; the SDK
+`AppActionProvider` and `AppEntryOpeningProvider` are host-only contracts; the SDK
 cannot safely infer ownership from opaque host strings.
 
 This is an inspection boundary, **not an in-process security sandbox**. Arbitrary
@@ -62,20 +62,18 @@ by `device_info` still includes AppAgent and other SDKs—there is no fabricated
 “SDK-subtracted” value. Public native provider APIs are trusted integration APIs,
 not substitutes for the tool authorization path.
 
-## Navigation submission
+## Opening a product entry
 
-`AppNavigationProvider.navigate(to:parameters:)` remains `async throws -> Void`.
-A normal return only promises that the host accepted/submitted the navigation
-request. It does not confirm that a page is visible or that navigation completed.
-Reject requests that cannot be submitted by throwing; after submission, do not
-throw merely because presentation is pending or completion cannot be observed.
-Such an error could trigger a duplicate navigation request.
+Call `open_entry` with `{}` to discover entries. `available_entries` lists each
+entry's `key`, `name` and `description`. When present, `parameters` lists accepted
+parameter names and `required` lists the required subset. Discovery submits no request.
 
-`app_navigate` reports `success: true`, `submitted: true`,
-`completion: "unconfirmed"` and “Navigation request submitted” on normal return.
-Here `success` refers only to submission. Confirm presentation through the host's
-current page/state before deciding whether to retry. Calls without a route only
-list available routes and do not submit navigation.
+To open an entry, pass `entryKey` and an optional `parameters` object. The host's
+`AppEntryOpeningProvider.openEntry(entryKey:parameters:)` receives an empty dictionary
+when the object is omitted. Nested objects, arrays and scalars retain their JSON types.
+On acceptance the tool returns `success: true`, `submitted: true` and
+`completion: "unconfirmed"`. Check host state before retrying. The provider throws
+if it cannot accept the request. Pending presentation alone is no reason to retry.
 
 ## ToolProtocol
 
@@ -294,3 +292,23 @@ for await event in session.sendMessage("What is the weather in Tokyo?") {
 The SDK includes tools for clarification, memory, todos, logical file resources, progressive skills, text-to-speech, delegation, unified session discovery, clipboard, haptics, screenshots, app actions/navigation/state, and web search.
 
 Host app tools such as app actions, app state, and web search require provider implementations supplied by the host app.
+
+### Local skills
+
+Provide a directory of `SKILL.md` packages through `AIAgent(skillsManager:)`.
+The `description` in frontmatter describes when a skill applies. A normal request
+carries a compact index of model-invocable skills (up to 4 KiB). The model can
+load a matching name directly or use `catalog` and `list` to browse further.
+Read a single reference with `skill(op: "load", name: ..., file_path: ...)`.
+
+Use `await session.userInvocableSkills()` for a skill picker and pass its selected
+name to `session.sendMessage("Summarize these notes", skillName: "summarize")`.
+In the UIKit composer, enter the request or add an attachment, then long-press
+Send and choose the skill. A tap sends the draft normally.
+The first request and any tool continuations in that turn receive the instructions
+as user-role context. An unavailable selection ends the turn with an error before
+the model request.
+
+Both invocation modes default to enabled. Set `disable-model-invocation: true`
+for manual workflows or `user-invocable: false` for automatically selected
+background knowledge. Tool calls made while following a skill use session permissions.

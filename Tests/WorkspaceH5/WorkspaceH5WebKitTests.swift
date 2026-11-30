@@ -351,7 +351,7 @@ extension H5Tests {
     }
 
     static func bridgeTests(_ browser: H5Browser) {
-        run("bridge/state copy isolation, read-only API and pending pre-layout state") {
+        run("bridge/state copy isolation and pre-layout data writes") {
             try browser.assertJS("""
             (() => {
                 const copy = window.appAgent.workspace.state;
@@ -370,14 +370,13 @@ extension H5Tests {
             window.appAgent.workspace.setState("queued", "2");
             null
             """)
-            try require(browser.messages(ofType: "setState").isEmpty)
-            try browser.layout()
-            try browser.wait("pending state flushed") {
-                !browser.messages(ofType: "setState").isEmpty
+            try browser.wait("pre-layout state delivered") {
+                browser.messages(ofType: "setState").count == 2
             }
             let states = browser.messages(ofType: "setState")
-            try require(states.count == 1 && states[0]["key"] as? String == "queued" && states[0]["value"] as? String == "2")
+            try require(states[0]["value"] as? String == "1" && states[1]["value"] as? String == "2")
             try require(states[0]["documentID"] as? String == browser.handler.documentID)
+            try browser.layout()
             try browser.assertJS("window.layoutEvents.at(-1).epoch === 7")
         }
         run("bridge/setState is text by key: message, delete, type and byte limits") {
@@ -397,7 +396,7 @@ extension H5Tests {
                 if ("text" in window.appAgent.workspace.state) {
                     return false;
                 }
-                for (const [key, value] of [["", "x"], [1, "x"], ["k", 1], ["k", {}], ["k", undefined]]) {
+                for (const [key, value] of [["", "x"], ["a".repeat(257), "x"], [1, "x"], ["k", 1], ["k", {}], ["k", undefined]]) {
                     try {
                         window.appAgent.workspace.setState(key, value);
                         return false;
@@ -619,12 +618,16 @@ extension H5Tests {
                                                               CGPoint(x: 0, y: 10)]]),
                         "polygon must stay inside the viewport")
         }
-        run("bridge/inactive old page suppressed, h5 disallows slot regions, epoch resync") {
+        run("bridge/inactive data delivered, touch suppressed and epoch resync") {
             try browser.layout(epoch: 8, active: false)
-            let count = browser.messages.count
+            let count = browser.messages(ofType: "setState").count
             _ = try browser.evaluate("window.appAgent.workspace.setState(\"inactive\", \"1\"); null")
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[1, 2, 3, 4]]) === false")
-            try require(browser.messages.count == count)
+            try browser.wait("inactive state delivered") {
+                browser.messages(ofType: "setState").count == count + 1
+            }
+            // Replacing the page snapshot cannot make a later layout replay an earlier data write.
+            _ = try browser.evaluate("window.__appAgentWorkspaceState({inactive: 'newer'}); null")
             try browser.layout(epoch: 9, hasSlot: false)
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[1, 2, 3, 4]]) === false")
             try browser.layout(epoch: 10)
@@ -644,7 +647,8 @@ extension H5Tests {
             _ = try other.evaluate("window.appAgent.workspace.setState(\"page\", \"3\"); null")
             try require(other.messages(ofType: "setState").last?["documentID"] as? String == other.handler.documentID)
             try require(other.handler.documentID != browser.handler.documentID)
-            try browser.assertJS("window.appAgent.workspace.state.inactive === \"1\"")
+            try browser.assertJS("window.appAgent.workspace.state.inactive === \"newer\"")
+            try require(browser.messages(ofType: "setState").count == count + 1, "layout must not replay state writes")
             try other.assertJS("window.appAgent.workspace.state.page === \"3\"")
         }
         run("bridge/layout event detail cannot mutate native layout epoch") {

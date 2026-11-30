@@ -82,7 +82,7 @@ public final class LLMExecutor: @unchecked Sendable {
 
     /// 一轮的请求从哪来：用户发言，或 App 代发（见 `AIAgentMessage.appRequest`）。
     public enum Request: Sendable {
-        case user(String, attachments: [AIAgentMessage.Attachment])
+        case user(String, attachments: [AIAgentMessage.Attachment], skillName: String? = nil)
         case app(String, trigger: String?)
     }
 
@@ -112,6 +112,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let task = _runTask
             _runTask = nil
             _activeRunID = runID
+            session?.uiState.beginRunActivity(runID: runID)
             return task
         }
         previousTask?.cancel()
@@ -131,6 +132,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let journal = TurnJournal(
                 session: self.session,
                 continuation: outputContinuation,
+                runID: runID,
                 isActive: { [weak self] in self?.isActiveRun(runID) ?? false },
                 persist: { [weak self] session, force in
                     self?.persistTurnState(session: session, force: force)
@@ -164,17 +166,23 @@ public final class LLMExecutor: @unchecked Sendable {
             journal.prepareUI()
 
             let turnID: Int
+            let selectedName: String?
             switch request {
-            case .user(let text, let attachments):
+            case .user(let text, let attachments, let skillName):
+                selectedName = skillName
                 turnID = session.addUserMessage(text, attachments: attachments)
                 Logger.info("LLMExecutor", "run: sessionId=\(session.id), text=\"\(text.prefix(100))\(text.count > 100 ? "..." : "")\", attachments=\(attachments.count), messageCount=\(session.messages.count)")
             case .app(let text, let trigger):
+                selectedName = nil
                 turnID = session.addAppRequest(text, trigger: trigger)
                 Logger.info("LLMExecutor", "run(app): sessionId=\(session.id), trigger=\(trigger ?? "-"), chars=\(text.count), messageCount=\(session.messages.count)")
             }
             journal.openTurn(turnID: turnID)
 
-            await session.hostStateReporter.startRun(runID)
+            let hasHostContextHistory = session.messages.contains { message in
+                message.messageType == .hostState || message.messageType == .hostStateChange
+            }
+            await session.hostStateReporter.startRun(runID, hasHostContextHistory: hasHostContextHistory)
             guard self.isActiveRun(runID), !Task.isCancelled else {
                 journal.failed(AIAgentError.cancelled)
                 return
@@ -210,19 +218,24 @@ public final class LLMExecutor: @unchecked Sendable {
             defer { if inheritedGrant == nil { grant.invalidate() } }
             await withTaskCancellationHandler {
                 await HostInspectionAccess.$authorization.withValue(grant) {
-                    await self.runLoop(
-                        runID: runID,
-                        turnID: turnID,
-                        initialMessages: session.messages,
-                        provider: provider,
-                        modelId: modelId,
-                        modelSelectionGeneration: modelSelection.generation,
-                        maxIterations: maxIter,
-                        session: session,
-                        agent: agent,
-                        journal: journal,
-                        continuation: outputContinuation
-                    )
+                    let selection = selectedName.map { name in
+                        TurnSkillSelection(session: ObjectIdentifier(session), turnID: turnID, name: name)
+                    }
+                    await TurnSkillSelection.$current.withValue(selection) {
+                        await self.runLoop(
+                            runID: runID,
+                            turnID: turnID,
+                            initialMessages: session.messages,
+                            provider: provider,
+                            modelId: modelId,
+                            modelSelectionGeneration: modelSelection.generation,
+                            maxIterations: maxIter,
+                            session: session,
+                            agent: agent,
+                            journal: journal,
+                            continuation: outputContinuation
+                        )
+                    }
                 }
             } onCancel: {
                 if inheritedGrant == nil { grant.invalidate() }
@@ -316,37 +329,33 @@ public final class LLMExecutor: @unchecked Sendable {
             // No mask — minimal prompt
             var result: [ContentOrCacheControl<SystemPrompt>] = []
             result.append(.cacheControl)
-            result.append(contentsOf: session.promptParts)
+            result.append(contentsOf: session.context.promptParts)
             return result
         }
 
         var result: [ContentOrCacheControl<SystemPrompt>] = []
         let profile = mask.profile
+        var runtimeBuilders: [PromptBuilder] = []
 
         // 1. Prompt builders
+        var runtimeTailStarted = false
         for builder in profile.promptBuilders {
-            switch builder.content {
-            case .text(let text):
+            if case .closure = builder.content {
+                runtimeTailStarted = true
+            }
+            if runtimeTailStarted {
+                runtimeBuilders.append(builder)
+            } else if case .text(let text) = builder.content {
                 result.append(.content(SystemPrompt(text)))
-            case .closure(let resolver):
-                if let text = await resolver(session) {
-                    result.append(.content(SystemPrompt(text)))
-                }
             }
         }
 
-        // 2. Memory prompts (from agent.memoryStore — NOT in mask)
-        if let memoryStore = mask.agent?.memoryStore {
-            let memoryPrompts = await memoryStore.assembleMemoryPrompts()
-            for prompt in memoryPrompts {
-                result.append(.content(prompt))
-            }
-            if !memoryPrompts.isEmpty {
-                result.append(.cacheControl)
-            }
+        // Host definition is rendered once, alongside the fixed Agent definition.
+        if let prompt = mask.hostProfile.systemPrompt {
+            result.append(.content(prompt))
         }
 
-        // 3. Tool-specific prompts
+        // Tool instructions share the fixed prefix; memory must not precede them.
         let resolvedTools: [any ToolProtocol]
         if let tools {
             resolvedTools = tools
@@ -366,11 +375,26 @@ public final class LLMExecutor: @unchecked Sendable {
             result.append(.content(SystemPrompt(sources)))
         }
 
-        // 4. Cache break
+        // The fixed prefix ends here. Changing inputs do not invalidate it.
         result.append(.cacheControl)
 
-        // 5. Session-level prompt parts
-        result.append(contentsOf: session.promptParts)
+        if let memoryStore = mask.agent?.memoryStore {
+            for prompt in await memoryStore.assembleMemoryPrompts() {
+                result.append(.content(prompt))
+            }
+        }
+        runtimeBuilders.append(contentsOf: session.context.defaultContext?.promptBuilders ?? [])
+        for builder in runtimeBuilders {
+            switch builder.content {
+            case .text(let text):
+                result.append(.content(SystemPrompt(text)))
+            case .closure(let resolver):
+                if let text = await resolver(session) {
+                    result.append(.content(SystemPrompt(text)))
+                }
+            }
+        }
+        result.append(contentsOf: session.context.promptParts)
 
         return result
     }
@@ -383,6 +407,9 @@ public final class LLMExecutor: @unchecked Sendable {
         var policies: [ToolCentral.ToolPolicy] = []
         if let agentPolicy = session.agentMask?.toolPolicy {
             policies.append(agentPolicy)
+        }
+        if let mask = session.agentMask {
+            policies.append(.init(excludedNames: mask.profile.disabledBuiltInTools))
         }
         if let sessionPolicy = session.toolPolicy {
             policies.append(sessionPolicy)
@@ -398,16 +425,25 @@ public final class LLMExecutor: @unchecked Sendable {
         // Installed tools (per-session instances) override shared ones with the same name,
         // but only if they survive the policy filter (name + group rules, using each
         // installed tool's own group).
+        let installedTools = session.installedTools
         let survivingInstalled = ToolCentral.ToolPolicy.apply(
             policies,
-            to: Set(session.installedTools.keys),
-            groupOf: { session.installedTools[$0]?.group }
+            to: Set(installedTools.keys),
+            groupOf: {
+                installedTools[$0]?.group
+            }
         )
         for name in survivingInstalled {
-            if let tool = session.installedTools[name] {
+            if let tool = installedTools[name] {
                 allTools[name] = tool
             }
         }
+        #if canImport(UIKit)
+        // Apply after the merge so an older installed description cannot hide the agent override.
+        allTools = AppAgentWorkspaceTool.configuredTools(
+            allTools, for: session.agentMask?.agent, policies: policies
+        )
+        #endif
 
         // Filter: only enabled tools; on-demand groups only after `load_tools` in this session.
         let loadedGroups = session.loadedToolGroups(groupOf: { name in
@@ -596,6 +632,7 @@ public final class LLMExecutor: @unchecked Sendable {
         )
         await session.hostStateReporter.invalidateModelBaseline()
         state.forceFullHostStateNextRequest = true
+        state.messageContextSnapshot = nil
         session.deliveredToolGuides = []
         Logger.info("LLMExecutor", "context compressed (\(reason)): ~\(estimatedTokens) → target ~\(targetTokens) tokens, messages: \(beforeCount) → \(state.providerMessages.count)")
         // 压缩会改变模型看到的内容，诊断包里必须看得到，否则「答非所问」只能拼原始请求去查。
@@ -649,6 +686,7 @@ public final class LLMExecutor: @unchecked Sendable {
         guard let next = fallback.next else { return .noCandidateLeft }
 
         state.forceFullHostStateNextRequest = true
+        state.messageContextSnapshot = nil
         // 换模型要从完整历史重建「发给模型的视图」，而不是直接用原始历史：否则会带回已剔除的
         // 孤儿轮（Anthropic 连续 user 报错）、丢掉中断说明和最新请求上的上下文包装。
         state.providerMessages = await self.prepareMessagesForProvider(
@@ -687,7 +725,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 state.canPublishFallback = false
             }
             context.session.advanceTurnStage(
-                turnID: context.turnID, stage: .requesting, modelRef: next.ref
+                turnID: context.turnID, stage: .requesting, modelRef: next.ref, runID: context.runID
             )
         }
         return .switched
@@ -758,6 +796,8 @@ public final class LLMExecutor: @unchecked Sendable {
             }
         }
 
+        var skillContext: AIAgentMessage?
+        var didPrepareSkills = false
         while state.iteration < maxIterations {
             // Check cancellation
             guard !Task.isCancelled else {
@@ -786,6 +826,21 @@ public final class LLMExecutor: @unchecked Sendable {
             // Offer 与 execute 必须同源：下面 `executeSingleTool` 用 `tool(named:)` 查表，
             // 所以先把执行表对齐到刚算出的清单，避免「清单里有、执行时找不到」。
             session.syncInstalledTools(availableTools)
+            if !didPrepareSkills {
+                do {
+                    skillContext = try await session.skillRequestContext(
+                        tool: availableTools.compactMap { tool in
+                            tool as? SkillTool
+                        }.first,
+                        selectedName: TurnSkillSelection.current?.name,
+                        turnID: turnID
+                    )
+                    didPrepareSkills = true
+                } catch {
+                    finishWithError(error, messages: state.currentMessages)
+                    return
+                }
+            }
             Logger.debug("LLMExecutor", "availableTools: [\(availableTools.map(\.name).joined(separator: ", "))]")
 
             // 2. Assemble system prompt（复用上面那份清单，别再解析一遍）
@@ -837,6 +892,25 @@ public final class LLMExecutor: @unchecked Sendable {
             }
 
             // 5. Stream completion from provider
+            var messagesForProvider = state.providerMessages
+            if let skillContext,
+               !messagesForProvider.contains(where: { message in
+                   message.id == skillContext.id
+               }) {
+                let requestIndex = messagesForProvider.firstIndex { message in
+                    message.turnID == turnID && message.opensTurn
+                } ?? 0
+                messagesForProvider.insert(skillContext, at: requestIndex)
+            }
+            let contextSnapshot = await messageContextSnapshot(
+                session: session, previous: state.messageContextSnapshot
+            )
+            guard self.isActiveRun(runID), !Task.isCancelled else {
+                finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
+                return
+            }
+
+            // Read the host source after external facts have finished suspending.
             let preparedHostContext: PreparedHostContext?
             do {
                 preparedHostContext = try await session.hostStateReporter.prepare(
@@ -850,10 +924,19 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             state.forceFullHostStateNextRequest = false
 
-            var messagesForProvider = state.providerMessages
-            if let preparedHostContext {
-                messagesForProvider.append(preparedHostContext.message(turnID: turnID))
+            // Host reads may also finish after cancellation or run replacement.
+            guard self.isActiveRun(runID), !Task.isCancelled else {
+                await discardPreparedHostContext(preparedHostContext)
+                finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
+                return
             }
+            let contextMessage = MessageContextFormatter.message(
+                contextSnapshot, previous: state.messageContextSnapshot, turnID: turnID
+            )
+            let observations = [contextMessage, preparedHostContext?.message(turnID: turnID)].compactMap { message in
+                message
+            }
+            Self.insertObservations(observations, into: &messagesForProvider)
             let requestID = UUID().uuidString
             let providerStream = ModelRequestLogContext.$requestID.withValue(requestID) {
                 state.provider.streamCompletion(
@@ -898,6 +981,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let streamStart = Date()
 
             // Consume the stream
+            journal.beginAttempt()
             var assistantText = ""
             var toolCalls: [AIAgentMessage.ToolCall] = []
             var discardedToolNames: [String] = []
@@ -919,7 +1003,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     case .toolCall(let call):
                         toolCalls.append(call)
                         setStage(.streaming)
-                        continuation.yield(.toolCallStarted(call))
+                        journal.toolStarted(call)
 
                     case .discardedToolCall(let name):
                         discardedToolNames.append(name.isEmpty ? "tool" : name)
@@ -1136,6 +1220,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     context: switchContext
                 ) {
                 case .switched:
+                    journal.attemptDiscarded()
                     continue
                 case .cancelled:
                     await discardPreparedHostContext(preparedHostContext)
@@ -1183,12 +1268,30 @@ public final class LLMExecutor: @unchecked Sendable {
             // record what host state the model has seen. Tool execution may still fail,
             // but the provider did receive this host context successfully.
             let committedHostContext = await commitPreparedHostContext(preparedHostContext)
-            if committedHostContext {
-                state.providerMessages = messagesForProvider
-            } else {
-                // 只丢掉这次没提交成功的宿主上下文：providerMessages 本来就不含它，
-                // 保留已整理（剔孤儿轮、上下文包装、压缩）的视图，下一请求强制重发快照。
+
+            // Ordinary facts succeeded independently of the host source's lease.
+            // Preserve the prepared/compacted provider view, not the full history.
+            state.providerMessages = messagesForProvider
+            state.messageContextSnapshot = contextSnapshot
+            let acceptedObservations = observations.filter { message in
+                committedHostContext || !message.isHostContext
+            }
+            if !committedHostContext {
+                state.providerMessages.removeAll { message in
+                    observations.contains { observation in
+                        observation.isHostContext && observation.id == message.id
+                    }
+                }
                 state.forceFullHostStateNextRequest = true
+            }
+            Self.insertObservations(acceptedObservations, into: &state.currentMessages)
+
+            // Commit before any tool/continuation await. A consumed host event must
+            // survive cancellation, and a late commit can only add to its own turn.
+            journal.commitMessages(state.currentMessages)
+            guard self.isActiveRun(runID), !Task.isCancelled else {
+                finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
+                return
             }
 
             // 6. Build assistant message
@@ -1206,6 +1309,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 state.currentMessages.append(assistantMessage)
                 state.providerMessages.append(assistantMessage)
             }
+            if toolCalls.isEmpty {
+                journal.commitMessages(state.currentMessages)
+            }
 
             // 7. If tool_use, execute tools and loop.
             // 撞到单次输出上限（max_tokens）时，已经完整收到的工具调用照常执行；
@@ -1218,7 +1324,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     calls: toolCalls,
                     session: session,
                     loopDetector: &state.loopDetector,
-                    continuation: continuation
+                    journal: journal
                 )
 
                 if let terminalError {
@@ -1238,6 +1344,8 @@ public final class LLMExecutor: @unchecked Sendable {
                 )
                 state.currentMessages.append(toolResultMessage)
                 state.providerMessages.append(toolResultMessage)
+                // Only persist tool calls together with their adjacent results.
+                journal.commitMessages(state.currentMessages)
                 continue
             }
 
@@ -1260,6 +1368,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     )
                     state.currentMessages.append(note)
                     state.providerMessages.append(note)
+                    journal.commitMessages(state.currentMessages)
                     Logger.info("LLMExecutor", "maxTokens: auto-continue \(state.outputContinuations)/\(Self.maxOutputContinuations), partialTextLength=\(assistantText.count)")
                     AppAgentDebugLog.shared.record(
                         .retry,
@@ -1308,7 +1417,7 @@ public final class LLMExecutor: @unchecked Sendable {
         calls: [AIAgentMessage.ToolCall],
         session: AISession,
         loopDetector: inout ToolLoopDetector,
-        continuation: AsyncStream<AIAgentEvent>.Continuation
+        journal: TurnJournal
     ) async -> (results: [AIAgentMessage.Content], terminalError: Error?) {
 
         // Phase 1: Sequential loop detection
@@ -1324,7 +1433,7 @@ public final class LLMExecutor: @unchecked Sendable {
             case .critical(let message):
                 Logger.error("LLMExecutor", "toolLoopCritical: \(message)")
                 let error = AIAgentError.toolLoopDetected(call.name)
-                continuation.yield(.toolCallFailed(toolCallId: call.id, name: call.name, error: error))
+                journal.toolFailed(id: call.id, name: call.name, error: error)
                 return (results: [], terminalError: error)
             case .warning(let message):
                 Logger.warning("LLMExecutor", "toolLoopWarning: \(message)")
@@ -1345,7 +1454,7 @@ public final class LLMExecutor: @unchecked Sendable {
         var executionResults: [String: (content: AIAgentMessage.Content, event: AIAgentEvent?)] = [:]
 
         if !executableCalls.isEmpty {
-            let toolTimeout = session.executionPolicy.toolTimeout
+            let toolTimeout = session.executionPolicy.toolTimeoutNanoseconds
             var concurrentCalls: [AIAgentMessage.ToolCall] = []
             var serialCalls: [AIAgentMessage.ToolCall] = []
             for call in executableCalls {
@@ -1382,6 +1491,9 @@ public final class LLMExecutor: @unchecked Sendable {
 
                 for await result in group {
                     executionResults[result.0] = (result.1, result.2)
+                    if let event = result.2 {
+                        recordToolEvent(event, journal: journal)
+                    }
                 }
             }
 
@@ -1392,6 +1504,9 @@ public final class LLMExecutor: @unchecked Sendable {
                     toolTimeout: toolTimeout
                 )
                 executionResults[result.0] = (result.1, result.2)
+                if let event = result.2 {
+                    recordToolEvent(event, journal: journal)
+                }
             }
         }
 
@@ -1401,19 +1516,27 @@ public final class LLMExecutor: @unchecked Sendable {
         for call in calls {
             if let pre = preResults[call.id] {
                 if let event = pre.event {
-                    continuation.yield(event)
+                    recordToolEvent(event, journal: journal)
                 }
                 orderedResults.append(pre.content)
             } else if let exec = executionResults[call.id] {
-                // Yield event in original order
-                if let event = exec.event {
-                    continuation.yield(event)
-                }
+                // 过程已在工具返回时记录，wire 结果仍按原始顺序排列。
                 orderedResults.append(exec.content)
             }
         }
 
         return (results: orderedResults, terminalError: nil)
+    }
+
+    private func recordToolEvent(_ event: AIAgentEvent, journal: TurnJournal) {
+        switch event {
+        case .toolCallCompleted(let id, let result):
+            journal.toolCompleted(id: id, result: result)
+        case .toolCallFailed(let id, let name, let error):
+            journal.toolFailed(id: id, name: name, error: error)
+        default:
+            break
+        }
     }
 
     /// Execute a single tool call with safety check and timeout.
@@ -1424,7 +1547,7 @@ public final class LLMExecutor: @unchecked Sendable {
     private static func executeSingleTool(
         call: AIAgentMessage.ToolCall,
         session: AISession,
-        toolTimeout: TimeInterval
+        toolTimeout: UInt64
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
         let outcome = await runSingleTool(call: call, session: session, toolTimeout: toolTimeout)
         guard let guide = session.tool(named: call.name)?.usageGuide,
@@ -1448,7 +1571,7 @@ public final class LLMExecutor: @unchecked Sendable {
     private static func runSingleTool(
         call: AIAgentMessage.ToolCall,
         session: AISession,
-        toolTimeout: TimeInterval
+        toolTimeout: UInt64
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
         let argsDescription = describeArgumentsForLog(call.arguments)
         Logger.info("LLMExecutor", "toolExec: name=\(call.name), id=\(call.id), args={\(argsDescription)}")
@@ -1584,25 +1707,18 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
             }
 
-            // Execute with timeout
+            // 授权通过后、执行前再验一次。等用户作答的工具（clarify、权限/选择卡片）
+            // 不套超时：一直等到作答、跳过或会话被取消。
             let startTime = CFAbsoluteTimeGetCurrent()
-            let result = try await withThrowingTaskGroup(of: Tool.Output.self) { group in
-                group.addTask {
-                    // Recheck after authorization and task scheduling, immediately before execution.
-                    try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
-                    try requireEnabled(tool)
-                    return try await tool.execute(arguments: toolArguments, session: session)
-                }
-                // 等用户作答的工具由卡片倒计时收尾；用户关掉倒计时后必须一直等，不能被这里掐断。
-                if !tool.waitsForUser {
-                    group.addTask {
-                        try await Task.sleep(nanoseconds: UInt64(toolTimeout * 1_000_000_000))
-                        throw AIAgentError.toolExecutionTimedOut(toolName: call.name)
-                    }
-                }
-                let first = try await group.next()!
-                group.cancelAll()
-                return first
+            let result: Tool.Output
+            if tool.waitsForUser {
+                try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
+                try requireEnabled(tool)
+                result = try await tool.execute(arguments: toolArguments, session: session)
+            } else {
+                result = try await Self.executeToolWithTimeout(
+                    tool, arguments: toolArguments, session: session, timeout: toolTimeout
+                )
             }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             let budget = tool.outputMaxBytes ?? session.executionPolicy.toolOutputMaxBytes
@@ -1631,6 +1747,104 @@ public final class LLMExecutor: @unchecked Sendable {
                 isError: true
             ))
             return (call.id, content, .toolCallFailed(toolCallId: call.id, name: call.name, error: error))
+        }
+    }
+
+    /// 硬超时执行一个工具：到点按超时失败返回，不再等不合作的工具收尾
+    /// （旧实现把超时塞进任务组，组退出时要等所有子任务，卡死的工具会让超时永远发不出来）。
+    /// 超时时工具任务收到协作取消；迟到的结果直接丢弃，已发生的副作用不回滚——
+    /// 工具实现必须正确响应取消（见 docs/ToolSafety.md）。
+    private static func executeToolWithTimeout(
+        _ tool: any ToolProtocol,
+        arguments: [String: JSONValue],
+        session: AISession,
+        timeout: UInt64
+    ) async throws -> Tool.Output {
+        let race = ToolTimeoutRace()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let work = Task {
+                    do {
+                        // Recheck immediately before execution.
+                        try await ToolExecutionAccess.requireAllowed(tool, arguments: arguments, session: session)
+                        try requireEnabled(tool)
+                        let output = try await tool.execute(arguments: arguments, session: session)
+                        race.win {
+                            continuation.resume(returning: output)
+                        }
+                    } catch {
+                        race.win {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                let watchdog = Task {
+                    do {
+                        try await Task.sleep(nanoseconds: timeout)
+                    } catch {
+                        // 整个 run 被取消：立刻收尾，不拖到超时点。
+                        race.win {
+                            continuation.resume(throwing: CancellationError())
+                        }
+                        return
+                    }
+                    race.win {
+                        work.cancel()
+                        continuation.resume(throwing: AIAgentError.toolExecutionTimedOut(toolName: tool.name))
+                    }
+                }
+                race.arm([work, watchdog])
+            }
+        } onCancel: {
+            race.cancelTasks()
+        }
+    }
+
+    /// 工具执行与看门狗的双方竞速：只允许一方恢复 continuation（恢复两次会直接崩）。
+    /// 赢的一方取消两个任务；外部取消先到时，arm 落座的任务也被立刻取消。
+    private final class ToolTimeoutRace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        private var cancelled = false
+        private var tasks: [Task<Void, Never>] = []
+
+        func arm(_ tasks: [Task<Void, Never>]) {
+            lock.lock()
+            let shouldCancel = claimed || cancelled
+            if !shouldCancel {
+                self.tasks = tasks
+            }
+            lock.unlock()
+            if shouldCancel {
+                for task in tasks {
+                    task.cancel()
+                }
+            }
+        }
+
+        func cancelTasks() {
+            lock.lock()
+            cancelled = true
+            let tasks = self.tasks
+            lock.unlock()
+            for task in tasks {
+                task.cancel()
+            }
+        }
+
+        func win(_ body: () -> Void) {
+            lock.lock()
+            if claimed {
+                lock.unlock()
+                return
+            }
+            claimed = true
+            let tasks = self.tasks
+            lock.unlock()
+            for task in tasks {
+                task.cancel()
+            }
+            body()
         }
     }
 
@@ -1761,6 +1975,12 @@ public final class LLMExecutor: @unchecked Sendable {
         var result: [AIAgentMessage] = []
         var carried: [AIAgentMessage] = []
         for message in messages {
+            // Successful observations remain useful even when a later tool wait
+            // was cancelled before the turn produced an assistant/result pair.
+            if message.messageType == .context || message.isHostContext {
+                result.append(message)
+                continue
+            }
             guard let turnID = message.turnID else {
                 result.append(message)
                 continue
@@ -1817,89 +2037,39 @@ public final class LLMExecutor: @unchecked Sendable {
                 "strippingOrphanTurns: dropped \(rawMessages.count - messages.count) message(s) from failed/interrupted turns"
             )
         }
-        guard isFirstIteration else { return messages }
 
-        // Find the last genuine user request: text or user attachments (an image-only
-        // message has no .text part), never a tool result.
-        guard let lastIndex = messages.lastIndex(where: { msg in
-            msg.role == .user && !msg.isAgentNote && msg.content.contains(where: { part in
-                switch part {
-                case .text, .attachment:
-                    return true
-                default:
-                    return false
-                }
-            })
-        }) else {
-            return messages
+        // Factual context is a separate request message; never rewrite a user message.
+        return messages
+    }
+
+    /// Facts precede a new request; tool continuations retain call/result adjacency.
+    private static func insertObservations(_ observations: [AIAgentMessage], into messages: inout [AIAgentMessage]) {
+        let index: Int
+        if let last = messages.last, last.isGenuineUserInput || last.isAppRequest {
+            index = messages.count - 1
+        } else {
+            index = messages.count
         }
+        messages.insert(contentsOf: observations, at: index)
+    }
 
-        let lastMsg = messages[lastIndex]
+    func messageContextSnapshot(
+        session: AISession, previous: MessageContextSnapshot?
+    ) async -> MessageContextSnapshot {
+        var scopes: [String: [MessageContextEntry]] = [:]
 
-        // Skip messages that contain tool results
-        let hasToolResult = lastMsg.content.contains(where: {
-            if case .toolResult = $0 { return true }
-            return false
-        })
-        if hasToolResult { return messages }
-
-        // Collect context entries: BuiltIn → Agent-level → Session-level
-        var allEntries: [MessageContextEntry] = []
-
-        let builtIn = BuiltInMessageContext()
-        allEntries.append(contentsOf: await builtIn.messageContext())
-
-        if let mask = session.agentMask {
-            let providers = mask.profile.messageContextProviders
-            for provider in providers {
-                allEntries.append(contentsOf: await provider.messageContext())
-            }
+        // Facts stay current; cache optimization must not freeze a changing value.
+        scopes["runtime"] = await BuiltInMessageContext().messageContext()
+        var agentEntries: [MessageContextEntry] = []
+        for provider in session.context.defaultContext?.messageContextProviders ?? [] {
+            agentEntries.append(contentsOf: await provider.messageContext())
         }
-
-        for provider in session.messageContextProviders {
-            allEntries.append(contentsOf: await provider.messageContext())
+        scopes["agent"] = agentEntries
+        var sessionEntries: [MessageContextEntry] = []
+        for provider in session.context.messageContextProviders {
+            sessionEntries.append(contentsOf: await provider.messageContext())
         }
-
-        // Format the wrapped message
-        let rawText = lastMsg.text
-        let wrappedText = MessageContextFormatter.format(entries: allEntries, userText: rawText)
-
-        // Replace text content in the message
-        var wrappedContent: [AIAgentMessage.Content] = []
-        var textReplaced = false
-        for part in lastMsg.content {
-            if case .text = part, !textReplaced {
-                wrappedContent.append(.text(wrappedText))
-                textReplaced = true
-            } else {
-                wrappedContent.append(part)
-            }
-        }
-        if !textReplaced {
-            // Attachment-only request: carry the context as a leading text part.
-            wrappedContent.insert(.text(wrappedText), at: 0)
-        }
-
-        let wrappedMsg = AIAgentMessage(
-            id: lastMsg.id,
-            role: lastMsg.role,
-            content: wrappedContent,
-            createdAt: lastMsg.createdAt,
-            turnID: lastMsg.turnID,
-            messageType: lastMsg.messageType,
-            source: lastMsg.source,
-            displayPolicy: lastMsg.displayPolicy,
-            trigger: lastMsg.trigger,
-            eventId: lastMsg.eventId,
-            causedByToolCallId: lastMsg.causedByToolCallId
-        )
-
-        var result = messages
-        result[lastIndex] = wrappedMsg
-
-        let entryLabels = allEntries.map(\.label).joined(separator: ", ")
-        Logger.debug("LLMExecutor", "messageContext injected: entries=[\(entryLabels)], wrappedLength=\(wrappedText.count)")
-
-        return result
+        scopes["session"] = sessionEntries
+        return MessageContextSnapshot(scopes: scopes)
     }
 }

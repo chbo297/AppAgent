@@ -23,8 +23,18 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// Shared budget for model requests, tool follow-ups, retries, and fallbacks.
     public var maxIterations: Int
 
-    /// Maximum duration of one tool execution.
+    /// Maximum duration of one tool execution. Tools waiting on the user
+    /// (`ToolProtocol.waitsForUser`) are exempt.
     public var toolTimeout: TimeInterval
+
+    /// Use the default for unrepresentable host settings. Zero requests an immediate timeout.
+    var toolTimeoutNanoseconds: UInt64 {
+        let scaled = toolTimeout * 1_000_000_000
+        guard toolTimeout >= 0, let deadline = UInt64(exactly: scaled.rounded(.down)) else {
+            return UInt64(Self.defaultToolTimeout * 1_000_000_000)
+        }
+        return deadline
+    }
 
     /// 流式响应里相邻两个事件之间允许的最大间隔（秒）。超过就判这条流卡死、按可重试错误处理。
     ///

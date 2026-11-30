@@ -24,8 +24,6 @@ enum AppAgentWorkspaceBridgeScript {
             let revision = 0;
             let scheduled = false;
             let motions = 0;
-            // 页面不在前台时写的状态先攒着，回到前台再交给原生。
-            let pendingState = {};
             let reportedErrors = 0;
             // 页面一旦自己调用 setTouchRegions 就接管区域，自动模式停止；useAutoTouchRegions 交还。
             let manual = false;
@@ -203,15 +201,6 @@ enum AppAgentWorkspaceBridgeScript {
                     autoReport();
                 }
             }
-            function flushState() {
-                if (!layout || !layout.active) {
-                    return;
-                }
-                for (const key of Object.keys(pendingState)) {
-                    post({type: "setState", key, value: pendingState[key]});
-                }
-                pendingState = {};
-            }
             function stateBytes(object) {
                 let total = 0;
                 for (const key of Object.keys(object)) {
@@ -221,8 +210,9 @@ enum AppAgentWorkspaceBridgeScript {
             }
             // value 为 null 表示删掉这个 key；其余必须是字符串，对象请先 JSON.stringify。
             function setState(key, value) {
-                if (typeof key !== "string" || key.length === 0) {
-                    throw new TypeError("state key must be a nonempty string");
+                if (typeof key !== "string" || key.length === 0
+                    || new TextEncoder().encode(key).length > 256) {
+                    throw new TypeError("state key must be a nonempty string up to 256 bytes");
                 }
                 if (value !== null && typeof value !== "string") {
                     throw new TypeError("state value must be a string or null");
@@ -237,8 +227,8 @@ enum AppAgentWorkspaceBridgeScript {
                     throw new RangeError("workspace state exceeds 128 KiB");
                 }
                 state = next;
-                pendingState[key] = value;
-                flushState();
+                // 数据写回与页面是否显示无关；不在桥里积攒另一份业务状态。
+                post({type: "setState", key, value});
             }
             function reportError(message) {
                 if (reportedErrors >= 20) {
@@ -346,7 +336,6 @@ enum AppAgentWorkspaceBridgeScript {
             Object.defineProperty(window, "__appAgentWorkspaceLayout", {
                 value: value => {
                     layout = value;
-                    flushState();
                     postRegions([], []);
                     announceLayout();
                 },

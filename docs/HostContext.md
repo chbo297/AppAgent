@@ -10,6 +10,12 @@
 > **2026-11 重做（以本条为准）**：宿主状态改成「一组 key → 文本」（`[String: String]`），宿主不再维护
 > epoch / revision 版本号，也不再推送增量流。SDK 每次请求模型前读一次，逐字段比对，第一帧发全量、之后只发变了的字段。
 > 下文 §7 的结构化 JSON 示例只作为「宿主可以往字段里写什么」的参考；协议本身见 §8 与 §14.1。
+> 固定定义在 `AIAgentProfile` 与 `HostAppProfile`；动态来源在 `AIAgent.context.hostStateProvider`，所有新建、恢复、合并、委派会话默认使用。
+> `AISession.context` 保留独立汇报进度与会话覆盖。实际请求布局与缓存契约见 [Context.md](Context.md)，下文 Manifest 仍是设计而非已实现能力。
+> 工作区插槽的已实现形状是 `content`（业务展示数据）+ `state`（交互配置），各 2 MiB；H5 保持 `files` + `state`。
+> 以 Workspace.md 与 SessionWorkspace.swift 为准，不把下文的早期页面设计当作现有接口。
+> Session 数据不受前后台或 UI 显隐影响；共享工作区 UI 绑定 Session 实例，H5/原生插槽回写绑定会话。
+> 纯数据读写在 `AISession`，前台门禁只保护实际界面操作；Workspace Bridge 只传输，不维护第二份业务真源。
 
 阅读入口：宿主状态汇报、提交边界和线协议分别见 §8、§9；完整设计示例保留在下文。
 `HostContextTypes.swift` / `HostStateReporter.swift` 是已实现行为的依据；Manifest 的发现/缓存、
@@ -162,7 +168,7 @@ Manifest 描述“App 固有地具备什么能力”，不描述某一时刻的�
     "地点卡片详情"
   ],
   "className": "ExampleDetailPage",
-  "route": "poi/detail",
+  "entryKey": "place/detail",
   "stateSchema": "page/poi_detail",
   "capabilities": [
     "poi_detail_read",
@@ -183,7 +189,7 @@ Manifest 描述“App 固有地具备什么能力”，不描述某一时刻的�
 - `productName`：给人和模型看的通俗名称。
 - `aliases`：产品、运营或用户可能使用的其他叫法。
 - `className`：代码中的类名。
-- `route`：稳定路由或页面入口。
+- `entryKey`：稳定的产品功能入口。一个入口可以打开一个页面，也可以启动多页面流程。
 
 不能直接使用类名作为产品页面 ID。类名可能因为代码重构变化，而产品页面的语义身份应该保持稳定。
 
@@ -234,7 +240,7 @@ Manifest 不应整体拼进每一轮 system prompt。建议分三层：
 
 ```text
 app_discover
-app_navigate
+open_entry
 app_action
 app_workspace
 ```
@@ -258,10 +264,12 @@ app_workspace
 |---|---|---|
 | `app_discover` | 查询能力列表、能力摘要和详细契约 | 模型不确定宿主能力时调用 |
 | `app_action` | 执行已登记的宿主业务动作 | 仅调用已登记的业务 action |
-| `app_navigate` | 打开、关闭、返回和替换原生页面 | 有对应原生页面能力时优先调用 |
+| `open_entry` | 打开一个产品功能入口，可能启动一个页面或多页面流程 | 有对应原生产品入口时优先调用 |
 | `app_workspace` | 创建或操作动态自定义工作区 | 原生能力不足或用户明确要求自定义时调用 |
 
-除 `app_discover` 外，工具都只暴露已登记的正式 action。推荐统一使用：
+`open_entry` 用 `{}` 查目录，用 `{"entryKey":"home"}` 提交打开请求，有参数时放在 `parameters` 对象中。
+
+按 action 分派的工具只暴露已登记的正式 action。推荐使用：
 
 ```json
 {
@@ -630,13 +638,13 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
         "pageId": "map_home",
       "productName": "宿主首页",
         "className": "ExampleMainPage",
-        "route": "map/home"
+        "entryKey": "home"
       },
       {
         "pageId": "poi_detail",
         "productName": "地点详情页",
         "className": "ExampleDetailPage",
-        "route": "poi/detail"
+        "entryKey": "place/detail"
       }
     ],
     "current": {}
@@ -658,7 +666,7 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
       "地点详情"
     ],
     "className": "ExampleDetailPage",
-    "route": "poi/detail",
+    "entryKey": "place/detail",
     "state": {},
     "content": {},
     "interaction": {},
@@ -1260,8 +1268,16 @@ public protocol HostStateProvider: Sendable {
 let store = HostStateStore()
 store.setField("BMPoiDetailPage", forKey: "page.top")        // 状态变了就写
 store.setDescription("当前最上层页面", forKey: "page.top")   // 可选：字段含义
+let context = AIAgentContext(hostStateProvider: store)
+let agent = await AIAgentCentral.default.create(name: "main", context: context)
+let session = await agent.createSession()
+
+// 在会话创建 / 恢复前接入默认来源；store 不重放订阅前事件。
 store.postEvent(trigger: "tap", action: "open-detail", detail: "poi=123")
-try await session.installHostStateProvider(store)
+
+// 特殊会话可覆盖；移除覆盖回到默认（不是禁用默认）。
+try await session.installHostStateProvider(otherProvider)
+await session.removeHostStateProvider()
 ```
 
 - **key 和含义由宿主自己定义**。key 本身看得懂的不用写说明；看不懂的用 `setDescription` 写一句，
@@ -1269,6 +1285,14 @@ try await session.installHostStateProvider(store)
 - **事件**不是状态，比对不出来，由 `postEvent` 告诉 SDK，随下一帧发出、只发一次。
   自己实现来源的宿主可以调 `session.hostStateReporter.post(_:)`。
 - **`app_state` 工具**读的也是这个来源（`AppStateTool()`），宿主不用再实现第二个接口。
+- **来源解析**：Session Context 持有 `defaultContext` 的 live 引用，已有会话在 Agent 释放后仍使用该来源；
+  新建的 detached mask 不带动态来源，需要显式传入 Session Context。每个会话的 reporter 独立保存模型基线与事件进度。
+  `AIAgentContext.hostStateProvider` 每次赋值刷新 UUID 绑定身份（支持值类型，不要求 AnyObject）；只改 Profile 或请求模型不会重置。
+  来源切换清掉旧缓存、字段说明、事件与待提交帧，下一帧全量（含空状态）；异步读取返回后及 commit 时重验绑定，迟到结果不可覆盖。
+  同来源读取失败可沿用上一份；不同来源首次失败 readCurrentState 返回无状态，prepare 抛读取错误，避免模型沿用旧上下文。
+- **事件边界**：会话构造时即订阅默认 HostStateStore；默认变化在 reporter 下次访问 / prepare / read 时切换订阅，
+  新 store 在订阅前发生的事件不重放。运行时换来源后若要立即发事件，先 await reporter.readCurrentState() 建立绑定。
+  已订阅事件按顺序进入各会话收件箱；旧绑定的排队事件被丢弃，模型请求成功才消耗事件。
 
 消息里的类型：`HostState`（全量）、`HostStateChange`（变化）、`HostEvent`（事件），
 都包在 `HostContextPayload` 里。
@@ -1419,8 +1443,8 @@ App 自动事件不应依赖 `.user` role 判断。
 ### 17.4 Agent 工具造成页面变化
 
 ```text
-模型调用 app_navigate
-  → App 执行页面跳转
+模型调用 open_entry
+  → App 执行产品入口
   → App 更新页面状态
   → AppAgent 更新 HostStateReporter
   → 工具结果返回模型

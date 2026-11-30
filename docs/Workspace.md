@@ -1,15 +1,19 @@
 # Workspace（会话工作区）
 
 工作区是 AppAgent 自带的一张可复用页面：模型写 H5 文件，AppAgent 负责展示；需要时宿主在 H5 下面垫一块自己的原生视图（插槽视图），
-比如地图 App 放一张可拖动的子图区。数据属于会话，一个会话一份；全局只有一个容器、一个页面，每个插槽名一个视图，切会话换数据。
+比如地图 App 放一张可拖动的子图区。数据属于会话，一个会话一份；每个 `AgentUI` 持有一个只读的 `ui.workspace: AgentWorkspaceUI`，
+按需创建一个容器、一个页面，每个插槽名一个视图，切会话换数据。纯 H5 默认可用，不需要宿主或安装步骤。
+
+Session 是数据，UI 是 UI。对话、运行过程、H5 文件/状态、插槽 content/state 随时更新所属 Session，不受前后台或 UI 显隐影响。
+公共 UI 只绑定目标 Session 并从最新数据刷新，Bridge 只负责传输，不另存业务状态真源。
 
 ## 界面层级
 
-工作区和对话面板一样属于会话内容，放在对话界面（`AppAgentViewController`，`AppAgentWindow` 的根控制器）的会话容器里，
-不进宿主的界面层级：
+工作区和对话面板一样属于会话内容，放在 `AgentUI` 内部控制器的会话容器里，不进宿主的界面层级。
+下面是内部布局，不是公开的 VC/window 接入 API：
 
 ```
-AppAgentWindow（.normal + 1）
+AgentUI → AppAgentWindow（internal，.normal + 1）
 └─ AppAgentViewController.view
    ├─ AppAgentSessionContainerView（会话容器，铺满，在 inputBar 之下）
    │  ├─ AppAgentWorkspaceContainerVC.view（工作区容器，子控制器）→ AppAgentWorkspacePageVC → H5 + 插槽视图
@@ -35,34 +39,50 @@ AppAgentWindow（.normal + 1）
 
 - `isShown` / `title`：整体显隐和标题。
 - `h5`：`isShown`、`files`（相对路径 → 文本，入口 `index.html`）、`state`（String → String）。
-- `slots`：插槽名 → `isShown`、`state`（String → String，内容由宿主插槽视图自己编码）。插槽铺满 H5 下方，同一时间最多显示一个。
-- 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才落盘并发
-  `AISession.workspaceDidChangeNotification`。
+- `slots`：插槽名 → `isShown`、`content`（业务展示数据）、`state`（交互 / 视图配置），两份字典都是 String → String，
+  各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽铺满 H5 下方，同一时间最多显示一个。
+  H5 仍用 `files` + `state`，不另加 `content`。未上线，不提供旧插槽存档迁移或编码别名。
+- 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发
+  `AISession.workspaceDidChangeNotification`，随后延迟保存；保存失败有限重试并记录最终错误。恢复同样校验当前格式的工作区。
 
-对话面板档位 `AISession.chatPanel`（collapsed / half / full）同样属于会话；输入栏是小球还是展开是全局状态，不属于会话。
+对话面板档位 `AISession.chatPanel`（collapsed / half / full）同样属于会话；输入栏是小球还是展开是 `AgentUI.showMode`，不属于会话。
 
 ## 谁负责什么
 
-- **AppAgent（`Sources/UI/Workspace/`）**：容器、页面 VC、H5 加载与安全边界、触摸分配、显隐时机
+- **AppAgent（`AgentWorkspaceUI`，`Sources/UI/Workspace/`）**：容器、页面 VC、H5 加载与安全边界、触摸分配、显隐时机
   （切会话、面板显隐、退后台、内存告警）、对话面板顶栏的工作区开关、给模型的 `workspace` 工具。
-- **宿主**：实现 `AppAgentWorkspaceHost`，只回答这几件事：功能开没开、
-  有哪些插槽（`workspaceSlots`，名字 + 一句说明）及按名创建插槽视图（`AppAgentWorkspaceSlotView`，每个名字全局一个）、
-  页面按钮能调哪些宿主动作。宿主不提供界面层级。操作插槽内容的工具由宿主自己注册，经 `AppAgentWorkspace.shared.slotView(named:forSession:)`
-  拿到前台视图，经 `updateSlotState(_:slot:sessionId:)` / `slotState(slot:sessionId:)` 读写该会话的插槽状态（后台也能写）。
+- **宿主（可选）**：实现 `AppAgentWorkspaceHost`，只回答这几件事：扩展开没开、
+  有哪些插槽（`workspaceSlots`，名字 + 一句说明）及按名创建插槽视图（`AppAgentWorkspaceSlotView`，每个 `AgentUI` 的每个名字一个）、
+  页面按钮能调哪些宿主动作。宿主不提供界面层级。操作插槽内容的工具由宿主自己注册，经 `ui.workspace.slotView(named:forSession:)`
+  拿到前台视图。纯数据直接经所属 `AISession.updateSlotContent(_:slot:)` / `slotContent(slot:)` 读写业务内容，
+  经 `updateSlotState(_:slot:)` / `slotState(slot:)` 读写交互配置，不查当前 UI，也不依赖是否存在工作区 UI。
+  更新是合并字典，value 为 nil 删除键；两份字典互不改动，统一校验和落盘。
 
 这和 `AppAgentUIDelegate` 是两套通道：`AppAgentUIDelegate` 说的是 AppAgent 整体挡住了宿主什么、宿主要它让出什么；
-这里说的是工作区页面和宿主插槽视图之间的事。
+这里说的是工作区页面和宿主插槽视图之间的事。工作区导航开关由 SDK 独立维护，不占用或覆盖
+`ui.navigationAccessory` / `ui.onNavigationAccessoryTapped`（宿主自己的配套页面开关）。
 
 ## 接入
 
 ```swift
-AppAgentWorkspace.shared.install(host: myHost, chatViewController: overlay.viewController)
-await ToolCentral.default.register(AppAgentWorkspaceTool(slots: myHost.workspaceSlots, hostGuide: "..."))
+let ui = try await AgentUI.start(in: windowScene, agent: agent) // 返回隐藏 UI
+ui.workspace.configure(host: myHost) // 可选；调用方保留 myHost
+ui.show()
+
+// 宿主业务工具写数据，SDK 不认识 items / camera 的业务含义。
+try session.updateSlotContent(["items": "..."], slot: "canvas")
+try session.updateSlotState(["camera": "..."], slot: "canvas")
 ```
 
-- `install` 可重复调用：宿主开关变化后再调一次，开启时把容器挂进会话容器并按当前会话数据恢复，关闭时收起并移除（会话数据不删）。
-- 会话切换、面板状态、面板隐藏由 `AppAgentViewController` 直接送到 `AppAgentWorkspace`，宿主不转发。
-- `slots` 为空时工具只有 H5 层。
+- `ui.workspace.configure(host: AppAgentWorkspaceHost?)` 只配置扩展；nil 移除扩展，H5 仍可用。可重复调用以刷新插槽描述或扩展开关。
+  注册只存描述，不创建容器、页面、WKWebView 或插槽；真正展示时才调用 `makeWorkspaceSlotView(named:)`。
+  换提供方先解绑并释放旧资源，不复用旧提供方的插槽视图。
+- `ui.workspace.isEnabled` 默认 true，是整个工作区的 **UI 开关**：false 释放展示资源，true 按当前会话恢复；不删除或阻止 Session 数据读写。
+  宿主的 `workspaceIsEnabled()` 默认 true，只控制插槽和页面动作扩展，false 不关闭 SDK 的纯 H5。
+- 会话切换、面板状态、UI 隐藏由内部控制器直接送到 `AgentWorkspaceUI`，宿主不转发。
+  `ui.hide()` 隐藏整套 UI（含小球），不改 `session.workspace`；隐藏时改会话或 ShowMode 不会自动唤起界面。
+- UIKit 下 Core 默认注册纯 H5 `workspace` 工具；配置宿主后 SDK 按 agent 更新不可变插槽描述，不把宿主配置写入共享 `ToolCentral.default`。
+  `slots` 为空时只有 H5 层，显式工具禁用与策略过滤仍生效。
 
 ## 工具 `workspace`
 
@@ -89,6 +109,9 @@ await ToolCentral.default.register(AppAgentWorkspaceTool(slots: myHost.workspace
   - `send(action, args)`：单向发出，不等结果，返回是否已发出；宿主执行失败页面不知道。
   - 动作前是否先收起工作区由宿主按动作决定（`workspacePageActionHidesWorkspace`，默认收起），取信息类返回 false。
 - 页面不在前台时：`invoke` 直接返回失败，`send` 直接丢弃。
+- `setState` 是纯数据写入，不依赖 active layout：非空 key 最多 256 UTF-8 字节，value 为 string/null；校验后立即发送，
+  原生写文档绑定的 Session，不积攒隐藏期间的 pendingState。原生先提交 Session，再同步替换页面 state 并发 `appagent:state`，
+  通知不自动回写原生；加载完成同步最新 Session state。已发出的消息不能撤回。
 - 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（epoch、active、hasSlot、width、height）、
   `window.__appAgentWorkspaceState(state)`、`window.__appAgentInvokeResult(callID, result)`。
 - 页面到原生的消息（`webkit.messageHandlers`，带 documentID）：`ready`、`setState`、`setTouchRegions`
@@ -100,12 +123,15 @@ await ToolCentral.default.register(AppAgentWorkspaceTool(slots: myHost.workspace
 ## 规则
 
 - **界面只跟当前会话**：渲染器只观察当前会话的数据变化；后台会话的数据变化不碰界面。
-- **门禁**：`canAffectHostUI(sessionId:)`——该会话是前台会话，会话内容可见（输入栏未收成小球），App active。
+- **门禁**：`ui.workspace.canAffectHostUI(sessionId:)`——所属 `AgentUI` 是显示中的前台 UI，该会话是当前会话，会话内容可见（输入栏未收成小球），App active。
   插槽视图写操作和宿主改界面的工具都用这条；`workspace` 工具本身只改会话数据，不过这条门禁。
 - **只显示会话的工作区**：不属于任何会话的页面（例如宿主保存的需求页）由宿主自己的页面展示，SDK 不提供借用容器的接口。
-- **每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(pageId:state:)`
+- **每个 AgentUI 的每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(session:content:state:)`
   给哪个，离开前台或换成别的插槽时 `unbind()`，功能关闭或内存告警且没人在用时 `dispose()`。
-- 只改 state 不重载页面，改文件才重载 WebView。
+  原生插槽保留绑定的 Session，回调/解绑写回它，不写回当前前台会话。
+- 当前插槽的 content / state 变化也会 bind；字典没变或只改 H5 时不重新绑定。宿主按差异应用，避免重置未变的用户交互。
+- 只改插槽字典或 H5 state 不重载页面，改文件才重载 WebView。
+- 文档替换即失效旧 invoke 占用和回调，新文档不等待旧文档超时；已经发给宿主的动作不会因此取消。
 
 ## 测试
 
@@ -114,4 +140,5 @@ swift test --filter SessionWorkspaceTests   # 落盘、回收站恢复、整次�
 python3 Scripts/workspace-h5-tests.py       # H5 内容、触摸策略、scheme、桥脚本（真实 WKWebView）
 ```
 
-会话容器的层级与收起由 `AppAgentChatPanelGeometryTests` 覆盖；真机宿主里的显示、手势穿透与切会话恢复需要宿主真机联调。
+会话容器由 `AppAgentChatPanelGeometryTests` 覆盖；加载中/隐藏状态、实例隔离、交错更新与 invoke 生命周期由 UIKit + 真实 WebKit 的
+`WorkspaceSessionBindingTests` 覆盖，过程重绑由 `SessionActivityBindingTests` 覆盖。地图引擎的手势穿透和视觉效果仍需真机联调。

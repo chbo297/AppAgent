@@ -54,6 +54,9 @@ struct RunLoopState {
     /// 下次请求是否强制重拍宿主状态快照（首轮、压缩后、回退后都要）。
     var forceFullHostStateNextRequest = true
 
+    /// Only advances after a complete response; compression clears the baseline.
+    var messageContextSnapshot: MessageContextSnapshot?
+
     // MARK: - 上限恢复
 
     /// 这一轮因单次输出上限（max_tokens）自动续写了几次。

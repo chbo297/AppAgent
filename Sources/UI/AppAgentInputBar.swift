@@ -106,6 +106,27 @@ public struct AppAgentInputBarVoiceGestureEvent {
     public let locationInHost: CGPoint
 }
 
+/// 长按小球呼出快捷操作的手势上下文：与语音手势一样，只透传阶段与宿主坐标系中的位置。
+///
+/// 收起态的整颗球、展开态输入栏左侧的球都能长按；长按成立后本次触摸不再拖动或改宽，
+/// 手指上下滑动选中面板里的一项，松手触发。
+public struct AppAgentInputBarQuickActionsGestureEvent {
+    public enum Phase {
+        /// 从 touchesBegan 按满 `AppAgentInputBar.quickActionsPressDuration`，当帧展示面板。
+        case began
+        case moved
+        /// 松手：触发当前选中的那一项。
+        case ended
+        /// 系统打断（来电、控制中心等）：只收起面板，不触发任何项。
+        case cancelled
+    }
+
+    public let phase: Phase
+
+    /// 手指在 inputBar 宿主视图（superview）坐标系中的位置。
+    public let locationInHost: CGPoint
+}
+
 /// 被动触摸探针：永不进入 `.began` / `.recognized`，因此不参与手势竞争、不吞触点，
 /// 只把 touchDown / touchUp(或 cancel) 透传给回调，用于语音输入的「预热 / 取消预热」。
 /// 必须配 `cancelsTouchesInView = false`、`delaysTouchesBegan/Ended = false` 保持透明。
@@ -191,6 +212,8 @@ public protocol AppAgentInputBarDelegate: AnyObject {
     /// 草稿行数、输入源或动作槽变化使展开态应有高度（`expandedHeight(forWidth:)`）变了，宿主据此重排 frame。
     func inputBarDidChangeExpandedHeight(_ bar: AppAgentInputBar)
     func inputBar(_ bar: AppAgentInputBar, didReceiveVoiceInputGesture event: AppAgentInputBarVoiceGestureEvent)
+    /// 长按小球呼出快捷操作：began → moved* → ended / cancelled，由 AppAgentViewController 展示和执行。
+    func inputBar(_ bar: AppAgentInputBar, didReceiveQuickActionsGesture event: AppAgentInputBarQuickActionsGestureEvent)
     func inputBarDidRequestExpand(_ bar: AppAgentInputBar)
     func inputBarDidRequestCollapse(_ bar: AppAgentInputBar)
     func inputBar(
@@ -216,6 +239,8 @@ public extension AppAgentInputBarDelegate {
     func inputBar(_ bar: AppAgentInputBar, didChangeTextInputFocus isFocused: Bool) {}
     func inputBarDidChangeExpandedHeight(_ bar: AppAgentInputBar) {}
     func inputBar(_ bar: AppAgentInputBar, didReceiveVoiceInputGesture event: AppAgentInputBarVoiceGestureEvent) {}
+    func inputBar(_ bar: AppAgentInputBar, didReceiveQuickActionsGesture event: AppAgentInputBarQuickActionsGestureEvent) {
+    }
     func inputBarDidRequestExpand(_ bar: AppAgentInputBar) {}
     func inputBarDidRequestCollapse(_ bar: AppAgentInputBar) {}
     func inputBar(
@@ -289,6 +314,8 @@ public final class AppAgentInputBar: UIView {
     private static let collapsedHoldSlowVelocityThreshold: CGFloat = 50
     private static let resizeToCollapsedMoveHoldDuration: TimeInterval = 0.1
 
+    /// 按住小球多久呼出快捷操作（0.7 秒）。期间手指移动超过系统默认的 10pt 就算拖动，长按作废。
+    public static let quickActionsPressDuration: TimeInterval = 0.7
 
     // MARK: - State
 
@@ -336,6 +363,7 @@ public final class AppAgentInputBar: UIView {
     /// 本次触摸自预热以来是否已正式开始语音输入（`beginVoiceInput` 置真）。
     private var voiceInputCommittedSincePrewarm = false
     private var frameAnimator: UIViewPropertyAnimator?
+    private var isQuickActionsVisible = false
 
     /// 最近一次测量的文字区宽度与对应的文字高度；草稿变化时作废。
     /// 宿主每次布局都会问一遍展开高度，缓存让文字排版测量只在宽度或草稿真正变化时发生。
@@ -399,6 +427,22 @@ public final class AppAgentInputBar: UIView {
         return press
     }()
 
+    /// 长按小球呼出快捷操作。与 `inputBarPan` 互斥：先动起来就是拖动，先按满时长就是快捷操作，
+    /// 成立的一方让另一方失败；成立时取消 menuButton 的触摸，松手不会再走点按展开 / 收起。
+    private lazy var quickActionsPressGesture: AppAgentQuickActionsPressGestureRecognizer = {
+        let press = AppAgentQuickActionsPressGestureRecognizer(target: self, action: #selector(handleQuickActionsPress(_:)))
+        press.minimumPressDuration = Self.quickActionsPressDuration
+        press.numberOfTouchesRequired = 1
+        press.allowableMovement = 10
+        press.delaysTouchesBegan = false
+        press.cancelsTouchesInView = true
+        press.delegate = self
+        press.onPressChanged = { [weak self] pressed in
+            self?.menuButton.setPressFeedback(pressed)
+        }
+        return press
+    }()
+
     /// 触摸预热探针：touchDown 就通知宿主提前预热语音（面板不展示），短按未成立时通知取消预热。
     private lazy var voiceInputTouchProbe: AppAgentTouchProbeGestureRecognizer = {
         let probe = AppAgentTouchProbeGestureRecognizer()
@@ -428,6 +472,13 @@ public final class AppAgentInputBar: UIView {
     /// 当前会话是否还在跑 agent loop。由宿主（`AppAgentViewController`）在运行状态变化时写入；
     /// inputBar 自己不猜，只据此决定右侧槽显示加号还是停止。
     public private(set) var isRunActive = false
+
+    var skillSendMenu: UIMenu? {
+        didSet {
+            updateTrailingAction()
+            updatePlaceholder()
+        }
+    }
 
     /// 右侧动作槽当前形态：草稿（文字或附件）优先，其次运行中，否则加号。
     public var trailingAction: AppAgentInputBarTrailingAction {
@@ -462,6 +513,7 @@ public final class AppAgentInputBar: UIView {
         guard isRunActive != active else { return }
         isRunActive = active
         updateTrailingAction()
+        updatePlaceholder()
     }
 
     public var isCollapsed: Bool {
@@ -737,6 +789,7 @@ public final class AppAgentInputBar: UIView {
         addGestureRecognizer(inputBarPan)
         // 键盘模式长按需要同时覆盖输入区域和输入源按钮，因此由 inputBar 统一接收，再由代理过滤起点。
         addGestureRecognizer(keyboardModeLongPressGesture)
+        addGestureRecognizer(quickActionsPressGesture)
         addGestureRecognizer(voiceInputTouchProbe)
 
         applyAppearance()
@@ -751,10 +804,12 @@ public final class AppAgentInputBar: UIView {
     }
 
     private func applyAppearance() {
-        backgroundColor = AppAgentAppearance.inputBarBackground
+        let mergesCollapsedBall = isQuickActionsVisible && isCollapsed
+        backgroundColor = mergesCollapsedBall ? .clear : AppAgentAppearance.inputBarBackground
+        layer.borderWidth = mergesCollapsedBall ? 0 : 1
         layer.borderColor = AppAgentAppearance.inputBarBorder.resolvedColor(with: traitCollection).cgColor
         layer.shadowColor = AppAgentAppearance.inputBarShadow.resolvedColor(with: traitCollection).cgColor
-        layer.shadowOpacity = AppAgentAppearance.inputBarShadowOpacity(for: traitCollection)
+        layer.shadowOpacity = mergesCollapsedBall ? 0 : AppAgentAppearance.inputBarShadowOpacity(for: traitCollection)
 
         textView.textColor = AppAgentAppearance.primaryText
         textView.tintColor = AppAgentAppearance.accent
@@ -910,7 +965,8 @@ public final class AppAgentInputBar: UIView {
 
         plusButton.frame = CGRect(x: plusX, y: buttonY, width: buttonSize, height: buttonSize)
         inputSourceButton.frame = CGRect(x: inputSourceX, y: buttonY, width: buttonSize, height: buttonSize)
-        menuButton.frame = CGRect(x: menuX, y: buttonY, width: buttonSize, height: buttonSize)
+        let menuSide = AppAgentInputBarMetrics.menuButtonSide
+        menuButton.frame = CGRect(x: 0, y: bottomRowY, width: menuSide, height: menuSide)
 
         // inputBar 小于最小展开宽度后，输入区会从 80pt 逐步压缩到 0；alpha 同步由 1 线性过渡到 0。
         inputAreaContainer.alpha = AppAgentGeometry.clamp(
@@ -934,6 +990,20 @@ public final class AppAgentInputBar: UIView {
         )
         // 发送 / 停止占的就是加号那一格，几何与淡出进度跟着它走。
         applyTrailingActionGeometry()
+    }
+
+    /// 收窄过渡时，只把新增的右侧留白让给已可点击的其他按钮，原来的 40pt 区域仍保留。
+    /// 真实 bounds 始终 56×56，命中裁减交给 BOUIKit，不改按钮层级或转发触摸。
+    private func updateMenuButtonHitArea() {
+        let originalRightEdge = AppAgentInputBarMetrics.innerPadding + AppAgentInputBarMetrics.buttonSize
+        let nextEdge = [plusButton, inputSourceButton, trailingActionButton].compactMap { button -> CGFloat? in
+            guard !button.isHidden, button.alpha > 0.01, button.isEnabled, button.isUserInteractionEnabled else {
+                return nil
+            }
+            return button.convert(button.bounds, to: self).minX - button.bo_hitAreaOutsets.left
+        }.min() ?? menuButton.frame.maxX
+        let rightEdge = min(menuButton.frame.maxX, max(originalRightEdge, nextEdge))
+        menuButton.bo_hitAreaOutsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: rightEdge - menuButton.frame.maxX)
     }
 
     /// 输入框尺寸变了之后校正滚动位置：放得下全部文字就回到顶部（避免长高后首行被滚出去），
@@ -993,6 +1063,7 @@ public final class AppAgentInputBar: UIView {
             && allowsExpandedControls
         trailingActionButton.isUserInteractionEnabled = trailingActionButton.isEnabled
             && allowsExpandedControls
+        updateMenuButtonHitArea()
     }
 
     /// 按草稿 / 运行状态切换右侧槽：加号、发送或停止。
@@ -1004,6 +1075,11 @@ public final class AppAgentInputBar: UIView {
         let showsPlus = action == .plus
         plusButton.isHidden = !showsPlus
         trailingActionButton.isHidden = showsPlus
+        let menu = action == .send && !isRunActive ? skillSendMenu : nil
+        if trailingActionButton.menu?.identifier != menu?.identifier {
+            trailingActionButton.menu = menu
+            trailingActionButton.accessibilityHint = menu == nil ? nil : "长按发送可选择技能"
+        }
         let hidesInputSource = action == .send
         if inputSourceButton.isHidden != hidesInputSource {
             inputSourceButton.isHidden = hidesInputSource
@@ -1086,8 +1162,11 @@ public final class AppAgentInputBar: UIView {
     }
 
     private func updatePlaceholder() {
+        let activeHint = skillSendMenu != nil && !isRunActive
+            ? "长按发送选技能"
+            : Self.activeTextInputPlaceholder
         let text = textView.isFirstResponder
-            ? Self.activeTextInputPlaceholder
+            ? activeHint
             : Self.inactiveTextInputPlaceholder
         textView.placeholder = NSAttributedString(
             string: text,
@@ -1127,6 +1206,23 @@ public final class AppAgentInputBar: UIView {
     }
 
     // MARK: - Actions
+
+    /// 收起态原有的白色球底让位给菜单的统一材质，原按钮及触摸层级保持不变。
+    func setQuickActionsVisible(_ visible: Bool) {
+        guard isQuickActionsVisible != visible else {
+            return
+        }
+        isQuickActionsVisible = visible
+        // 仅调整绘制层次，不移走正在跟踪触摸的原按钮。附件不会盖住菜单或圆环。
+        menuButton.layer.zPosition = visible ? 2 : 0
+        applyAppearance()
+    }
+
+    /// 布局改变锚点时结束当前触摸序列；UIKit 回调 cancelled，松手不执行原来的操作。
+    func cancelQuickActionsPress() {
+        quickActionsPressGesture.isEnabled = false
+        quickActionsPressGesture.isEnabled = true
+    }
 
     @objc private func menuTapped() {
         if isCollapsed {
@@ -1257,6 +1353,31 @@ public final class AppAgentInputBar: UIView {
 
     @objc private func handleKeyboardModeLongPress(_ gr: UILongPressGestureRecognizer) {
         handleVoiceInputGesture(gr, source: .keyboardModeLongPress)
+    }
+
+    @objc private func handleQuickActionsPress(_ gr: UILongPressGestureRecognizer) {
+        let phase: AppAgentInputBarQuickActionsGestureEvent.Phase
+        switch gr.state {
+        case .began:
+            #if DEBUG
+            if let elapsed = quickActionsPressGesture.elapsedSinceTouchBegan {
+                NSLog("QUICK_ACTIONS|touchBeginToRecognized=%.3fs", elapsed)
+            }
+            #endif
+            phase = .began
+        case .changed:
+            phase = .moved
+        case .ended:
+            phase = .ended
+        case .cancelled, .failed:
+            phase = .cancelled
+        default:
+            return
+        }
+        delegate?.inputBar(self, didReceiveQuickActionsGesture: AppAgentInputBarQuickActionsGestureEvent(
+            phase: phase,
+            locationInHost: hostLocation(of: gr)
+        ))
     }
 
     /// 探针 touchDown：仅在「键盘模式长按会触发语音」的同等条件下预热（#2/#3）；
@@ -1751,12 +1872,21 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
             inputBarPanStartRegion = startRegion(for: touch.location(in: self))
             return true
         }
+
+        if gestureRecognizer === quickActionsPressGesture {
+            // 按钮真实边界在收起/展开都相同；以 UIKit 实际命中的原控件为准，不抢其他按钮。
+            return menuButton.isEnabled && isTouch(touch, insideViewHierarchyOf: menuButton)
+        }
         return true
     }
 
     public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === voiceModePressGesture {
             return canBeginVoiceInput(source: .voiceModePress)
+        }
+
+        if gestureRecognizer === quickActionsPressGesture {
+            return menuButton.isEnabled && !isHoldingVoiceInput
         }
 
         if gestureRecognizer === keyboardModeLongPressGesture {
@@ -1808,7 +1938,7 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
     }
 
     private func startRegion(for point: CGPoint) -> InputBarPanStartRegion {
-        if menuButton.frame.contains(point) {
+        if menuButton.point(inside: convert(point, to: menuButton), with: nil) {
             return .menuButton
         }
 

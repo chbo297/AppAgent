@@ -164,7 +164,7 @@ enum CapabilitySelfCheck {
         session.decisionResponders = autoRegistry
         await MainActor.run { SelfCheckDecisionResponder.outcome = .deny }
 
-        // 真机上 overlay 一定会把当前 scene 绑到 session 上（AppAgentOverlay.bind）。自检以前
+        // 真机上 AgentUI 一定会把当前 scene 绑到 session 上。自检以前
         // 不绑，于是 includes() 在 `context.sceneIdentifier == nil` 处就短路返回，**整条场景过滤
         // 路径都是盲区** —— tab 漏报（3 个报成 1 个）正是藏在这里，从 9/24 活到 9/28 没被发现。
         // 绑上之后，下面所有检查才跑在与真机一致的配置下。
@@ -1097,8 +1097,8 @@ enum CapabilitySelfCheck {
     // MARK: - 需宿主注入 Provider 的工具
 
     private static func checkHostProviderTools(_ rec: Recorder, session: AISession) async {
-        rec.section("app_state / app_navigate / app_action (demo providers)")
-        // app_navigate 会真的切 tab，记下原位置，这一节结束后还原。
+        rec.section("app_state / open_entry / app_action (demo providers)")
+        // open_entry 会真的切 tab，记下原位置，这一节结束后还原。
         let previousTab = await withBudget { () async throws -> Int? in
             await MainActor.run { DemoAgentHolder.hostTabBarController?.selectedIndex }
         } ?? nil
@@ -1107,12 +1107,12 @@ enum CapabilitySelfCheck {
         await check(rec, "app_state", AppStateTool(), [:], session: session)
         await session.removeHostStateProvider()
 
-        let navigate = AppNavigateTool(provider: DemoNavigationProvider())
-        await check(rec, "app_navigate list routes", navigate, [:], session: session)
-        await check(rec, "app_navigate(profile)", navigate,
-                    ["route": .string("profile")], session: session)
-        await check(rec, "app_navigate(unknown) rejected", navigate,
-                    ["route": .string("nowhere")],
+        let openEntry = AppOpenEntryTool(provider: DemoEntryProvider())
+        await check(rec, "open_entry list entries", openEntry, [:], session: session)
+        await check(rec, "open_entry(profile)", openEntry,
+                    ["entryKey": .string("profile")], session: session)
+        await check(rec, "open_entry(unknown) rejected", openEntry,
+                    ["entryKey": .string("nowhere")],
                     expect: .errorContains("nowhere"), session: session)
 
         let action = AppActionTool(provider: DemoActionProvider())
@@ -1411,7 +1411,7 @@ enum CapabilitySelfCheck {
 //
 // These exist so the self-check can exercise the tools that normally depend on
 // the host app: `clarify` needs a delegate to answer, and app_state /
-// app_navigate / app_action / web_search need injected providers.
+// open_entry / app_action / web_search need injected providers.
 
 /// Answers every clarification immediately so `clarify` can be exercised headlessly.
 final class SelfCheckDelegate: AIAgentDelegate {
@@ -1470,23 +1470,29 @@ enum DemoHostState {
     }
 }
 
-struct DemoNavigationProvider: AppNavigationProvider {
-    private static let routes = ["home": 0, "browse": 1, "profile": 2]
+struct DemoEntryProvider: AppEntryOpeningProvider {
+    private static let tabs = ["home": 0, "browse": 1, "profile": 2]
 
-    func availableRoutes() async -> [AppRoute] {
+    func availableEntries() async -> [AppEntry] {
         [
-            AppRoute(name: "home", description: "宿主 app 首页"),
-            AppRoute(name: "browse", description: "宿主 app 浏览页"),
-            AppRoute(name: "profile", description: "宿主 app 个人页")
+            AppEntry(key: "home", name: "首页", description: "宿主 app 首页"),
+            AppEntry(key: "browse", name: "浏览", description: "宿主 app 浏览页"),
+            AppEntry(key: "profile", name: "个人页", description: "宿主 app 个人页")
         ]
     }
 
-    func navigate(to route: String, parameters: [String: String]) async throws {
-        guard let index = Self.routes[route] else {
-            throw NSError(domain: "DemoNavigation", code: 404,
-                          userInfo: [NSLocalizedDescriptionKey: "Unknown route '\(route)'"])
+    func openEntry(entryKey: String, parameters: [String: JSONValue]) async throws {
+        guard let index = Self.tabs[entryKey] else {
+            throw NSError(domain: "DemoEntry", code: 404,
+                          userInfo: [NSLocalizedDescriptionKey: "Unknown entry '\(entryKey)'"])
         }
-        await MainActor.run { DemoAgentHolder.hostTabBarController?.selectedIndex = index }
+        try await MainActor.run {
+            guard let tabs = DemoAgentHolder.hostTabBarController else {
+                throw NSError(domain: "DemoEntry", code: 503,
+                              userInfo: [NSLocalizedDescriptionKey: "Host tab bar unavailable"])
+            }
+            tabs.selectedIndex = index
+        }
     }
 }
 

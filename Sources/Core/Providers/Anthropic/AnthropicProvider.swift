@@ -385,12 +385,21 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 
         // Build request body manually to support cache_control in system/tools
         let anthropicMessages = AnthropicMapper.toAnthropicMessages(messages)
-        let systemBlocks = AnthropicMapper.toAnthropicSystem(system)
-        let toolsArray = AnthropicMapper.toAnthropicTools(tools)
+        var systemBlocks = AnthropicMapper.toAnthropicSystem(system)
+        var toolsArray = AnthropicMapper.toAnthropicTools(tools)
 
         let messagesEncoder = JSONEncoder()
         let messagesData = try messagesEncoder.encode(anthropicMessages)
-        let messagesJSON = try JSONSerialization.jsonObject(with: messagesData)
+        var messagesJSON = try JSONSerialization.jsonObject(with: messagesData) as? [[String: Any]] ?? []
+        // 自动断点只在模型声明支持显式缓存时下发（与 Responses 侧同一个开关、同一种语义）：
+        // 不识别 cache_control 的兼容网关不会被字段打挂。调用方自己放的 .cacheControl
+        // 标记是显式意图，不受开关影响，照常透传。
+        let explicitCaching = configuration.models.first { model in
+            model.id == modelId
+        }?.supportsExplicitPromptCaching == true
+        if explicitCaching {
+            AnthropicMapper.applyCacheBreakpoints(system: &systemBlocks, tools: &toolsArray, messages: &messagesJSON)
+        }
 
         var body: [String: Any] = [
             "model": modelId,
@@ -479,7 +488,16 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         ]
 
         let instructions = OpenAIResponsesMapper.toInstructions(system)
-        if !instructions.isEmpty {
+        let model = configuration.models.first { model in
+            model.id == modelId
+        }
+        if model?.supportsExplicitPromptCaching == true {
+            // prompt_cache_options / prompt_cache_breakpoint 是显式缓存扩展字段，仅对实现了
+            // 该扩展的网关生效（不是 OpenAI Responses 官方字段；官方缓存是自动的，无需传参）。
+            // 只对声明支持显式缓存的模型下发，与 Anthropic 侧的开关语义一致。
+            body["input"] = OpenAIResponsesMapper.toSystemInput(system) + OpenAIResponsesMapper.toInput(messages)
+            body["prompt_cache_options"] = ["mode": "explicit"]
+        } else if !instructions.isEmpty {
             body["instructions"] = instructions
         }
 
@@ -520,6 +538,8 @@ struct ProviderSSEStreamDecoder {
     let trace: ProviderWireTrace
     private var parser = SSEParser()
     private var anthropicToolCalls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
+    /// Anthropic 协议的 input_tokens 只在 message_start 上报，留到 message_delta 凑成一次 .usage。
+    private var anthropicInputTokens: Int?
     private var openAIToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
     private(set) var lineCount = 0
 
@@ -557,6 +577,7 @@ struct ProviderSSEStreamDecoder {
             apiProtocol: apiProtocol,
             sseEvent: event,
             anthropicToolCalls: &anthropicToolCalls,
+            anthropicInputTokens: &anthropicInputTokens,
             openAIToolCalls: &openAIToolCalls
         )
     }
@@ -566,11 +587,12 @@ private func parseProviderSSEEvent(
     apiProtocol: APIProtocol,
     sseEvent: SSEEvent,
     anthropicToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
+    anthropicInputTokens: inout Int?,
     openAIToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
 ) throws -> [ProviderStreamEvent] {
     switch apiProtocol {
     case .anthropicMessages:
-        return try AnthropicMapper.parseSSEEvent(sseEvent, activeToolCalls: &anthropicToolCalls)
+        return try AnthropicMapper.parseSSEEvent(sseEvent, activeToolCalls: &anthropicToolCalls, inputTokens: &anthropicInputTokens)
     case .openaiCompletions:
         return try OpenAIChatCompletionsMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls)
     case .openaiResponses:

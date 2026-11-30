@@ -7,7 +7,8 @@ import Foundation
 
 /// File-based memory storage using a single JSON file.
 /// Thread-safe via actor isolation.
-/// Degrades gracefully: read failures return an empty array instead of throwing.
+/// 读失败分两种：文件不存在返回空；文件损坏先把原文件隔离成 memory.corrupted.json
+/// 再返回空——append 的读-改-写不会拿空数组覆盖掉还能抢救的历史记忆。
 public actor FileMemoryStorage: MemoryStorage {
     private let fileURL: URL
 
@@ -33,8 +34,21 @@ public actor FileMemoryStorage: MemoryStorage {
             decoder.dateDecodingStrategy = .iso8601
             return try decoder.decode([MemoryEntry].self, from: data)
         } catch {
-            // Degrade gracefully on corrupted data
+            quarantineCorruptedFile()
             return []
+        }
+    }
+
+    /// 损坏文件改名隔离（保留原文供人工抢救），下一次 save 会重写一份新的 memory.json。
+    private func quarantineCorruptedFile() {
+        let quarantine = fileURL.deletingLastPathComponent()
+            .appendingPathComponent("memory.corrupted.json")
+        try? FileManager.default.removeItem(at: quarantine)
+        do {
+            try FileManager.default.moveItem(at: fileURL, to: quarantine)
+            Logger.error("FileMemoryStorage", "memory.json 解码失败，已隔离为 memory.corrupted.json；历史记忆保留在该文件中")
+        } catch {
+            Logger.error("FileMemoryStorage", "memory.json 解码失败且隔离失败（\(error.localizedDescription)），原文件保持不变")
         }
     }
 

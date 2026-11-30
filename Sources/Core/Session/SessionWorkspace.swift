@@ -4,7 +4,7 @@
 //
 //  会话自己的界面数据：对话面板停在哪一档、工作区页面是什么样子。跟会话一起落盘、
 //  一起进出废纸篓。这里只是数据，不碰 UIKit：后台会话也能改自己的这份，界面只在
-//  它成为当前会话时按数据刷新（见 `AppAgentWorkspace`）。
+//  它成为当前会话时按数据刷新（见 `AgentWorkspaceUI`）。
 //
 
 import Foundation
@@ -39,13 +39,19 @@ public struct SessionWorkspace: Codable, Sendable, Equatable {
         }
     }
 
-    /// 一个插槽：宿主放进来的视图（百度地图是子图区）自己的状态。
+    /// 一个插槽：宿主视图的业务展示内容与交互配置，SDK 不解释两者。
     public struct Slot: Codable, Sendable, Equatable {
         public var isShown: Bool
+
+        /// Business display data; the SDK does not interpret its keys or values.
+        public var content: [String: String]
+
+        /// Interaction / view configuration; independently saved and validated.
         public var state: [String: String]
 
-        public init(isShown: Bool = false, state: [String: String] = [:]) {
+        public init(isShown: Bool = false, content: [String: String] = [:], state: [String: String] = [:]) {
             self.isShown = isShown
+            self.content = content
             self.state = state
         }
     }
@@ -90,6 +96,7 @@ public enum SessionWorkspaceLimits {
 
     /// 插槽状态由宿主编码（例如地图图形），比页面状态大。
     public static let maximumSlotStateBytes = 2_097_152
+    public static let maximumSlotContentBytes = 2_097_152
     public static let maximumTitleBytes = 500
 
     /// 保守的 ASCII 相对路径：拒绝百分号编码、URL 和所有点段；扩展名只允许 html / css / js / json / svg。
@@ -142,6 +149,9 @@ public enum SessionWorkspaceLimits {
         for (name, slot) in workspace.slots {
             guard isValidSlotName(name) else {
                 return "invalid slot name '\(name)'"
+            }
+            if stateBytes(slot.content) > maximumSlotContentBytes {
+                return "slot \(name) content exceeds 2 MiB"
             }
             if stateBytes(slot.state) > maximumSlotStateBytes {
                 return "slot \(name) state exceeds 2 MiB"

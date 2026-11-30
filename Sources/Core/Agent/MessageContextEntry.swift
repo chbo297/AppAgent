@@ -5,16 +5,10 @@
 
 import Foundation
 
-/// A single piece of contextual metadata to inject into a user message.
-/// Each entry becomes a `--- CONTEXT ENTRY BEGIN ---` block.
-///
-/// Example:
-/// ```
-/// --- CONTEXT ENTRY BEGIN ---
-/// Current time: 2026-04-11T14:30:00.000Z
-/// --- CONTEXT ENTRY END ---
-/// ```
-public struct MessageContextEntry: Sendable {
+/// A factual entry in an agent, session, or runtime scope of a hidden Context JSON frame.
+/// Frames do not rewrite user input or open a turn; an empty scope clears its prior facts.
+/// See docs/Context.md for request ordering and successful-delivery semantics.
+public struct MessageContextEntry: Sendable, Codable, Equatable {
     /// The label for this context entry (e.g., "Current time", "User location").
     public let label: String
     /// The value of this context entry (e.g., "2026-04-11T14:30:00.000Z").

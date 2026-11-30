@@ -27,6 +27,22 @@ enum OpenAIResponsesMapper {
         }.joined(separator: "\n\n")
     }
 
+    /// Newer endpoints can cache the stable developer prefix independently of changing inputs.
+    static func toSystemInput(_ system: [ContentOrCacheControl<SystemPrompt>]) -> [[String: Any]] {
+        var blocks: [[String: Any]] = []
+        for segment in system {
+            switch segment {
+            case .content(let prompt):
+                blocks.append(["type": "input_text", "text": prompt.text])
+            case .cacheControl:
+                if let last = blocks.indices.last {
+                    blocks[last]["prompt_cache_breakpoint"] = ["mode": "explicit"]
+                }
+            }
+        }
+        return blocks.isEmpty ? [] : [["role": "developer", "content": blocks]]
+    }
+
     static func toInput(_ messages: [AIAgentMessage]) -> [[String: Any]] {
         var result: [[String: Any]] = []
         for message in messages {

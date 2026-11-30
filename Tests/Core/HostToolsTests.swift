@@ -21,95 +21,130 @@ final class HostToolsTests: XCTestCase {
         return nil
     }
 
-    // MARK: - Navigation submission
+    // MARK: - Entry opening submission
 
-    private actor QueuedNavigationProvider: AppNavigationProvider {
+    private actor QueuedEntryProvider: AppEntryOpeningProvider {
         struct Request: Sendable, Equatable {
-            let route: String
-            let parameters: [String: String]
+            let entryKey: String
+            let parameters: [String: JSONValue]
         }
 
         enum Rejection: Error {
-            case unknownRoute
+            case unknownEntry
         }
 
         private(set) var pendingRequests: [Request] = []
-        private(set) var presentedRoute: String?
+        private(set) var presentedEntryKey: String?
 
-        func availableRoutes() async -> [AppRoute] {
-            [AppRoute(name: "profile", description: "Profile", parameters: ["user_id"])]
+        func availableEntries() async -> [AppEntry] {
+            [
+                AppEntry(
+                    key: "profile",
+                    name: "Profile",
+                    description: "Open the profile flow.",
+                    parameterSchema: Tool.Schema(
+                        properties: [
+                            "user_id": .string(),
+                            "options": .object()
+                        ],
+                        required: ["user_id"]
+                    )
+                ),
+                AppEntry(key: "home", name: "Home", description: "Open home.")
+            ]
         }
 
-        func navigate(to route: String, parameters: [String: String]) async throws {
-            guard route == "profile" else {
-                throw Rejection.unknownRoute
+        func openEntry(
+            entryKey: String,
+            parameters: [String: JSONValue]
+        ) async throws {
+            guard entryKey == "profile" || entryKey == "home" else {
+                throw Rejection.unknownEntry
             }
-            pendingRequests.append(Request(route: route, parameters: parameters))
+            pendingRequests.append(Request(entryKey: entryKey, parameters: parameters))
         }
 
         func finishPresentation() {
             guard !pendingRequests.isEmpty else {
                 return
             }
-            presentedRoute = pendingRequests.removeFirst().route
+            presentedEntryKey = pendingRequests.removeFirst().entryKey
         }
     }
 
-    func testNavigationRequestIsSubmittedBeforePresentation() async throws {
-        let provider = QueuedNavigationProvider()
-        let tool = AppNavigateTool(provider: provider)
+    func testEntryRequestIsSubmittedBeforePresentation() async throws {
+        let provider = QueuedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        let parameters: [String: JSONValue] = [
+            "user_id": .string("123"),
+            "options": .object(["values": .array([.number(7), .bool(false), .null])])
+        ]
         let output = try await tool.execute(arguments: [
-            "route": .string("profile"),
-            "parameters": .object(["user_id": .string("123")])
+            "entryKey": .string("profile"),
+            "parameters": .object(parameters)
         ], session: makeSession())
 
         let result = try XCTUnwrap(json(output))
         XCTAssertEqual(result["success"]?.boolValue, true)
         XCTAssertEqual(result["submitted"]?.boolValue, true)
         XCTAssertEqual(result["completion"]?.stringValue, "unconfirmed")
-        XCTAssertEqual(result["route"]?.stringValue, "profile")
+        XCTAssertEqual(result["entry_key"]?.stringValue, "profile")
         XCTAssertEqual(
             result["message"]?.stringValue,
-            "Navigation request submitted for 'profile'; presentation completion is unconfirmed."
+            "Product entry request submitted for 'profile'; presentation and flow completion are unconfirmed."
         )
 
         let pending = await provider.pendingRequests
-        let presentedBeforeCompletion = await provider.presentedRoute
-        XCTAssertEqual(pending, [.init(route: "profile", parameters: ["user_id": "123"])])
+        let presentedBeforeCompletion = await provider.presentedEntryKey
+        XCTAssertEqual(pending, [.init(entryKey: "profile", parameters: parameters)])
         XCTAssertNil(presentedBeforeCompletion)
 
-        // Presentation happens independently after the tool has already returned.
         await provider.finishPresentation()
-        let presentedAfterCompletion = await provider.presentedRoute
+        let presentedAfterCompletion = await provider.presentedEntryKey
         XCTAssertEqual(presentedAfterCompletion, "profile")
     }
 
-    func testNavigationRejectionDoesNotReportSubmission() async throws {
-        let provider = QueuedNavigationProvider()
-        let tool = AppNavigateTool(provider: provider)
+    func testEntryRejectionDoesNotReportSubmission() async throws {
+        let provider = QueuedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
         do {
-            _ = try await tool.execute(arguments: ["route": .string("unknown")], session: makeSession())
+            _ = try await tool.execute(arguments: ["entryKey": .string("unknown")], session: makeSession())
             XCTFail("A rejected request must propagate the provider error")
-        } catch QueuedNavigationProvider.Rejection.unknownRoute {
+        } catch QueuedEntryProvider.Rejection.unknownEntry {
             // A real rejection before submission remains an error.
         }
 
         let pending = await provider.pendingRequests
-        let presented = await provider.presentedRoute
+        let presented = await provider.presentedEntryKey
         XCTAssertTrue(pending.isEmpty)
         XCTAssertNil(presented)
     }
 
-    func testNavigationRouteListingDoesNotSubmitRequest() async throws {
-        let provider = QueuedNavigationProvider()
-        let tool = AppNavigateTool(provider: provider)
+    func testEntryListingDoesNotSubmitRequest() async throws {
+        let provider = QueuedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        XCTAssertTrue(tool.parameters.required.isEmpty)
         let output = try await tool.execute(arguments: [:], session: makeSession())
         let result = try XCTUnwrap(json(output))
-        XCTAssertEqual(result["count"]?.numberValue, 1)
-        XCTAssertEqual(result["available_routes"]?.arrayValue?.first?["name"]?.stringValue, "profile")
+        XCTAssertEqual(result["count"]?.numberValue, 2)
+        let entries = try XCTUnwrap(result["available_entries"]?.arrayValue)
+        XCTAssertEqual(entries.first?["key"], .string("profile"))
+        XCTAssertEqual(entries.first?["parameters"], .array([.string("options"), .string("user_id")]))
+        XCTAssertEqual(entries.first?["required"], .array([.string("user_id")]))
+        XCTAssertEqual(entries.last?["key"], .string("home"))
+        XCTAssertNil(entries.last?["parameters"])
+        XCTAssertNil(entries.last?["required"])
         XCTAssertNil(result["submitted"])
         let pending = await provider.pendingRequests
         XCTAssertTrue(pending.isEmpty)
+    }
+
+    func testEntryOpensWithParametersOmitted() async throws {
+        let provider = QueuedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        _ = try await tool.execute(arguments: ["entryKey": .string("home")], session: makeSession())
+        let pending = await provider.pendingRequests
+        XCTAssertEqual(pending, [.init(entryKey: "home", parameters: [:])])
     }
 
     // MARK: - Session naming

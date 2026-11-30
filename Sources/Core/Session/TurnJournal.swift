@@ -12,11 +12,14 @@ import Foundation
 ///
 /// ## 一轮的状态写往四个地方，门控条件是三套不是一套
 ///
-/// - **UI 面**：`session.updateMessages` / `uiState.*` / `agent.sessionDid*`
+/// - **UI 面**：`uiState.*` / `agent.sessionDid*`
 ///   —— 受 `isActive()` 门控。被新 run 抢占之后不许再动界面。
+/// - **消息面**：成功边界通过 `commitMessages` 增量写所属 turn，不受 active run 门控。
+///   —— 不能用旧 run 的整表覆盖新 run；未完成的工具调用留在执行视图中等待结果。
 /// - **记录面**：`session.closeTurnRecord` / `persist`
-///   —— **无条件执行**。即使已不是 active run，也要关掉**自己的** turnID，
+///   —— **无条件执行**（只认 runID 归属）。即使已不是 active run，也要关掉**自己的** turnID，
 ///   否则重启后只剩一条无声空轮（`markUnfinishedTurnsAsInterrupted` 会把它标成中断）。
+///   clearHistory 归零编号后，旧 run 的迟到写入与复用同号的新记录 runID 对不上，会被丢弃。
 /// - **事件面**：`continuation.yield(.completed/.error)`
 ///   —— 过 `claimTerminal()` 去重后无条件发。流的消费者是发起这次 run 的调用方，
 ///   它有权知道结果，与「谁是 active run」无关。
@@ -50,6 +53,7 @@ final class TurnJournal: @unchecked Sendable {
     /// 写盘。节流口径是 per-session（别太频繁写整份会话 JSON），所以留在 executor，
     /// 不搬进 per-run 的 journal —— 否则两个并发 run 会各写一次/秒。
     private let persist: (AISession, Bool) -> Void
+    private let runID: UUID
 
     // MARK: - 可变状态（一律走锁）
 
@@ -64,11 +68,13 @@ final class TurnJournal: @unchecked Sendable {
     init(
         session: AISession?,
         continuation: AsyncStream<AIAgentEvent>.Continuation,
+        runID: UUID = UUID(),
         isActive: @escaping () -> Bool,
         persist: @escaping (AISession, Bool) -> Void
     ) {
         self.session = session
         self.continuation = continuation
+        self.runID = runID
         self.isActive = isActive
         self.persist = persist
     }
@@ -111,7 +117,10 @@ final class TurnJournal: @unchecked Sendable {
     /// 所以「先落用户消息再开记录」已被类型强制。
     func openTurn(turnID: Int) {
         lock.writeSync { _turnID = turnID }
-        session?.openTurnRecord(turnID: turnID, modelRef: nil)
+        session?.openTurnRecord(turnID: turnID, modelRef: nil, runID: runID)
+        if let session, let record = session.turnRecord(turnID: turnID) {
+            session.uiState.openRunActivity(runID: runID, turnID: turnID, startedAt: record.startedAt)
+        }
     }
 
     // MARK: - 阶段
@@ -123,7 +132,7 @@ final class TurnJournal: @unchecked Sendable {
     func advanceStage(_ stage: AIAgentRunStage) {
         guard let session, let turnID, isActive() else { return }
         session.uiState.setRunStage(stage)
-        session.advanceTurnStage(turnID: turnID, stage: stage)
+        session.advanceTurnStage(turnID: turnID, stage: stage, runID: runID)
         persist(session, false)
     }
 
@@ -133,23 +142,25 @@ final class TurnJournal: @unchecked Sendable {
     /// 否则诊断包里看不出这一轮到底打到了哪个端点。
     func recordModel(_ modelRef: String, stage: AIAgentRunStage) {
         guard let session, let turnID else { return }
-        session.advanceTurnStage(turnID: turnID, stage: stage, modelRef: modelRef)
+        session.advanceTurnStage(turnID: turnID, stage: stage, modelRef: modelRef, runID: runID)
         persist(session, true)
     }
 
     /// 执行循环的轮次计数（只增不减，终局后冻结）。
     func advanceRound(_ round: Int) {
         guard let session, let turnID else { return }
-        session.advanceTurnRound(turnID: turnID, roundCount: round)
+        session.advanceTurnRound(turnID: turnID, roundCount: round, runID: runID)
         persist(session, false)
     }
 
     /// 给用户的过程说明：事件流里实时展示，同时记进本轮记录，重建界面后仍在。
     func notice(_ text: String) {
-        continuation.yield(.notice(text))
-        guard let session, let turnID, isActive() else { return }
-        session.appendTurnNotice(turnID: turnID, text: text)
+        guard let session, let turnID, isActive() else {
+            return
+        }
+        session.appendTurnNotice(turnID: turnID, text: text, runID: runID)
         persist(session, false)
+        continuation.yield(.notice(text))
     }
 
     // MARK: - 流式内容
@@ -169,11 +180,41 @@ final class TurnJournal: @unchecked Sendable {
 
     /// 思考 delta：只用于展示，不写进消息历史。顺序同 `contentDelta`。
     func reasoningDelta(_ delta: String) {
+        recordActivity(.reasoning(delta))
         continuation.yield(.reasoningContent(delta))
         advanceStage(.streaming)
         if let session, isActive() {
             session.uiState.appendReasoningText(delta)
         }
+    }
+
+    func beginAttempt() {
+        guard let session, let turnID, isActive() else {
+            return
+        }
+        session.uiState.beginActivityAttempt(runID: runID, turnID: turnID)
+    }
+
+    private func recordActivity(_ event: SessionRunActivity.Payload) {
+        guard let session, let turnID, isActive() else {
+            return
+        }
+        session.uiState.appendRunActivity(event, runID: runID, turnID: turnID)
+    }
+
+    func toolStarted(_ call: AIAgentMessage.ToolCall) {
+        recordActivity(.toolStarted(call))
+        continuation.yield(.toolCallStarted(call))
+    }
+
+    func toolCompleted(id: String, result: Tool.Output) {
+        recordActivity(.toolCompleted(id: id, result: result))
+        continuation.yield(.toolCallCompleted(toolCallId: id, result: result))
+    }
+
+    func toolFailed(id: String, name: String, error: Error) {
+        recordActivity(.toolFailed(id: id, name: name, message: error.localizedDescription))
+        continuation.yield(.toolCallFailed(toolCallId: id, name: name, error: error))
     }
 
     /// 重试 / 模型回退前丢掉上一次尝试已经吐出来的正文。
@@ -183,6 +224,18 @@ final class TurnJournal: @unchecked Sendable {
         guard let session, isActive() else { return }
         session.uiState.resetStreamingText()
         session.uiState.resetReasoningText()
+        if let turnID {
+            session.uiState.discardActivityAttempt(runID: runID, turnID: turnID)
+        }
+    }
+
+    /// Accepted history belongs to this journal's turn even if a new run has started.
+    func commitMessages(_ messages: [AIAgentMessage]) {
+        guard let session, let turnID else {
+            return
+        }
+        session.commitTurnMessages(messages, turnID: turnID)
+        persist(session, false)
     }
 
     // MARK: - 终局（三个唯一出口）
@@ -191,8 +244,8 @@ final class TurnJournal: @unchecked Sendable {
     /// （UI 显示「本轮没有返回任何内容」，而不是一个空气泡）。
     func answered(_ result: AIAgentFinish) {
         let turnID = self.turnID
+        commitMessages(result.updatedMessages)
         if let session, isActive() {
-            session.updateMessages(result.updatedMessages)
             session.uiState.setRunStage(.finished)
             session.uiState.setStreaming(false)
             session.uiState.resetStreamingText()
@@ -202,11 +255,13 @@ final class TurnJournal: @unchecked Sendable {
             session.closeTurnRecord(
                 turnID: turnID,
                 outcome: result.text.isEmpty ? .empty : .answered,
-                stage: .finished
+                stage: .finished,
+                runID: runID
             )
             persist(session, true)
         }
         guard claimTerminal() else { return }
+        session?.uiState.finishRunActivity(runID: runID)
         continuation.yield(.completed(result))
     }
 
@@ -220,7 +275,7 @@ final class TurnJournal: @unchecked Sendable {
 
         if let session, isActive() {
             if let messages {
-                session.updateMessages(messages)
+                commitMessages(messages)
             }
             session.uiState.setFailedStage(stage)
             session.uiState.setStreaming(false)
@@ -235,11 +290,13 @@ final class TurnJournal: @unchecked Sendable {
                 turnID: turnID,
                 outcome: isCancelled
                     ? .cancelled
-                    : .failed(stage: stage, message: error.localizedDescription)
+                    : .failed(stage: stage, message: error.localizedDescription),
+                runID: runID
             )
             persist(session, true)
         }
         guard claimTerminal() else { return }
+        session?.uiState.finishRunActivity(runID: runID)
         continuation.yield(.error(error))
     }
 
@@ -252,6 +309,7 @@ final class TurnJournal: @unchecked Sendable {
     /// 的 `lastError == nil` 就锁这条）。
     func finalizeIfNeeded() {
         guard claimTerminal() else { return }
+        session?.uiState.finishRunActivity(runID: runID)
         let error = AIAgentError.runEndedWithoutResult
         Logger.error("TurnJournal", "run ended without a terminal event; synthesizing .error")
         AppAgentDebugLog.shared.record(
@@ -270,7 +328,8 @@ final class TurnJournal: @unchecked Sendable {
             // 即使已不是 active run，也只能关闭**自己的** turnID，不能读 currentTurnID。
             session.closeTurnRecord(
                 turnID: turnID,
-                outcome: .failed(stage: stage, message: error.localizedDescription)
+                outcome: .failed(stage: stage, message: error.localizedDescription),
+                runID: runID
             )
             persist(session, true)
         }

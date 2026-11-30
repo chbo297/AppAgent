@@ -67,9 +67,9 @@ public final class AppAgentRegionDebugOverlay {
     @discardableResult
     public static func attach(
         in windowScene: UIWindowScene,
-        target: AppAgentViewController
+        target: AgentUI
     ) -> AppAgentRegionDebugOverlay {
-        AppAgentRegionDebugOverlay(windowScene: windowScene, target: target)
+        AppAgentRegionDebugOverlay(windowScene: windowScene, target: target.viewController)
     }
 
     private init(windowScene: UIWindowScene, target: AppAgentViewController) {
@@ -85,9 +85,13 @@ public final class AppAgentRegionDebugOverlay {
         self.window = window
     }
 
-    public func show() { window.isHidden = false }
+    public func show() {
+        window.isHidden = false
+    }
 
-    public func hide() { window.isHidden = true }
+    public func hide() {
+        window.isHidden = true
+    }
 }
 
 /// 除调试按钮/面板本身以外全部穿透的窗口（穿透由 BOUIKit 的 `bo_skipsSelfInHitTest` 提供）。

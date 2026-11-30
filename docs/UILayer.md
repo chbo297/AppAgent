@@ -5,19 +5,41 @@
 
 ### 挂载形态只有一种：独占一个穿透 window
 
-宿主接 UI 的唯一入口是 `AppAgentOverlay`：它建一个 `AppAgentWindow`（`windowLevel = .normal + 1`、
+宿主接 UI 的唯一入口是 `@MainActor AgentUI`：`try await AgentUI.start(in:agent:showMode:)` 返回隐藏的 UI，
+默认 Agent 与初始 Session 由 Core 准备；`show/hide` 控制包括小球在内的整套 UI，`setShowMode` 在隐藏时只记下次模式。
+公开绑定与定制契约见 `UICustomization.md`。内部建一个 `AppAgentWindow`（`windowLevel = .normal + 1`、
 命中自己返回 nil 所以空白处穿透），并把 `AppAgentViewController` 装成这个 window 的 rootViewController。
 窗内没有独立的「悬浮球」视图——那颗球就是**收起态的输入栏**（`AppAgentInputBar.isCollapsed`，宽度收到
 `AppAgentInputBarMetrics.collapsedMinWidth` = 56 时圆角变成整圆，靠 `.collapsedMove` 手势拖动）；拉开后依次是
 输入栏、对话面板、会话切换列表。
+
+**长按小球的快捷操作（Quick actions）**：收起态整颗球、展开态左侧按钮从 `touchesBegan` 开始按满
+`AppAgentInputBar.quickActionsPressDuration`（0.7 秒），先触觉反馈，再当帧显示背景与文字，只有 0.16 秒轻微回弹。
+UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立则 pan 失败，松手不再重复点按。
+`AppAgentQuickActionsPressGestureRecognizer` 不另设计时器，只补按下/结束反馈与 DEBUG 实际耗时日志。
+第 0 项与原按钮融合为一行，只额外显示无尾箭头（chevron）；收起态靠行最左端，展开态靠行最右端，行为沿用展开/收起。
+所有菜单行固定56pt（沿用 `AppAgentInputBarMetrics.menuButtonSide`），无额外入口时两行面板含上下留白共124pt。
+原圆形按钮两种状态的真实边界均56×56pt、贴底，圆环图形保持24pt，中心位置不变；其他按钮仍40pt。
+普通展开时按钮右边界与输入区左边界相接；收窄过渡通过BOUIKit只裁减新增右侧留白的重叠命中，避免抢加号/语音。
+原按钮不移动、不替换；面板插在输入栏内原按钮下方，收起态白色球底暂时让位给统一材质，结束即恢复。
+面板临时绘制在附件层之上、原按钮之下；仅调整 zPosition，不改正在跟踪触摸的按钮挂载。
+`ui.quickActions` 接收 App 注入的 `AppAgentQuickAction(title:imageProvider:handler:)` 有序数组，
+完整快照按近到远为「原按钮行 → App入口1、2、… → AppAgent设置」，靠顶部改朝下也不改变顺序。
+注册与测量不调图片工厂；每行首次可见才同步加载图标，当次展示缓存，关闭释放。菜单打开后改配置仅影响下次。
+先记录松手时间、关闭面板和恢复按钮状态，再调用选中项 handler；滑远或取消不执行。接口示例见 `UICustomization.md`。
+长列表只限制操作视口，不缩行高或丢入口；原按钮行固定，手指在操作区边缘停留通过CADisplayLink自动滚动，
+仅滚动期间启用，退出边缘/关闭立即停止。图片可见行与命中共用同一滚动偏移，不选中被裁切的行。
+菜单显示期间锚点 frame 改变会取消当前手势并收起面板，防止显示位置与命中位置分离。
+几何与命中在 `AppAgentQuickActionsLayout`（纯函数，独立文件），视图只负责材质、可见行与高亮，控制器只接线。
+按下圆形图标放大 25%，结束恢复；只缩放图标图层，不改变按钮 frame/命中区。遵循系统减少动态效果设置。
 
 对话面板和会话工作区都放在会话容器 `AppAgentSessionContainerView` 里（铺满，在输入栏之下，工作区在面板之下）。
 输入栏收成小球时会话容器整体按收起进度淡出（`AppAgentChatPanelContainerLayout.contentAlpha`）；
 面板跟随输入栏宽度和键盘位移只作用在 `AppAgentChatPanelContainerView` 上。见 `docs/Workspace.md`「界面层级」。
 
 **不支持宿主把 `AppAgentViewController` 塞进自己的 VC 层级**（push/present/`addChild`/SwiftUI 包一层都不行），
-所以它是 `public` 而非 `open`，也不再留 `inputBarFrameDidChange` 这类子类 override 钩子（要观察就用
-`onInputBarFrameChange` 闭包）。原因是下面整份文档的几何推导都建立在「独占一个全屏穿透 window」上：
+控制器和 window 都是 internal，宿主不经 `ui.viewController` / `ui.window` 访问，也不留子类 override 钩子。
+原因是下面整份文档的几何推导都建立在「独占一个全屏穿透 window」上：
 面板 frame 直接按 window bounds 算、键盘高度按 window 坐标系换算、决策卡片贴 `viewportView.bounds` 底边。
 嵌进宿主容器后这些前提全不成立，只会得到一堆位置错乱。宿主想要长在自己页面里的聊天 UI，就对着
 `AISession` / `AIAgentEvent` 自己写。
@@ -29,7 +51,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 ### 展示状态上报：宿主怎么知道自己被挡住了
 
 宿主实现 `AppAgentUIDelegate.appAgentUIStateDidChange(_:)` 拿
-`AppAgentUIState`（也可以随时读 `viewController.uiState` 主动查）：
+`AppAgentUIState`（经 `ui.delegate` 接入，也可以随时读 `ui.state` 主动查）：
 输入栏展开/收起与位置、**对话面板可见区的位置和高度**、键盘避让高度，以及 `areas`
 —— 当前盖住宿主的所有矩形（输入栏 / 面板 / 侧栏 / 语音浮层 / 决策卡片），宿主 window 坐标。
 
@@ -41,7 +63,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   就锁这一条，换成容器立刻失败。
 - **发射点有四个，少一个就漏报**：`applyInputBarFrame`（输入栏 / 面板容器 / 键盘）、
   `AppAgentChatPanelView.onViewportChanged`（**竖向拖拽拉高不经过输入栏那条路**）、
-  侧栏 / 语音浮层 / 决策卡片的显隐、`AppAgentOverlay.show()/hide()`。
+  侧栏 / 语音浮层 / 决策卡片的显隐、`AgentUI.show()/hide()`。
 - **去重只比几何与显隐**，`reason` / `animation` 不参与：同一份画面不许报两次。
 - **`opacity` 必须逐级乘祖先 alpha**：面板淡出写在**容器**上，只看 viewport 自己的 alpha 会
   报出「已经透明了却还说在挡」的假遮挡。
@@ -66,7 +88,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **流消费 Task 必须认会话**：`sendMessage` 先 `currentStreamTask?.cancel()`，Task 内每个事件前 `guard !Task.isCancelled, currentSessionId == boundSessionId`，流断掉后的补收尾也过同一道闸——否则切走再切回来时旧 Task 会把上一个会话的时间线写到新列表上。
 - **工具失败只看 `ToolCallResult.isError`**，不嗅 `Error:` 前缀：那串文案是给模型看的，工具正常返回的正文（比如读出来的日志）也可能这么开头。
 - **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，但 UI 不再展示耗时和轮数。
-- **当前界面已显示的 reasoning 不因终局重建而丢失**：`reloadFromSession` 按 turnID + 记录起点合并当前会话已展示的明细；wire 中间发言用消息/block 的稳定 ID 与实时 reasoning 区分，按共同条目保序去重，工具最终结果优先。阶段、终态、耗时与轮数仍以记录为准，不能用旧 live 时间线整体替换。下一轮与重复刷新继续保留这些明细；切换会话清空展示缓存，不新增 reasoning 跨重启持久化。
+- **过程内容属于 Session，不属于 UI 消费者**：Core 在 `SessionUIState.runActivities` 按 turnID 保存临时 reasoning/工具内容；新 run 不清旧轮，重试只丢当前尝试，清历史时清空。`reloadFromSession` 按 turnID + startedAt 合并，切会话/重绑从所属 Session 重建，不用 VC 缓存补数据。wire 最终结果和 turnRecord 仍决定阶段/终局；reasoning 不跨重启持久化。
 - **旧快照兼容**：`turnID` 是后加的键，Optional 的合成 Decodable 用 `decodeIfPresent`，缺键即 nil；nil 时按「真的用户发言开新一轮」回退。
 - **整体替换消息列表也要带上编号**：`AISession.updateMessages` 把 `currentTurnID` 抬到新列表里的最大号（只往前走）。否则恢复快照 / 压缩回写 / 灌样例对话之后，下一条提问会复用旧号并被并进历史里的某一轮。
 
@@ -261,14 +283,14 @@ BOUIKit 0.2.0 起还提供几何层：`bo_setFrame` / `bo_setBounds` / `bo_setCe
 
 ### 宿主底部预留高度：只在 peek 让出，展开时随面板回到安全区
 
-`AppAgentViewController.hostReservedBottomHeight` 表示宿主底部控件（如地图首页 tab 栏）占用、要求 SDK
+内部 `AppAgentViewController.hostReservedBottomHeight` 表示宿主底部控件（如地图首页 tab 栏）占用、要求 SDK
 让出的高度。它**不是安全区**：系统底部安全区由 SDK 自己避让，本值叠加在安全区之上，命名上刻意不带
 inset / safeArea。
 
 - **取值协议（宿主提供、SDK 拉取）**：值来自 `AppAgentUIDelegate.appAgentHostReservedBottomHeight()`，
-  设置 `uiDelegate` 时取一次；宿主页面切换、底部遮挡变化后调用
-  `invalidateHostReservedBottomHeight()`，SDK 重新取值，有变化才重排。SDK 不感知具体页面。
-- **配套页面展开时不让出**：`navigationAccessory.isActive == true` 表示配套页面（如工作区）盖在宿主页面上，
+  设置 `ui.delegate` 时取一次；宿主页面切换、底部遮挡变化后调用
+  `ui.invalidateHostReservedBottomHeight()`，SDK 重新取值，有变化才重排。SDK 不感知具体页面。
+- **配套页面展开时不让出**：`ui.navigationAccessory.isActive == true` 或 SDK 独立工作区开关 active 表示配套页面盖在宿主页面上，
   `effectiveHostReservedBottomHeight` 取 0，输入栏回到安全区位置；收起后自动恢复缓存值，宿主不必为此改返回值。
 - **变化时 0.2 秒过渡**：生效值变了（上面两种情况）就走 `relayoutForHostReservedBottomChange`，在一个
   `UIView.animate(0.2, .curveEaseInOut)` 块里重排。输入栏 frame、面板容器、peek 展示高度都在块内写入，一起移动；

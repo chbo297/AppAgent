@@ -39,7 +39,7 @@ final class SessionMergeTests: XCTestCase {
             source.openTurnRecord(turnID: 7, modelRef: "p/old")
             source.advanceTurnRound(turnID: 7, roundCount: 3)
             source.closeTurnRecord(turnID: 7, outcome: .answered, stage: .finished)
-            source.promptParts = [.content(SystemPrompt("old system must not be inherited"))]
+            source.context.promptParts = [.content(SystemPrompt("old system must not be inherited"))]
         }
         let beforeA = try JSONEncoder().encode(a.toSnapshot())
         agent.modelPolicy = ModelPolicy(primary: "p/current")
@@ -75,7 +75,7 @@ final class SessionMergeTests: XCTestCase {
         XCTAssertEqual(merged.turnRecord(turnID: 2), recordB)
         XCTAssertEqual(merged.modelId, "current")
         XCTAssertEqual(merged.agentMask?.profile.identity, "current")
-        XCTAssertTrue(merged.promptParts.isEmpty)
+        XCTAssertTrue(merged.context.promptParts.isEmpty)
         XCTAssertFalse(merged.isRunning)
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         let original = try JSONDecoder().decode(SessionSnapshot.self, from: beforeA)

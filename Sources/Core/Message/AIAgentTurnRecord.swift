@@ -51,6 +51,11 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     /// 本轮执行中给用户的说明（会话压缩、输出上限续写等），按发生顺序。nil = 没有。
     /// Optional 保证缺键的旧快照仍可解码。
     public var notices: [String]?
+    /// 开出这条记录的运行。clearHistory 归零编号后新 run 会复用旧编号，
+    /// 写入方必须带上自己的 runID，对不上的迟到写入直接丢弃（旧 run 不能篡改新 run 的记录）。
+    /// nil = 旧快照未记录或测试手工开出的记录，只接受同样不带 runID 的写入。
+    /// Optional 保证缺键的旧快照仍可解码。
+    public var runID: UUID?
 
     public init(
         turnID: Int,
@@ -60,7 +65,8 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
         outcome: Outcome? = nil,
         modelRef: String? = nil,
         roundCount: Int? = nil,
-        notices: [String]? = nil
+        notices: [String]? = nil,
+        runID: UUID? = nil
     ) {
         self.turnID = turnID
         self.startedAt = startedAt
@@ -70,6 +76,7 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
         self.modelRef = modelRef
         self.roundCount = roundCount.map { max(0, $0) }
         self.notices = notices
+        self.runID = runID
     }
 
     /// 是否已经有终局。

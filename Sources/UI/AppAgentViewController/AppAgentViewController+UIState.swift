@@ -9,7 +9,7 @@
 //    1. `applyInputBarFrame` —— 输入栏、面板容器、键盘避让（reason 由调用方给）
 //    2. 面板可见区变化冒泡 —— 竖向拖拽拉高面板（`chatPanelHeightPan`）
 //    3. 侧栏 / 语音浮层 / 决策卡片的显隐
-//    4. `AppAgentOverlay.show()/hide()`（`visibility`）
+//    4. `AgentUI.show()/hide()`（`visibility`）
 //
 
 #if canImport(UIKit)
@@ -46,15 +46,19 @@ extension AppAgentViewController {
     ) -> AppAgentUIState {
         // window 被显式隐藏时什么都挡不住，areas 必须清空——宿主只看 areas 也不会判错。
         // 还没挂到 window 上（首次布局、单元测试）则照常给几何：见 `uiCoordinateSpace`。
-        let isHidden = view.window?.isHidden ?? false
+        let isHidden = uiOwner.map { owner in
+            !owner.isVisible
+        } ?? (view.window?.isHidden ?? false)
         return AppAgentUIState(
             reason: reason,
             // 键盘那条路把 `layoutInputBar` 包在键盘自己的动画块里跑，inputBar 侧拿到的是
             // `.immediate`；真正的时长和曲线只有 ambient 那份记得住，宿主要靠它才能同速。
             animation: ambientKeyboardAnimation ?? animation,
-            isWindowVisible: view.window != nil && !isHidden,
-            isInputBarCollapsed: inputBar.isCollapsed,
-            keyboardHeight: effectiveKeyboardHeight,
+            isWindowVisible: uiOwner?.isVisible ?? (view.window != nil && !isHidden),
+            isInputBarCollapsed: uiOwner.map { owner in
+                owner.showMode == .collapsed
+            } ?? inputBar.isCollapsed,
+            keyboardHeight: isHidden ? 0 : effectiveKeyboardHeight,
             areas: isHidden ? [] : currentOccludingAreas()
         )
     }

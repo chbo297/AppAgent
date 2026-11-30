@@ -21,6 +21,60 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
         dispatchOutgoingMessage(text: text)
     }
 
+    /// 长按发送才查当前会话的技能。菜单只对应打开时的草稿，选中即发送这一轮。
+    func makeSkillSendMenu(for session: AISession) -> UIMenu {
+        let id = UIMenu.Identifier(rawValue: UUID().uuidString)
+        let choices = UIDeferredMenuElement.uncached { [weak self, weak session] completion in
+            guard let self, let session else {
+                completion([])
+                return
+            }
+            let text = self.inputBar.text
+            let attachmentIDs = self.inputBar.attachments.map(\.id)
+            let turn = session.currentTurnID
+            let isCurrent = { @MainActor [weak self, weak session] in
+                guard let self, let session else {
+                    return false
+                }
+                let bar = self.inputBar
+                return self.allowsUIUpdates && !self.usesFixedDebugReply && !bar.isCollapsed
+                    && self.currentSession === session && self.agent?.sessionManager.isActive(session) == true
+                    && session.currentTurnID == turn && !self.isAgentRunActive
+                    && bar.trailingActionButton.isEnabled && bar.trailingActionButton.menu?.identifier == id
+                    && bar.text == text && bar.attachments.map(\.id) == attachmentIDs
+            }
+            Task { @MainActor in
+                guard isCurrent() else {
+                    completion([])
+                    return
+                }
+                let skills = await session.userInvocableSkills()
+                guard isCurrent() else {
+                    completion([])
+                    return
+                }
+                if skills.isEmpty {
+                    completion([UIAction(title: "当前会话没有可选技能", attributes: .disabled) { _ in
+                    }])
+                    return
+                }
+                completion(skills.map { skill in
+                    let action = UIAction(title: skill.name) { [weak self] _ in
+                        guard isCurrent() else {
+                            return
+                        }
+                        self?.dispatchOutgoingMessage(text: text, skillName: skill.name)
+                    }
+                    if #available(iOS 16.0, macCatalyst 16.0, *) {
+                        action.subtitle = skill.description
+                    }
+                    return action
+                })
+            }
+        }
+        return UIMenu(title: "选择技能并发送", identifier: id, children: [choices])
+    }
+
     // 场景：inputBar 内部切换键盘/语音输入源后触发。
     public func inputBar(_ bar: AppAgentInputBar, didChangeInputSource source: AppAgentInputBarInputSource) {
         logInputBarDelegate("didChangeInputSource source=\(source)")
@@ -114,6 +168,17 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
             "didReceiveVoiceInputGesture source=\(event.source) phase=\(event.phase) location=\(formatInputBarDelegatePoint(event.locationInHost))"
         )
         handleVoiceInputGesture(event)
+    }
+
+    // 场景：长按小球（收起态整颗球 / 展开态左侧球）满时长后呼出快捷操作；began/moved/ended/cancelled 都走这里。
+    public func inputBar(
+        _ bar: AppAgentInputBar,
+        didReceiveQuickActionsGesture event: AppAgentInputBarQuickActionsGestureEvent
+    ) {
+        logInputBarDelegate(
+            "didReceiveQuickActionsGesture phase=\(event.phase) location=\(formatInputBarDelegatePoint(event.locationInHost))"
+        )
+        handleQuickActionsGesture(event)
     }
 
     // 场景：点击输入源切换按钮中的语音图标时触发，默认由 inputBar 内部完成键盘/语音模式切换。

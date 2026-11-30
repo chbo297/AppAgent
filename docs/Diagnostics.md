@@ -5,7 +5,7 @@
 
 真机上 `print` 看不到，所以 `Logger` 的输出另有一条落盘通道：
 
-- `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AppAgentOverlay` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。
+- `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AgentUI` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。
 - 导出在调试面板（会话侧栏的「调试」入口）：面板顶部有显眼的「导出全部数据」按钮，导航栏分享菜单里也有同一项。走 `AppAgentDiagnostics.export`，打出一个 zip：`summary.txt`（环境 + 各项计数 + 包内清单）、`debug-log.txt/.json`（模型调用记录）、`run-logs/`、`sessions/`（会话快照，含每轮工具往返）、`memory/`。
 - 诊断包同时带上 `host/<name>/`（宿主用 `AppAgentDiagnostics.registerHostDirectory(name:url:maxBytes:)` 登记的排查目录，例如宿主自己的网络请求记录；各自限额，新的优先，单个文件超限也至少拷最新一个）。宿主还可以用 `AppAgentDiagnostics.registerHostContributor(name:contribute:)` 在导出时机往自己的 `host/<name>/` 写入当时的关键信息（例如开关和计数），补充失败只记在清单里。`summary.txt` 的清单里写明每个目录拷了几个、共有几个。
 - zip 不引三方库：`NSFileCoordinator` 的 `.forUploading` 读意图会给出目录的临时 zip 副本，拷出来即可。**这一步阻塞**，所以 `export` 在后台队列跑、回调切主线程，UI 期间显示「正在打包…」。
@@ -30,7 +30,7 @@ SKIP_BUILD=1 Scripts/simulator-selfcheck.sh    # 复用上次构建
 - 脚本每一步都套了 `gtimeout`（需 `brew install coreutils`）：卡住会直接失败并打印最近日志，不会挂住终端。app 内部每个检查项另有 8s 预算，超时记为失败后继续跑完剩余项。
 - 产物：`Documents/AppAgent/diagnostics/selfcheck-report.txt`（含授权 SDK 预览，逐项 ✓/✗ + `total=/ok=/fail=` 汇总，脚本拷到 `/tmp/selfcheck-report.txt`）、`Documents/selfcheck-ui-hierarchy.txt`（未截断的宿主 `ui_hierarchy` + `view_tree`）。授权 SDK/all 的层级另存 `Documents/AppAgent/diagnostics/selfcheck-sdk-hierarchy.txt`，不混入宿主产物。脚本以 `fail=0` 决定退出码。
 - 自检在 overlay 挂载**之后**才跑；默认 host 摘要和 full 都必须排除 SDK 窗口，显式授权 `appagent/all` 才包含 SDK。`-run-selfcheck` 同时抑制「尚未配置 API Key」弹窗，避免污染 dump。
-- **自检必须把当前 scene 绑到 session 上**（`run(session:)` 开头设 `inspectionSceneIdentifier`）。真机上 overlay 一定会绑（`AppAgentOverlay.bind`），自检以前不绑，于是 `HostInspectionUIKit.includes` 在 `context.sceneIdentifier == nil` 处就短路返回，**整条场景过滤路径从未被执行过**。懒加载 tab 被误判成「不在本场景」（3 个 tab 报成 1 个）就藏在这个盲区里，活了 4 天没被发现。改这里之前先想清楚：不绑 = 自检跑在一个生产上不存在的配置下。
+- **自检必须把当前 scene 绑到 session 上**（`run(session:)` 开头设 `inspectionSceneIdentifier`）。显示中的 `AgentUI` 由内部 `bindUIState()` 绑定 scene，自检以前不绑，于是 `HostInspectionUIKit.includes` 在 `context.sceneIdentifier == nil` 处就短路返回，**整条场景过滤路径从未被执行过**。懒加载 tab 被误判成「不在本场景」（3 个 tab 报成 1 个）就藏在这个盲区里，活了 4 天没被发现。改这里之前先想清楚：不绑 = 自检跑在一个生产上不存在的配置下。
 - 首页「能力自检」按钮在 app 内弹出同一份报告。
 - 加新工具时**一并在 `CapabilitySelfCheck` 加一条检查**，用三种期望之一：`.ok`（必须成功）、`.errorContains(...)`（必须以某个错误拒绝）、`.completes`（只要求不挂死，用于依赖真实模型或宿主 UI 的项）。
 - **自检必须跑完不留痕**：变更类内省（`view_set` / `view_invoke` / JS `uiSet`）只打在 `installScratchView()` 挂上去的一次性隐藏视图上，绝不改真实 UIKit 视图；`view_activate` 的成功检查必须使用独立、可见、可交互的临时按钮，另用隐藏 scratch 验证拒绝，结束后一起移除；改了全局观感的（深浅色、当前 tab）要复位；剪贴板只清掉自己写的内容；`session` 工具建的一次性会话跑完要删掉（旧版 create → rename → archive → restore 每跑一次就在会话列表里多留一条）。报告里有「临时视图已移除 / 深浅色已复位 / tab 已复位 / 剪贴板已清理」几条守着这个约定。

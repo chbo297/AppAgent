@@ -8,6 +8,12 @@
 
 import Foundation
 
+/// Assignment identity works for both reference and value-type providers.
+struct HostStateProviderBinding: Sendable {
+    let id: UUID
+    let provider: any HostStateProvider
+}
+
 public enum HostStateReporterError: Error, Sendable, Equatable {
     case eventInboxFull
     case stalePreparation
@@ -64,11 +70,17 @@ public actor HostStateReporter {
     public static let defaultFieldCharacterLimit = 4096
 
     private var currentProvider: (any HostStateProvider)?
+    private var bindingID: UUID?
+    private var providerOverride: HostStateProviderBinding?
+    private let defaultProvider: @Sendable () -> HostStateProviderBinding?
     private var providerGeneration: UInt64 = 0
     private var latestFields: [String: String]?
     private var latestDescriptions: [String: String] = [:]
     /// 模型已经确认收到的字段；nil = 下一帧发完整状态。
     private var modelSeenFields: [String: String]?
+
+    /// Includes a committed empty snapshot, which must survive baseline invalidation.
+    private var hasReportedState = false
     private var baselineGeneration = 0
     private var activeRunID: UUID?
     private var pendingPreparations: [UUID: PreparedHostContext] = [:]
@@ -77,8 +89,8 @@ public actor HostStateReporter {
 
     private weak var eventStore: HostStateStore?
     private var eventSinkToken: UUID?
-    private let eventStream: AsyncStream<HostEvent>
-    private let eventContinuation: AsyncStream<HostEvent>.Continuation
+    private let eventStream: AsyncStream<(UUID, HostEvent)>
+    private let eventContinuation: AsyncStream<(UUID, HostEvent)>.Continuation
     private var eventConsumer: Task<Void, Never>?
 
     /// 每次读宿主最多等这么久，超时沿用上一份。`<= 0` 不设超时。
@@ -86,7 +98,32 @@ public actor HostStateReporter {
     public private(set) var fieldCharacterLimit = HostStateReporter.defaultFieldCharacterLimit
 
     public init() {
-        (eventStream, eventContinuation) = AsyncStream<HostEvent>.makePair()
+        defaultProvider = {
+            nil
+        }
+        (eventStream, eventContinuation) = AsyncStream<(UUID, HostEvent)>.makePair(
+            bufferingPolicy: .bufferingNewest(Self.maxPendingEventCount)
+        )
+    }
+
+    /// Subscribe immediately; reads remain lazy and bounded by timeout.
+    init(defaultProvider: @escaping @Sendable () -> HostStateProviderBinding?) {
+        self.defaultProvider = defaultProvider
+        (eventStream, eventContinuation) = AsyncStream<(UUID, HostEvent)>.makePair(
+            bufferingPolicy: .bufferingNewest(Self.maxPendingEventCount)
+        )
+        if let binding = defaultProvider() {
+            bindingID = binding.id
+            currentProvider = binding.provider
+            if let store = binding.provider as? HostStateStore {
+                let continuation = eventContinuation
+                let sourceID = binding.id
+                eventSinkToken = store.addEventSink { event in
+                    Self.enqueue(event, from: sourceID, into: continuation)
+                }
+                eventStore = store
+            }
+        }
     }
 
     deinit {
@@ -106,15 +143,18 @@ public actor HostStateReporter {
     }
 
     public func currentFields() -> [String: String]? {
-        latestFields
+        synchronizeProvider()
+        return latestFields
     }
 
     public func currentModelSeenFields() -> [String: String]? {
-        modelSeenFields
+        synchronizeProvider()
+        return modelSeenFields
     }
 
     public func pendingEvents() -> [HostEvent] {
-        eventInbox
+        synchronizeProvider()
+        return eventInbox
     }
     // MARK: - Provider
 
@@ -122,27 +162,62 @@ public actor HostStateReporter {
     /// 返回 false = 读取期间又换了来源，这次的结果作废。
     @discardableResult
     public func installProvider(_ provider: any HostStateProvider) async throws -> Bool {
+        providerOverride = HostStateProviderBinding(id: UUID(), provider: provider)
+        synchronizeProvider()
+        let generation = providerGeneration
+        do {
+            let read = try await readState(from: provider)
+            synchronizeProvider()
+            guard providerGeneration == generation else {
+                return false
+            }
+            apply(read)
+            return true
+        } catch {
+            synchronizeProvider()
+            guard providerGeneration == generation else {
+                return false
+            }
+            throw error
+        }
+    }
+
+    /// Unchanged assignments do not reset the baseline or event inbox.
+    private func synchronizeProvider() {
+        let binding = providerOverride ?? defaultProvider()
+        guard binding?.id != bindingID else {
+            startEventConsumerIfNeeded()
+            return
+        }
         resetProvider()
-        currentProvider = provider
-        if let store = provider as? HostStateStore {
+        guard let binding else {
+            return
+        }
+        bindingID = binding.id
+        currentProvider = binding.provider
+        if let store = binding.provider as? HostStateStore {
             let continuation = eventContinuation
+            let sourceID = binding.id
             eventSinkToken = store.addEventSink { event in
-                continuation.yield(event)
+                Self.enqueue(event, from: sourceID, into: continuation)
             }
             eventStore = store
             startEventConsumerIfNeeded()
         }
-        let generation = providerGeneration
-        let read = try await readState(from: provider)
-        guard providerGeneration == generation else {
-            return false
-        }
-        apply(read)
-        return true
     }
 
     public func removeProvider() {
-        resetProvider()
+        providerOverride = nil
+        synchronizeProvider()
+    }
+
+    private nonisolated static func enqueue(
+        _ event: HostEvent, from sourceID: UUID,
+        into continuation: AsyncStream<(UUID, HostEvent)>.Continuation
+    ) {
+        if case .dropped = continuation.yield((sourceID, event)) {
+            Logger.warning("HostStateReporter", "host event ingress full; dropping oldest event")
+        }
     }
 
     /// 事件按到达顺序进收件箱；消费者只弱引用 reporter，不会让它活得比会话久。
@@ -152,11 +227,11 @@ public actor HostStateReporter {
         }
         let events = eventStream
         eventConsumer = Task { [weak self] in
-            for await event in events {
+            for await (bindingID, event) in events {
                 guard let self else {
                     return
                 }
-                await self.post(event)
+                await self.post(event, from: bindingID)
             }
         }
     }
@@ -168,6 +243,7 @@ public actor HostStateReporter {
         eventSinkToken = nil
         eventStore = nil
         currentProvider = nil
+        bindingID = nil
         providerGeneration &+= 1
         latestFields = nil
         latestDescriptions = [:]
@@ -179,17 +255,16 @@ public actor HostStateReporter {
 
     /// 现读一次宿主状态，不影响模型进度。给 `app_state` 工具用；没装来源返回 nil。
     public func readCurrentState() async -> [String: String]? {
-        guard currentProvider != nil else {
-            return nil
-        }
-        await refresh()
+        _ = await refresh()
         return latestFields
     }
 
     // MARK: - Run
 
-    /// 每一轮开始：这一轮的消息历史里没有宿主上下文，第一帧必须发完整状态。
-    public func startRun(_ runID: UUID) {
+    /// New requests refresh the full state; detached sources explicitly clear prior observations.
+    public func startRun(_ runID: UUID, hasHostContextHistory: Bool = false) {
+        synchronizeProvider()
+        hasReportedState = hasReportedState || hasHostContextHistory
         activeRunID = runID
         pendingPreparations.removeAll()
         invalidateModelBaseline()
@@ -213,6 +288,7 @@ public actor HostStateReporter {
 
     /// 收一个宿主事件。`HostStateStore.postEvent` 会自动走到这里；自己实现来源的宿主也可以直接调。
     public func post(_ event: HostEvent) {
+        synchronizeProvider()
         guard !eventInbox.contains(where: { queued in
             queued.eventId == event.eventId
         }), !processedEventIds.contains(event.eventId) else {
@@ -224,6 +300,14 @@ public actor HostStateReporter {
         }
         eventInbox.append(event)
     }
+
+    private func post(_ event: HostEvent, from sourceID: UUID) {
+        synchronizeProvider()
+        guard sourceID == bindingID else {
+            return
+        }
+        post(event)
+    }
     // MARK: - Frames
 
     /// 读一次宿主，准备这次模型请求要带的宿主上下文；没有可发的返回 nil。不改变模型进度。
@@ -234,9 +318,15 @@ public actor HostStateReporter {
         guard activeRunID == runID else {
             throw HostStateReporterError.stalePreparation
         }
-        await refresh()
-        guard activeRunID == runID else {
+        synchronizeProvider()
+        let generation = providerGeneration
+        let readError = await refresh()
+        guard activeRunID == runID, providerGeneration == generation else {
             throw HostStateReporterError.stalePreparation
+        }
+        if let readError, latestFields == nil {
+            // Never continue an LLM request with a different source's old context.
+            throw readError
         }
 
         let reservedEventIds = Set(pendingPreparations.values.flatMap(\.eventIds))
@@ -246,14 +336,14 @@ public actor HostStateReporter {
         var payloads: [HostContextPayload] = []
         var mode = HostContextFrameMode.event
         var modelFields = modelSeenFields
-        if let fields = latestFields {
+        if let fields = latestFields ?? (hasReportedState ? [:] : nil) {
             if let seen = modelSeenFields, !forceFullState {
                 let change = Self.change(from: seen, to: fields)
                 if !change.isEmpty {
                     payloads.append(.change(change))
                     mode = .change
                 }
-            } else if !fields.isEmpty {
+            } else {
                 payloads.append(.state(HostState(fields: fields, descriptions: latestDescriptions)))
                 mode = .state
             }
@@ -280,6 +370,7 @@ public actor HostStateReporter {
 
     /// 模型请求成功后调用：这一帧算模型看到了。
     public func commit(_ preparation: PreparedHostContext) throws {
+        synchronizeProvider()
         guard let stored = pendingPreparations.removeValue(forKey: preparation.preparationId) else {
             throw HostStateReporterError.preparationNotFound
         }
@@ -301,6 +392,9 @@ public actor HostStateReporter {
         // 准备之后被要求重发全量（比如上下文压缩）：事件算发出去了，状态下一帧仍发全量。
         if baselineGeneration == preparation.baselineGeneration {
             modelSeenFields = preparation.modelFields
+            if preparation.mode != .event {
+                hasReportedState = true
+            }
         }
     }
 
@@ -319,18 +413,24 @@ public actor HostStateReporter {
     }
     // MARK: - Reading
 
-    private func refresh() async {
+    private func refresh() async -> (any Error)? {
+        synchronizeProvider()
         guard let provider = currentProvider else {
-            return
+            return nil
         }
         let generation = providerGeneration
         do {
             let read = try await readState(from: provider)
+            synchronizeProvider()
             guard providerGeneration == generation else {
-                return
+                return nil
             }
             apply(read)
         } catch {
+            synchronizeProvider()
+            guard providerGeneration == generation else {
+                return nil
+            }
             Logger.warning("HostStateReporter", "host state read failed; keeping previous state: \(error)")
             if case HostStateReporterError.stateReadTimedOut = error {
                 AppAgentDebugLog.shared.record(
@@ -339,7 +439,9 @@ public actor HostStateReporter {
                     reason: "host_state_timeout"
                 )
             }
+            return error
         }
+        return nil
     }
 
     private func apply(_ read: HostStateRead) {

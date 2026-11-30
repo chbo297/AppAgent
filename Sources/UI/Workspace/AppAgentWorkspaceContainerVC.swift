@@ -1,6 +1,6 @@
 //
 //  AppAgentWorkspaceContainerVC.swift
-//  AppAgent — 工作区容器（全局一个，里面只放那一个工作区页面）
+//  AppAgent — 工作区容器（每个 AgentUI 一个，里面只放那一个工作区页面）
 //
 //  容器是对话界面（`AppAgentViewController`）的子控制器，视图放在会话容器（`AppAgentSessionContainerView`）
 //  里对话面板之下，不进宿主的界面层级。没有页面时隐藏根视图，触摸穿透到宿主窗口。

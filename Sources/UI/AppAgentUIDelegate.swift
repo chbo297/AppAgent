@@ -155,7 +155,7 @@ public struct AppAgentUIState: Equatable, Sendable {
 /// is currently displayed" and "is the chat panel visible" are purely UI concepts. The
 /// core `AIAgent` has no notion of a current session or panel visibility and must not
 /// depend on the UI layer, so these events get their own `@MainActor` protocol driven by
-/// `AppAgentViewController` / `AppAgentOverlay`.
+/// `AgentUI`.
 ///
 /// 这是「AppAgent 整体 ↔ 宿主」的通道：AppAgent 挡住了宿主什么、宿主要 AppAgent 让出什么。
 /// 工作区页面与宿主插槽视图之间的协议是另一套，见 `AppAgentWorkspaceHost`。
@@ -180,8 +180,8 @@ public protocol AppAgentUIDelegate: AnyObject {
 
     /// 宿主当前页面底部需要 AppAgent 让出的高度（pt），例如首页底部 tab 栏；当前页面底部没有常驻控件返回 0。
     ///
-    /// AppAgent 在设置 `uiDelegate` 时取一次，之后只在宿主调用
-    /// `AppAgentViewController.invalidateHostReservedBottomHeight()` 时重新取，结果缓存在
+    /// AppAgent 在设置 `AgentUI.delegate` 时取一次，之后只在宿主调用
+    /// `AgentUI.invalidateHostReservedBottomHeight()` 时重新取，结果缓存在
     /// `hostReservedBottomHeight`。宿主切页面后先让本方法返回新页面的值，再调用 invalidate。
     /// 配套页面展开（`navigationAccessory.isActive`）期间 AppAgent 不让出这段高度，宿主不必为此返回 0。
     func appAgentHostReservedBottomHeight() -> CGFloat
@@ -189,13 +189,17 @@ public protocol AppAgentUIDelegate: AnyObject {
 
 // Default no-op implementations so adopters implement only what they need.
 public extension AppAgentUIDelegate {
-    func appAgent(didSwitchSessionFrom old: String?, to new: String?) {}
+    func appAgent(didSwitchSessionFrom old: String?, to new: String?) {
+    }
 
-    func appAgentChatPanelWillShow() {}
+    func appAgentChatPanelWillShow() {
+    }
 
-    func appAgentChatPanelDidHide() {}
+    func appAgentChatPanelDidHide() {
+    }
 
-    func appAgentUIStateDidChange(_ state: AppAgentUIState) {}
+    func appAgentUIStateDidChange(_ state: AppAgentUIState) {
+    }
 
     func appAgentHostReservedBottomHeight() -> CGFloat {
         0

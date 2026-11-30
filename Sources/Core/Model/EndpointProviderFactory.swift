@@ -14,6 +14,7 @@ import Foundation
 public enum EndpointProviderFactory {
 
     /// 依据端点参数构造 Provider。
+    /// 显式缓存能力默认不声明，只有端点/模型确定支持时才传 true。
     public static func makeProvider(
         baseURL: String,
         apiKey: String,
@@ -21,14 +22,16 @@ public enum EndpointProviderFactory {
         model: String,
         customHeaders: [String: String] = [:],
         contextWindow: Int = 200_000,
-        maxTokens: Int = 8192
+        maxTokens: Int = 8192,
+        supportsExplicitPromptCaching: Bool = false
     ) -> ModelProvider {
         let spec = ModelSpec(
             id: model,
             reasoning: false,
             inputModalities: ["text"],
             contextWindow: contextWindow,
-            maxTokens: maxTokens
+            maxTokens: maxTokens,
+            supportsExplicitPromptCaching: supportsExplicitPromptCaching
         )
         return AnthropicProvider(
             baseURL: baseURL,
@@ -49,11 +52,19 @@ public enum EndpointProviderFactory {
         model: String,
         customHeaders: [String: String] = [:],
         contextWindow: Int = 200_000,
-        maxTokens: Int = 8192
+        maxTokens: Int = 8192,
+        supportsExplicitPromptCaching: Bool = false
     ) -> (ModelProvider, ModelPolicy) {
-        let provider = makeProvider(baseURL: baseURL, apiKey: apiKey, apiProtocol: apiProtocol,
-                                    model: model, customHeaders: customHeaders,
-                                    contextWindow: contextWindow, maxTokens: maxTokens)
+        let provider = makeProvider(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            apiProtocol: apiProtocol,
+            model: model,
+            customHeaders: customHeaders,
+            contextWindow: contextWindow,
+            maxTokens: maxTokens,
+            supportsExplicitPromptCaching: supportsExplicitPromptCaching
+        )
         let policy = ModelPolicy(primary: "\(provider.name)/\(model)")
         return (provider, policy)
     }

@@ -186,7 +186,7 @@ public protocol ToolProtocol: Sendable {
     /// 的判断。需要提权作用域才能判定的情形留给原本的授权流程。
     func preflightRejection(for arguments: [String: JSONValue], session: AISession) async -> String?
 
-    /// 执行本身就是在等用户作答（如 `clarify`）。为 true 时执行器不套通用的
+    /// 执行本身就是在等用户作答（如 `clarify`、权限/选择卡片）。为 true 时执行器不套通用的
     /// `toolTimeout`：一直等到用户作答、跳过或会话被取消。
     var waitsForUser: Bool { get }
 }

@@ -81,7 +81,7 @@ final class UserAttachmentTests: XCTestCase {
         XCTAssertEqual(SimpleContextCompressor.retainingRecentImages(messages, keep: 2)[0].attachments, [oldImage])
     }
 
-    /// 只发图片没有文字时，当前时间 / 宿主上下文要包到这条消息上，不能落到上一轮的文字消息。
+    /// 图片请求保持原内容；动态上下文另发消息，不改写上一轮或图片附件。
     func testAttachmentOnlyRequestReceivesMessageContext() async throws {
         let session = AISession(id: "attachment-context")
         let previous = AIAgentMessage.user("上一轮的问题", turnID: 1)
@@ -94,8 +94,12 @@ final class UserAttachmentTests: XCTestCase {
 
         XCTAssertEqual(prepared.first?.text, "上一轮的问题")
         let wrapped = try XCTUnwrap(prepared.last)
-        XCTAssertFalse(wrapped.text.isEmpty)
+        XCTAssertTrue(wrapped.text.isEmpty)
         XCTAssertEqual(wrapped.attachments, [image])
+        let snapshot = await session.executor.messageContextSnapshot(session: session, previous: nil)
+        let context = try XCTUnwrap(MessageContextFormatter.message(snapshot, previous: nil, turnID: 2))
+        XCTAssertEqual(context.turnID, 2)
+        XCTAssertEqual(context.messageType, .context)
     }
 
     func testStagedFileLandsInWorkspaceAndResolvesThroughRegistry() throws {

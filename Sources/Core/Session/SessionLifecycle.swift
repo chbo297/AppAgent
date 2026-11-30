@@ -23,15 +23,44 @@ public enum SessionLifecycleError: Error, LocalizedError, Sendable {
 /// A task chain, not merely actor isolation: the entire operation stays serialized across storage awaits.
 actor SessionLifecycleQueue: AppAgentRuntimeOwned {
     private var tail: Task<Void, Never>?
+    private var enqueueObserver: (@Sendable () -> Void)?
 
-    func run<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    /// Internal observation point: called only after the operation has joined the task chain.
+    func setEnqueueObserver(_ observer: (@Sendable () -> Void)?) {
+        enqueueObserver = observer
+    }
+
+    func run<T: Sendable>(
+        cancellable: Bool = false,
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if cancellable {
+            try Task.checkCancellation()
+        }
         let previous = tail
         let task = Task {
+            // Even a cancelled operation must drain its predecessor before releasing the chain.
             await previous?.value
+            if cancellable {
+                try Task.checkCancellation()
+            }
             return try await operation()
         }
-        tail = Task { _ = await task.result }
-        return try await task.value
+        tail = Task {
+            _ = await task.result
+        }
+        enqueueObserver?()
+        guard cancellable else {
+            return try await task.value
+        }
+        return try await withTaskCancellationHandler {
+            let result = try await task.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: {
+            // Never cancel tail or previous: only this caller's operation is cancellable.
+            task.cancel()
+        }
     }
 }
 

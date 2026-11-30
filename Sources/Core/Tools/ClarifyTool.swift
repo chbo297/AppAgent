@@ -31,7 +31,7 @@ public struct ClarifyTool: ToolProtocol {
     )
     public let group: String = "core"
     public let safetyLevel: Tool.SafetyLevel = .safe
-    /// 没有超时：用户不答就一直等，直到作答、跳过或会话被取消。
+    /// 等用户作答，不套通用超时：用户不答就一直等，直到作答、跳过或会话被取消。
     public let waitsForUser = true
 
     public init() {}

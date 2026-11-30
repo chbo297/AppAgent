@@ -62,8 +62,11 @@ public struct ModelSpec: Sendable, Codable {
     /// accidentally send an unsupported maximum to every request.
     public var maxTokens: Int
 
+    /// Opt-in only: the configured Responses endpoint/model accepts explicit cache boundaries.
+    public var supportsExplicitPromptCaching: Bool
+
     enum CodingKeys: String, CodingKey {
-        case id, reasoning, contextWindow, maxTokens
+        case id, reasoning, contextWindow, maxTokens, supportsExplicitPromptCaching
         case inputModalities = "input"
     }
 
@@ -72,13 +75,15 @@ public struct ModelSpec: Sendable, Codable {
         reasoning: Bool = false,
         inputModalities: [String] = ["text"],
         contextWindow: Int = 200_000,
-        maxTokens: Int = 64_000
+        maxTokens: Int = 64_000,
+        supportsExplicitPromptCaching: Bool = false
     ) {
         self.id = id
         self.reasoning = reasoning
         self.inputModalities = inputModalities
         self.contextWindow = contextWindow
         self.maxTokens = maxTokens
+        self.supportsExplicitPromptCaching = supportsExplicitPromptCaching
     }
 
     public init(from decoder: Decoder) throws {
@@ -88,6 +93,7 @@ public struct ModelSpec: Sendable, Codable {
         inputModalities = try container.decodeIfPresent([String].self, forKey: .inputModalities) ?? ["text"]
         contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow) ?? 200_000
         maxTokens = try container.decodeIfPresent(Int.self, forKey: .maxTokens) ?? 64_000
+        supportsExplicitPromptCaching = try container.decodeIfPresent(Bool.self, forKey: .supportsExplicitPromptCaching) ?? false
     }
 }
 
@@ -119,6 +125,10 @@ extension ProviderStreamEvent {
         case toolUse = "tool_use"
         case maxTokens = "max_tokens"
         case stopSequence = "stop_sequence"
+        /// Anthropic：服务端长回合被暂停，已产出的正文照常交付。
+        case pauseTurn = "pause_turn"
+        /// Anthropic：模型拒绝回答，已产出的正文（含拒答说明）照常交付，不算协议错误。
+        case refusal = "refusal"
         case unknown
     }
 }

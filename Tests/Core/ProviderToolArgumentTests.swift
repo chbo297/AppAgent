@@ -57,16 +57,19 @@ final class ProviderToolArgumentTests: XCTestCase {
     }
 
     func testAnthropicRejectsMalformedArgumentsAndKeepsNoArgumentTools() throws {
+        var inputTokens: Int?
         for raw in ["{", "[]", "null"] {
             var calls = [0: (id: "broken", name: "write", jsonAccumulator: raw)]
             // 参数不完整先挂起（可能是 max_tokens 截断），stop_reason 不是 max_tokens 才报错。
             XCTAssertTrue(try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "content_block_stop", data: #"{"index":0}"#),
-                activeToolCalls: &calls
+                activeToolCalls: &calls,
+                inputTokens: &inputTokens
             ).isEmpty)
             XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "message_delta", data: #"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#),
-                activeToolCalls: &calls
+                activeToolCalls: &calls,
+                inputTokens: &inputTokens
             ))
             XCTAssertTrue(calls.isEmpty)
         }
@@ -74,7 +77,8 @@ final class ProviderToolArgumentTests: XCTestCase {
             var calls = [0: (id: "valid", name: "read", jsonAccumulator: raw)]
             let events = try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "content_block_stop", data: #"{"index":0}"#),
-                activeToolCalls: &calls
+                activeToolCalls: &calls,
+                inputTokens: &inputTokens
             )
             guard case .toolCall(let call)? = events.first else { return XCTFail("Missing no-argument call") }
             XCTAssertTrue(call.arguments.isEmpty)

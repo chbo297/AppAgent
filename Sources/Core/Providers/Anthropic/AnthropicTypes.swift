@@ -231,6 +231,14 @@ struct SSEDelta: Decodable {
     }
 }
 
+struct SSEMessageStart: Decodable {
+    let message: SSEMessageStartPayload
+}
+
+struct SSEMessageStartPayload: Decodable {
+    let usage: AnthropicUsage?
+}
+
 struct SSEMessageDelta: Decodable {
     let type: String
     let delta: SSEMessageDeltaPayload

@@ -7,7 +7,7 @@ The repository still separates implementation files by responsibility:
 ```text
 Sources/
   Core/   Agent loop, sessions, providers, tools, memory, skills
-  UI/     UIKit overlay and chat view controller pieces
+  UI/     AgentUI / AgentWorkspaceUI facades and internal UIKit rendering
 ```
 
 Those directories are organizational boundaries inside the same target, not separate importable modules.
@@ -33,8 +33,12 @@ Do not import `AppAgentCore` or `AppAgentUI`; those products do not exist in the
 ## Runtime Layers
 
 ```text
+AIAgentCentral.default.main -> AIAgent (Core-owned reusable default)
+
 AIAgent
   AIAgentProfile
+  HostAppProfile
+  context: AIAgentContext
   ModelPolicy
   ToolCentral
   ModelProviderCentral
@@ -42,9 +46,18 @@ AIAgent
   SkillsManager
   AISessionManager
     AISession
+      context: AISessionContext
+      workspace: SessionWorkspace (durable data)
+      uiState: SessionUIState (transient presentation data)
       LLMExecutor
         ModelProvider
         ToolProtocol
+
+AgentUI (@MainActor; start returns hidden)
+  agent: AIAgent
+  session: AISession? (read-only; setSession validates exact active top-level instance)
+  workspace: AgentWorkspaceUI (read-only; optional host extensions)
+  internal passthrough window/controller (not host APIs)
 ```
 
 ## Agent Layer
@@ -52,12 +65,18 @@ AIAgent
 `AIAgent` is the facade used by host apps. It owns:
 
 - `AIAgentProfile`: identity, prompt builders, tool prompts, memory config, tool timeout, max iterations
+- `HostAppProfile` / `AIAgentContext`: fixed host definition and shared runtime inputs, respectively
 - `ModelPolicy`: primary and fallback model references in `"provider/model"` format
 - `ToolCentral`: shared tool registry and per-session tool factories
 - `ModelProviderCentral`: provider registry and model resolution
 - `MemoryStore`: long-term and hot memory
 - `SkillsManager`: markdown skill discovery and lifecycle
 - `AISessionManager`: session creation, lookup, persistence, deletion
+
+Core resolves the default agent via `AIAgentCentral.default.main`; implicit creation applies saved endpoint settings once,
+while explicit agents retain their configuration. `agent.prepareInitialSession()` restores and chooses the last selected/activated
+valid top-level session, then the most recently updated valid one, otherwise prepares the first. `SessionSelectionStore` belongs
+to Core and is keyed by agent ID; background creation does not replace the selection.
 
 Create agents through `AIAgentCentral`:
 
@@ -77,9 +96,10 @@ let agent = await AIAgentCentral.default.create(
 - `messages: [AIAgentMessage]`
 - resolved `provider` and `modelId`
 - installed per-session tools
-- prompt parts
+- `context: AISessionContext`: session runtime inputs and independent reporting baseline (see [Context](Context.md))
 - session-level tool policy
 - `SessionUIState`
+- `workspace: SessionWorkspace`: durable H5 files/state and native-slot content/state; independent of UI existence or visibility
 - mounted `LLMExecutor`
 
 `sendMessage(_:)` returns `AsyncStream<AIAgentEvent>` and starts the executor.
@@ -152,13 +172,15 @@ public protocol ToolProtocol: Sendable {
 
 UIKit files live in `Sources/UI` and are compiled when UIKit is available.
 
-Key public types:
+Native UI entry points:
 
-- `AppAgentOverlay`: the host-facing entry point — creates a passthrough overlay window and binds it to an agent/session
-- `AppAgentWindow`: lets taps outside AppAgent UI pass through to the host app (`.normal + 1`). Inside it, `AppAgentSessionContainerView` holds the session content below the input bar: the workspace container at the bottom and the chat panel above it. Collapsing the input bar fades both together; nothing enters the host's view hierarchy
-- `AppAgentViewController`: chat UI backed by `AISession.uiState`; only valid as `AppAgentWindow`'s `rootViewController`, not for embedding in a host hierarchy
-- `AppAgentInputBar`, `AppAgentTextView`, `AppAgentMenuButton`: input controls
-- `ChatMessage`, `ChatMessageCell`: UI message model and table cell
+- `@MainActor AgentUI`: starts hidden, binds Core's agent/session, and directly exposes quick actions, delegate and host navigation accessory. Session creation remains in Core; no UI `newSession`
+- `AgentWorkspaceUI`: read-only `ui.workspace`, enabled by default with pure H5; optional `configure(host:)` adds lazy native slots and approved page actions. Its `isEnabled` controls UI, not Session data
+
+The passthrough `AppAgentWindow` (`.normal + 1`) and `AppAgentViewController` are internal. The session container holds workspace
+below chat; the collapsed input bar is the ball. `show/hide` control the entire UI non-destructively, while `setShowMode` changes
+collapsed/expanded mode without revealing a hidden UI. Workspace and host navigation accessories have separate state and callbacks.
+Nothing enters the host's view hierarchy. Integration details live in [UI Customization](UICustomization.md) and [Workspace](Workspace.md).
 
 The UI layer is optional at runtime. Apps can ignore it and build directly against `AISession`.
 

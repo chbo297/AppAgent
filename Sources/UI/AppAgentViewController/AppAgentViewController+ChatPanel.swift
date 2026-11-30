@@ -50,6 +50,9 @@ extension AppAgentViewController {
         chatPanelView.navigationBar.onAccessoryTapped = { [weak self] in
             self?.onNavigationAccessoryTapped?()
         }
+        chatPanelView.navigationBar.onWorkspaceTapped = { [weak self] in
+            self?.onWorkspaceTapped?()
+        }
         chatPanelCoordinator.onWillRevealMessages = { [weak self] in
             self?.prepareChatForPresentation()
         }
@@ -144,7 +147,7 @@ extension AppAgentViewController {
         chatPanelView.decisionCardBottomInset = max(0, panelBottomInView - inputBarFrame.minY + 8)
     }
 
-    /// 工作区容器挂进会话容器，位于对话面板之下。由 `AppAgentWorkspace` 在要显示工作区时调用。
+    /// 工作区容器挂进会话容器，位于对话面板之下。由 `AgentWorkspaceUI` 在要显示工作区时调用。
     func installWorkspaceContainer(_ container: UIViewController) {
         loadViewIfNeeded()
         addChild(container)
@@ -210,7 +213,7 @@ extension AppAgentViewController {
 
     /// 发送分发：UI 调试模式走模拟回路，否则走真实 session；两者使用同一个 ChatPanel 列表。
     /// 输入栏里待发送的图片 / 文件随这一条一起发出（打字发送与语音转文字都走这里）。
-    func dispatchOutgoingMessage(text: String) {
+    func dispatchOutgoingMessage(text: String, skillName: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = inputBar.attachments
         guard !trimmed.isEmpty || !attachments.isEmpty else {
@@ -219,7 +222,7 @@ extension AppAgentViewController {
         if usesFixedDebugReply {
             sendFixedDebugReply(to: trimmed, attachments: attachments)
         } else {
-            sendMessage(text: trimmed, attachments: attachments)
+            sendMessage(text: trimmed, attachments: attachments, skillName: skillName)
         }
     }
 

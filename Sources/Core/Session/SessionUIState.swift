@@ -5,6 +5,26 @@
 
 import Foundation
 
+/// Session-owned per-turn content, independent of UI visibility; never replaces turnRecord.
+public struct SessionRunActivity: Sendable {
+    public enum Payload: Sendable {
+        case reasoning(String)
+        case toolStarted(AIAgentMessage.ToolCall)
+        case toolCompleted(id: String, result: Tool.Output)
+        case toolFailed(id: String, name: String, message: String)
+    }
+
+    public struct Event: Sendable {
+        public let value: Payload
+        public let date: Date
+    }
+
+    public let runID: UUID
+    public let turnID: Int
+    public let startedAt: Date
+    public fileprivate(set) var events: [Event] = []
+}
+
 /// UI state intermediary layer that decouples AISession from the UI.
 ///
 /// AISession internals and tools update this object's data.
@@ -27,6 +47,8 @@ public final class SessionUIState: @unchecked Sendable {
     /// `onChange` 在「本轮走到哪一步 / 哪一步失败了」变化时带的 key。
     public static let runStageKey = "runStage"
 
+    public static let runActivityKey = "runActivity"
+
     private let lock = ReadersWriterLock()
 
     // MARK: - Built-in State (backing)
@@ -34,6 +56,10 @@ public final class SessionUIState: @unchecked Sendable {
     private var _isStreaming: Bool = false
     private var _streamingText: String = ""
     private var _reasoningText: String = ""
+    private var _activityRunID: UUID?
+    private var _activityTurnID: Int?
+    private var _runActivities: [Int: SessionRunActivity] = [:]
+    private var _attemptEventCount = 0
     private var _lastError: Error?
     /// 本轮走到了哪一步（`nil` = 没有正在跑的轮次）。
     private var _runStage: AIAgentRunStage?
@@ -104,7 +130,99 @@ public final class SessionUIState: @unchecked Sendable {
 
     public init() {}
 
+    public var runActivity: SessionRunActivity? {
+        lock.read {
+            _activityTurnID.flatMap { turnID in
+                _runActivities[turnID]
+            }
+        }
+    }
+
+    public var runActivities: [Int: SessionRunActivity] {
+        lock.read {
+            _runActivities
+        }
+    }
+
+    /// 由 executor 同步登记身份，旧任务即使随后才 openTurn 也不能占用新 run 的过程槽。
+    func beginRunActivity(runID: UUID) {
+        lock.writeSync {
+            _activityRunID = runID
+            _activityTurnID = nil
+            _attemptEventCount = 0
+        }
+    }
+
+    func openRunActivity(runID: UUID, turnID: Int, startedAt: Date) {
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard _activityRunID == runID else {
+                return nil
+            }
+            _activityTurnID = turnID
+            _runActivities[turnID] = SessionRunActivity(runID: runID, turnID: turnID, startedAt: startedAt)
+            return _onChange
+        }
+        dispatchCallback(callback, key: Self.runActivityKey)
+    }
+
+    func beginActivityAttempt(runID: UUID, turnID: Int) {
+        lock.writeSync {
+            guard _activityRunID == runID, _activityTurnID == turnID else {
+                return
+            }
+            _attemptEventCount = _runActivities[turnID]?.events.count ?? 0
+        }
+    }
+
+    func appendRunActivity(_ event: SessionRunActivity.Payload, runID: UUID, turnID: Int) {
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard _activityRunID == runID, _activityTurnID == turnID, var activity = _runActivities[turnID] else {
+                return nil
+            }
+            // reasoning 每 token 合并，避免保存一个逐 token 的事件列表；不能跨尝试边界合并。
+            if case .reasoning(let delta) = event,
+               activity.events.count > _attemptEventCount,
+               let previous = activity.events.last, case .reasoning(let text) = previous.value {
+                activity.events[activity.events.count - 1] = .init(value: .reasoning(text + delta), date: previous.date)
+            } else {
+                activity.events.append(.init(value: event, date: Date()))
+            }
+            _runActivities[turnID] = activity
+            return _onChange
+        }
+        dispatchCallback(callback, key: Self.runActivityKey)
+    }
+
+    func discardActivityAttempt(runID: UUID, turnID: Int) {
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard _activityRunID == runID, _activityTurnID == turnID else {
+                return nil
+            }
+            _runActivities[turnID]?.events.removeSubrange(_attemptEventCount...)
+            return _onChange
+        }
+        dispatchCallback(callback, key: Self.runActivityKey)
+    }
+
+    func finishRunActivity(runID: UUID) {
+        lock.writeSync {
+            guard _activityRunID == runID else {
+                return
+            }
+            _activityRunID = nil
+        }
+    }
+
     // MARK: - Built-in State Updates (internal, called by AISession)
+
+    func clearRunActivities() {
+        lock.writeSync {
+            _activityRunID = nil
+            _activityTurnID = nil
+            _runActivities = [:]
+            _attemptEventCount = 0
+        }
+    }
 
     func setStreaming(_ value: Bool) {
         let callback = lock.writeSync { () -> ChangeHandler? in

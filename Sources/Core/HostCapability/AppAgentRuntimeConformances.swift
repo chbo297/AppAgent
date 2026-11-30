@@ -33,43 +33,6 @@ extension TrackedLocked: AppAgentRuntimeOwned {}
 
 #if canImport(UIKit)
 extension DefaultRuntimeInspectProvider: AppAgentRuntimeOwned {}
-extension AppAgentWindow: AppAgentRuntimeOwned {}
-extension AppAgentOverlay: AppAgentRuntimeOwned {}
-extension AppAgentViewController: AppAgentRuntimeOwned {}
-extension AppAgentInputBar: AppAgentRuntimeOwned {}
-extension AppAgentMenuButton: AppAgentRuntimeOwned {}
-extension AppAgentTextView: AppAgentRuntimeOwned {}
-extension AppAgentKeyboardObserver: AppAgentRuntimeOwned {}
-extension AppAgentVoiceRecognitionManager: AppAgentRuntimeOwned {}
-extension AppAgentDebugViewController: AppAgentRuntimeOwned {}
-extension AppAgentFailureDemoViewController: AppAgentRuntimeOwned {}
-extension AppAgentRegionDebugViewController: AppAgentRuntimeOwned {}
-extension AppAgentRegionDebugOverlay: AppAgentRuntimeOwned {}
-extension AppAgentRegionDebugWindow: AppAgentRuntimeOwned {}
-extension AppAgentRegionOutlineView: AppAgentRuntimeOwned {}
-extension AppAgentRegionDebugPanelView: AppAgentRuntimeOwned {}
-extension AppAgentSettingsViewController: AppAgentRuntimeOwned {}
-extension AppAgentChatPanelCoordinator: AppAgentRuntimeOwned {}
-extension AppAgentChatPanelContainerView: AppAgentRuntimeOwned {}
-extension AppAgentChatPanelView: AppAgentRuntimeOwned {}
-extension AppAgentChatPanelNavigationBar: AppAgentRuntimeOwned {}
-extension AppAgentChatMessageListView: AppAgentRuntimeOwned {}
-extension AppAgentChatScrollTrace: AppAgentRuntimeOwned {}
-extension AppAgentActivityView: AppAgentRuntimeOwned {}
-extension AppAgentRunStageStripView: AppAgentRuntimeOwned {}
-extension AppAgentDecisionCardView: AppAgentRuntimeOwned {}
-extension AppAgentDecisionPresenter: AppAgentRuntimeOwned {}
-extension ChatMessageCell: AppAgentRuntimeOwned {}
-extension ChatMessageHeightCache: AppAgentRuntimeOwned {}
-extension AppAgentSessionSidebarView: AppAgentRuntimeOwned {}
-extension AppAgentSessionListView: AppAgentRuntimeOwned {}
-extension AppAgentVoiceInputCoordinator: AppAgentRuntimeOwned {}
-extension AppAgentVoiceInputOverlayView: AppAgentRuntimeOwned {}
-extension AppAgentVoiceEditModeSession: AppAgentRuntimeOwned {}
-extension AppAgentVoiceBubbleView: AppAgentRuntimeOwned {}
-extension AppAgentVoiceBottomPanelView: AppAgentRuntimeOwned {}
-extension AppAgentVoiceWaveformView: AppAgentRuntimeOwned {}
-extension AppAgentVoiceActionZoneView: AppAgentRuntimeOwned {}
 #endif
 
 #if canImport(UIKit) && canImport(JavaScriptCore)

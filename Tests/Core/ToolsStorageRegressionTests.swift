@@ -216,6 +216,97 @@ final class ToolsStorageRegressionTests: XCTestCase {
         XCTAssertEqual(skill?.content, body)
     }
 
+    func testSkillOverridesUseDiscoveredDirectoryForReadsAndDeletion() async throws {
+        let root = try temporaryDirectory()
+        let bundled = root.appendingPathComponent("bundled")
+        let user = root.appendingPathComponent("user")
+        let manager = SkillsManager(bundledSkillsURL: bundled, userSkillsURL: user)
+        let path = "references/guide.md"
+        let fixtures = [
+            (bundled.appendingPathComponent("public-name"), "bundled", ""),
+            (user.appendingPathComponent("z-category/folder"), "second", "user-invocable: false"),
+            (user.appendingPathComponent("a-category/alias"), "first", "disable-model-invocation: true")
+        ]
+        for (directory, label, flag) in fixtures {
+            let resource = directory.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: resource.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "\(label) guide".write(to: resource, atomically: true, encoding: .utf8)
+            let document = "---\nname: public-name\ncategory: display\n\(flag)\n---\n\(label) body"
+            try document.write(to: directory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        }
+
+        for (directory, label, _) in fixtures.reversed() {
+            let skills = await manager.listSkills(category: "display")
+            XCTAssertEqual(skills.map(\.name), ["public-name"])
+            XCTAssertEqual(skills.first?.userInvocable, label != "second")
+            XCTAssertEqual(skills.first?.modelInvocable, label != "first")
+            let body = await manager.instructions(named: "public-name")
+            let resource = await manager.linkedFile(skillName: "public-name", filePath: path)
+            let full = await manager.skill(named: "public-name")
+            XCTAssertEqual(body, "\(label) body")
+            XCTAssertEqual(resource, "\(label) guide")
+            XCTAssertEqual(full?.content, body)
+            XCTAssertEqual(full?.linkedFiles, [path: "\(label) guide"])
+            if label != "bundled" {
+                try await manager.deleteSkill(name: "public-name")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+            }
+        }
+        do {
+            try await manager.deleteSkill(name: "public-name")
+            XCTFail("Bundled skills must be read-only")
+        } catch {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: bundled.appendingPathComponent("public-name/SKILL.md").path))
+        }
+    }
+
+    func testSkillResourceReadIsIndependentOfBodyDecoding() async throws {
+        let root = try temporaryDirectory()
+        let directory = root.appendingPathComponent("sample")
+        let resource = directory.appendingPathComponent("templates/example.txt")
+        try FileManager.default.createDirectory(at: resource.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "template".write(to: resource, atomically: true, encoding: .utf8)
+        var document = Data("---\nname: sample\n---\n".utf8)
+        document.append(0xff)
+        try document.write(to: directory.appendingPathComponent("SKILL.md"))
+
+        let manager = SkillsManager(userSkillsURL: root)
+        let metadata = await manager.metadata(named: "sample")
+        let attachment = await manager.linkedFile(skillName: "sample", filePath: "templates/example.txt")
+        let body = await manager.instructions(named: "sample")
+        XCTAssertEqual(metadata?.linkedFiles, ["templates/example.txt"])
+        XCTAssertEqual(attachment, "template")
+        XCTAssertNil(body)
+    }
+
+    func testSkillResourceReadsRequireExactListedPathAndRecheckContainment() async throws {
+        let root = try temporaryDirectory()
+        let skills = root.appendingPathComponent("skills")
+        let directory = skills.appendingPathComponent("sample")
+        let path = "references/nested/guide.md"
+        let file = directory.appendingPathComponent(path)
+        let fm = FileManager.default
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "instructions".write(to: directory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        try "guide".write(to: file, atomically: true, encoding: .utf8)
+        let manager = SkillsManager(userSkillsURL: skills)
+        let metadata = await manager.metadata(named: "sample")
+        XCTAssertEqual(metadata?.linkedFiles, [path])
+        for other in ["SKILL.md", file.path, "guide.md", "./" + path, "references/../" + path] {
+            let result = await manager.linkedFile(skillName: "sample", filePath: other)
+            XCTAssertNil(result, other)
+        }
+
+        let moved = root.appendingPathComponent("elsewhere")
+        try fm.moveItem(at: file.deletingLastPathComponent(), to: moved)
+        try fm.createSymbolicLink(at: file.deletingLastPathComponent(), withDestinationURL: moved)
+        let redirected = await manager.linkedFile(skillName: "sample", filePath: path)
+        let full = await manager.skill(named: "sample")
+        XCTAssertNil(redirected)
+        XCTAssertEqual(full?.content, "instructions")
+        XCTAssertEqual(full?.linkedFiles, [:])
+    }
+
     private actor DelayedMemoryStorage: MemoryStorage {
         private var entries: [MemoryEntry] = []
         private var pending: CheckedContinuation<Void, Never>?

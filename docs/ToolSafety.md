@@ -10,14 +10,14 @@
 - **路径可跨 window**：`0/2/1` 相对当前 scene 内符合范围的默认窗口；`W1:0/2/1` 中 `W1` 是稳定弱引用句柄，不是过滤后的数组下标。句柄、KVC、selector、JS 桥都在解析目标时校验范围。嵌入式 SDK 的普通 UIKit 子视图继承归属；宿主可用 `HostInspectionUIKit.markAppAgentOwned` 标记额外 SDK 根。不要整体排除共享 BOUIKit/BODragScroll。
 - **授权是 op 级的**：`ToolProtocol.safetyLevel(for:)` 按参数判定，`file` 的 `list` 是 safe 而 `delete` 是 sensitive，`app_hotfix` 的 `apply` 是 dangerous。缺 op 时**不降级为 safe**（否则模型省掉参数就绕过闸门）。例外：调用被宿主登记的权限类别覆盖且已授权（单次 / 本会话 / 始终允许）时，不再弹安全级别卡，dangerous 也一样——用户点了「始终允许」就是始终允许（产品决策，见 `docs/Decisions.md` 权限卡）；readOnly 与宿主门禁仍然生效。
 - **只读边界**：`AIAgentProfile.toolMutationPolicy = .readOnly` 时所有 `> .safe` 的调用**直接失败**而不是弹窗问人——这是 Codex `sandbox_mode` 的 iOS 对应物（iOS 沙箱运行时收不紧，只能工具层自律）。
-- **常规 App 操作默认免确认**：`app_action`、`app_navigate` 与模拟点击/翻页/滚动均为 `.moderate`，通过宿主正常交互或公开 OpenAPI 执行，不额外弹 SDK 授权卡；仍串行执行并遵守 readOnly 与宿主前台会话门禁。宿主注册到 `app_action` 的动作应遵守正常业务流程，业务自身的校验与确认照常执行。
+- **常规 App 操作默认免确认**：`app_action`、`open_entry` 与模拟点击/翻页/滚动均为 `.moderate`，通过宿主正常交互或公开 OpenAPI 执行，不额外弹 SDK 授权卡；仍串行执行并遵守 readOnly 与宿主前台会话门禁。宿主注册到 `app_action` 的动作应遵守正常业务流程，业务自身的校验与确认照常执行。
 - **宿主执行边界**：注入 `AIAgentProfile.toolExecutionGate: (any ToolExecutionGate)?`（两个初始化入口均支持，默认 nil）。gate 随不可变 profile 快照进入会话，不进入持久化策略或会话快照；恢复时须由宿主重新注入。`rejection(for:arguments:session:) async -> String?` 在原授权卡前和最终 `execute` 前调用，收到完整参数（仅剥 `_why`）；非 nil 返回 `isError=true` / `toolCallFailed`，拒绝不执行，也不申请授权。放行仍须通过原有 Safety/readOnly/作用域检查，会话记忆授权不能绕过 gate。
 - **按真实用户 turn 判权限**：gate 可读取 `session.currentTurnID` 与该轮 `messages` 中的 `isGenuineUserInput`；模型参数、工具结果和子任务生成的 goal 不代表用户授权。`prepareDelegation(from:to:) async` 默认空实现，委派沿用父 gate，并在子会话 `sendMessage` 前等待此钩子；宿主在此固定子任务权限上限，之后的子会话判定不得因 goal 文案扩大权限。gate 可被并发、重复调用，必须无工具副作用、不申请授权，并及时响应取消；它不撤销已开始的操作，也不与宿主副作用形成原子事务。
 - **直接宿主能力入口**：有 session 的 `HostInspectionAccess` 写调用也通过已安装工具映射检查同一 gate，缺失/禁用工具则拒绝；作用域授权后重验。现有同步 JS 桥本身没有 session，来自会话的脚本以 `app_hotfix` 的完整 op/脚本参数检查 gate；这不是逐条 JS 指令的异步授权。宿主若直接调用无 session 的 provider，须自行建立执行边界。
 - **并发按级别分流**：`safe` 并发执行，`moderate` 及以上串行。两个并发的写没有互斥，快那点不值当。
 - **`enabled` 是执行期闸门**：工具清单只是快照；executor 在预检前、异步预检后、授权结束并真正调用 `execute` 前复查实例的开关，禁用返回 `isError=true` 和 `toolCallFailed`。可变开关由工具实现同步访问；这不撤销已经开始的操作，也不保证开关读取与宿主副作用之间原子化。
 - **失败由工具显式报告**：`.error` 写入历史和下一次模型请求时必须是 `isError=true`；现有 `toolCallCompleted(result: .error(...))` 表示返回了结果，消费者仍须按 `.error` 显示失败。抛错走 `toolCallFailed`；两者都允许模型继续回答，不能直接判整轮失败。空文本、空 JSON 是否正常由工具/宿主判定，通用层不猜业务含义。回归见 `ToolPreflightTests`。
-- **已知限制：工具超时依赖协作取消**：`withThrowingTaskGroup` 在超时抛错后仍要等待执行子任务退出；不响应取消的 continuation 若一直不恢复，整轮也会一直等。当前超时只包 `execute`，不覆盖预检和授权。硬返回需要另行设计任务生命周期、迟到结果隔离及未停止副作用的处理，不能只换成游离任务就宣称已取消；由主流程单独决策。工具实现须正确完成取消与 continuation 清理。
+- **工具执行有硬超时**：`AIAgentProfile.toolTimeout`（默认 60s）到点按超时失败返回并协作取消工具任务，不再等不合作的工具收尾；迟到的结果直接丢弃，已发生的副作用不回滚，工具实现须正确响应取消并清理 continuation。等用户作答的工具（`ToolProtocol.waitsForUser`，如 `clarify`、权限/选择卡片）不套超时，一直等到作答、跳过或会话被取消。
 - **变更可回滚**：`view_set` 返回改前原值，把它写回同一个 key 即撤销。
 - **文件工具边界**：`file` 只访问 `FileResourceRegistry` 注册的 `agent://` / `host://` 资源。host 默认排除 SDK defaults、会话/记忆/技能原始文件、日志及诊断导出；专用 memory/todo/skill/session 工具照常工作。共享 Preferences 文件须 all，父级共享目录不可整体写删；逐目标校验逻辑路径和符号链接真实路径。host 资源上 `list` / `search` 对**每个条目**再过一次存储策略（受保护的文件连名字都不出现），`search` 读内容前按 read 检查，`reveal_path` 按 read（目录按 list）检查；资源根目录按路径比较拒删（`./.` 也算根）。回归见 `HostStorageScopeTests`。
 

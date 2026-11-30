@@ -14,9 +14,34 @@ public struct AppAgentModelRef: Codable, Sendable, Equatable {
     public var modelId: String
     public var apiProtocol: APIProtocol
 
-    public init(modelId: String, apiProtocol: APIProtocol) {
+    /// 仅显式声明为 true 时，Responses 请求才使用显式 prompt cache 字段。
+    public var supportsExplicitPromptCaching: Bool
+
+    public init(
+        modelId: String,
+        apiProtocol: APIProtocol,
+        supportsExplicitPromptCaching: Bool = false
+    ) {
         self.modelId = modelId
         self.apiProtocol = apiProtocol
+        self.supportsExplicitPromptCaching = supportsExplicitPromptCaching
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case modelId
+        case apiProtocol
+        case supportsExplicitPromptCaching
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        modelId = try container.decode(String.self, forKey: .modelId)
+        apiProtocol = try container.decode(APIProtocol.self, forKey: .apiProtocol)
+
+        // 缺省表示未声明能力，不从模型名或协议推断。
+        supportsExplicitPromptCaching = try container.decodeIfPresent(
+            Bool.self, forKey: .supportsExplicitPromptCaching
+        ) ?? false
     }
 }
 
@@ -64,7 +89,8 @@ public struct AppAgentEndpointSettings: Codable, Sendable, Equatable {
         settings.enabledModels = enabledModels.map { ref in
             AppAgentModelRef(
                 modelId: ref.modelId.trimmingCharacters(in: .whitespacesAndNewlines),
-                apiProtocol: ref.apiProtocol
+                apiProtocol: ref.apiProtocol,
+                supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching
             )
         }
         return settings

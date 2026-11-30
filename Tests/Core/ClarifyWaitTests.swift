@@ -1,7 +1,7 @@
 import XCTest
 @testable import AppAgent
 
-/// clarify 一直等用户回答，执行器的通用超时不能掐断它。
+/// clarify 一直等用户回答：它等的是用户，执行器的通用超时不能掐断它。
 final class ClarifyWaitTests: XCTestCase {
     func testClarifyIsNotCutByToolTimeout() async {
         let tools = ToolCentral()

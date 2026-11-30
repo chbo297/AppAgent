@@ -25,13 +25,13 @@ struct AppAgentWorkspaceH5Content: Equatable {
     /// 除 `index.html` 外的文件，按相对路径加载。
     let resources: [String: String]
 
-    init(workspace: SessionWorkspace, fallbackTitle: String) throws {
+    init(workspace: SessionWorkspace, fallbackTitle: String, hasSlot: Bool? = nil) throws {
         if let violation = SessionWorkspaceLimits.violation(in: workspace) {
             throw AppAgentWorkspaceH5Error.invalid(violation)
         }
         let suppliedTitle = workspace.title
         title = suppliedTitle.isEmpty ? (fallbackTitle.isEmpty ? "工作区" : fallbackTitle) : suppliedTitle
-        hasSlot = workspace.shownSlot != nil
+        self.hasSlot = hasSlot ?? (workspace.shownSlot != nil)
         html = workspace.h5.files["index.html"] ?? ""
         var others = workspace.h5.files
         others.removeValue(forKey: "index.html")

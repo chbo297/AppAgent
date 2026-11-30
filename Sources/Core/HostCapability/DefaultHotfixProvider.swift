@@ -113,11 +113,21 @@ public actor DefaultHotfixProvider: HotfixProvider {
         slot.hooks = hooks
         slots[name] = slot
         guard enabled else { return true }
-        // 重新开启 = 重新 eval 一遍，JS 报错就算没开成功。
-        guard !Task.isCancelled else { return false }
+        // 重新开启 = 重新 eval 一遍，JS 报错就算没开成功（含被取消：evaluate 会返回
+        // "JS error: cancelled"，走同一个失败回滚）。
         let output = await Self.evaluate(slot.javascript, inspection: slot.context, hooks: hooks)
         dropIfReplaced(hooks, name: name)
-        return !output.hasPrefix("JS error")
+        let succeeded = !output.hasPrefix("JS error")
+        if !succeeded {
+            // eval 失败不能留「enabled=true 但 hook 没装上」的假状态：list 会对模型撒谎。
+            // 槽位在 eval 期间被换掉/移除（hooks 已不是当前值）时不回滚，别动别人的新槽位。
+            if var current = slots[name], current.hooks === hooks {
+                current.enabled = false
+                slots[name] = current
+            }
+            AppAgentDebugLog.shared.record(.failure, message: "hotfix '\(name)' enable failed: \(output)")
+        }
+        return succeeded
     }
 
     public func list(context: HostInspectionContext = .init()) async -> [HotfixPatchInfo] {
