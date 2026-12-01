@@ -130,6 +130,123 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(workspaceTaps, 1)
     }
 
+    /// 插槽铺满整页（不再在顶部安全区下留白），输入栏计入底部安全区；改成横屏尺寸、带上左右安全区后
+    /// 插槽重新收到安全区，且收到时 frame 已经是新尺寸。
+    func testSlotFillsPageAndReceivesSafeAreaWithInputBarAcrossRotation() throws {
+        let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
+        let host = WorkspaceExtensionSpy()
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        page.host = host
+        workspace.configure(host: host)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = page
+        window.isHidden = false
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+            window.isHidden = true
+        }
+        let session = AISession(id: UUID().uuidString)
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.isShown = false
+            data.slots["canvas"] = SessionWorkspace.Slot(isShown: true)
+        }
+        page.setInputBarInset(80)
+        try page.render(session: session)
+        window.layoutIfNeeded()
+        let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
+        XCTAssertEqual(slot.view.frame, page.view.bounds)
+        let portrait = try XCTUnwrap(slot.safeAreas.last)
+        XCTAssertEqual(portrait.bottom, window.safeAreaInsets.bottom + 80, accuracy: 0.5)
+        XCTAssertEqual(portrait.top, window.safeAreaInsets.top, accuracy: 0.5)
+
+        // 横屏：窗口变宽，并带上左右安全区（模拟刘海在侧边）。
+        window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        page.additionalSafeAreaInsets.left = 47
+        page.additionalSafeAreaInsets.right = 47
+        window.layoutIfNeeded()
+        let landscape = try XCTUnwrap(slot.safeAreas.last)
+        XCTAssertEqual(slot.view.frame.size, CGSize(width: 844, height: 390))
+        XCTAssertEqual(slot.frameAtSafeArea.size, CGSize(width: 844, height: 390))
+        XCTAssertGreaterThanOrEqual(landscape.left, 47)
+        XCTAssertGreaterThanOrEqual(landscape.right, 47)
+        XCTAssertGreaterThanOrEqual(landscape.bottom, 80)
+    }
+
+    /// H5 页面拿到的 env(safe-area-inset-bottom) 包含输入栏，layout 事件带同样的 insets；旋转后两者跟着变。
+    func testH5SafeAreaIncludesInputBarAndFollowsRotation() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Workspace H5 layout requires an active UIKit application")
+        }
+        let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = page
+        window.isHidden = false
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+            window.isHidden = true
+        }
+        let session = AISession(id: UUID().uuidString)
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = """
+            <div id="bar" style="position:fixed;left:0;right:0;bottom:0;padding-bottom:env(safe-area-inset-bottom);\
+            padding-left:env(safe-area-inset-left)"></div>
+            <script>
+            window.addEventListener("appagent:layout", e => {
+                window.lastInsets = e.detail.insets;
+            });
+            </script>
+            """
+        }
+        page.setInputBarInset(80)
+        try page.render(session: session)
+        page.setWorkspaceActive(true)
+        let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
+            view as? WKWebView
+        }.first)
+        let script = """
+        (() => {
+            const s = getComputedStyle(document.getElementById("bar"));
+            const i = window.lastInsets;
+            return [parseFloat(s.paddingBottom), parseFloat(s.paddingLeft), i ? i.bottom : -1, i ? i.left : -1].join(",");
+        })()
+        """
+        func measure(expectedBottom: CGFloat, expectedLeft: CGFloat) async throws -> [Double] {
+            var values: [Double] = []
+            for _ in 0..<150 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+                window.layoutIfNeeded()
+                if page.isPageReady, let text = try? await web.evaluateJavaScript(script) as? String {
+                    values = text.split(separator: ",").compactMap { part in
+                        Double(part)
+                    }
+                    if values.count == 4, abs(values[0] - expectedBottom) < 0.5, abs(values[2] - expectedBottom) < 0.5,
+                       abs(values[1] - expectedLeft) < 0.5, abs(values[3] - expectedLeft) < 0.5 {
+                        return values
+                    }
+                }
+            }
+            return values
+        }
+        let portraitBottom = window.safeAreaInsets.bottom + 80
+        let portrait = try await measure(expectedBottom: portraitBottom, expectedLeft: 0)
+        XCTAssertEqual(portrait, [portraitBottom, 0, portraitBottom, 0].map(Double.init))
+
+        window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        page.additionalSafeAreaInsets.left = 47
+        window.layoutIfNeeded()
+        let landscapeBottom = window.safeAreaInsets.bottom + 80
+        let landscapeLeft = window.safeAreaInsets.left + 47
+        let landscape = try await measure(expectedBottom: landscapeBottom, expectedLeft: landscapeLeft)
+        XCTAssertEqual(landscape, [landscapeBottom, landscapeLeft, landscapeBottom, landscapeLeft].map(Double.init))
+    }
+
     func testHostlessH5IgnoresStoredSlotsAndExtensionDisable() throws {
         let controller = AppAgentViewController()
         let workspace = AgentWorkspaceUI(chatViewController: controller)
@@ -575,6 +692,13 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceSlotView {
     private(set) var lastContent: [String: String] = [:]
     private(set) var unbindCount = 0
     private(set) var disposeCount = 0
+    private(set) var safeAreas: [UIEdgeInsets] = []
+    private(set) var frameAtSafeArea: CGRect = .zero
+
+    func safeAreaDidChange(_ insets: UIEdgeInsets) {
+        safeAreas.append(insets)
+        frameAtSafeArea = view.frame
+    }
 
     func bind(session: AISession, content: [String: String], state: [String: String]) throws {
         bindCount += 1

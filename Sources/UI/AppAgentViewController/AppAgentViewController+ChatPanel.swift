@@ -123,6 +123,12 @@ extension AppAgentViewController {
             inputBarHeight: inputBarExpandedFrame.height,
             hostReservedBottomHeight: effectiveHostReservedBottomHeight
         )
+        // 工作区铺满整屏、在面板和输入栏之下：面板收在 peek 时底部被输入栏、拖拽条和宿主预留高度挡住，
+        // 这一段算进工作区的底部安全区。按静止的 peek 位置算，拖面板、键盘弹起都不改，旋转和输入栏长高才改。
+        workspace?.setInputBarInset(
+            inputBarExpandedFrame.height + AppAgentChatPanelGeometry.dragHandleAreaHeight
+                + effectiveHostReservedBottomHeight
+        )
         // 宿主要求了底部避让（超过 1 像素）时，输入栏下方让出的那段不挡宿主的点击和滑动。
         let pixel = 1 / max(1, view.traitCollection.displayScale)
         chatPanelView.passesTouchesBelowViewport = effectiveHostReservedBottomHeight > pixel

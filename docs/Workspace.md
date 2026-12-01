@@ -33,6 +33,20 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 - 宿主窗口里的弹窗、toast 会被显示中的工作区盖住；会改宿主界面的页面动作默认先收起工作区
   （`workspacePageActionHidesWorkspace`）。
 
+## 安全区
+
+工作区页面铺满整屏（H5 背景与插槽都画到状态栏、刘海、横屏左右圆角和底部输入栏下面），四边被挡住的部分统一当安全区：
+
+- **组成**：系统安全区（顶部状态栏 / 刘海，横屏时左右，底部手势区）+ 底部输入栏。输入栏这段 =
+  展开态输入栏高度 + 面板 peek 拖拽条 + 宿主底部预留，按**静止的 peek 位置**算：拖面板、键盘弹起不改；
+  旋转、分屏、窗口改尺寸、输入栏长高、宿主预留变化才改。由 `AppAgentViewController` 布局时经
+  `AgentWorkspaceUI.setInputBarInset` 写进页面 VC 的 `additionalSafeAreaInsets.bottom`，UIKit 自动传给 H5 与插槽。
+- **H5**：页面声明 `viewport-fit=cover`，WebView 保持默认 `contentInsetAdjustmentBehavior`（`.never` 会让 env 全为 0），
+  `env(safe-area-inset-*)` 就是上面四边；`appagent:layout` 的 `detail.insets` 给同样数值。旋转后两者自动更新。
+- **插槽**：`AppAgentWorkspaceSlotView.safeAreaDidChange(_:)` 在挂上、尺寸或安全区变化时调用（调用时 frame 已是新尺寸），
+  视图自身 `safeAreaInsets` 也一致。背景类插槽（底图）照常铺满，可交互控件、视野适配与居中留在安全区内。
+- 左上角收起按钮在安全区左上角内 10 pt。
+
 ## 数据
 
 `AISession.workspace: SessionWorkspace`（`Core/Session/SessionWorkspace.swift`），随会话落盘、归档、恢复：
@@ -40,7 +54,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 - `isShown` / `title`：整体显隐和标题。
 - `h5`：`isShown`、`files`（相对路径 → 文本，入口 `index.html`）、`state`（String → String）。
 - `slots`：插槽名 → `isShown`、`content`（业务展示数据）、`state`（交互 / 视图配置），两份字典都是 String → String，
-  各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽铺满 H5 下方，同一时间最多显示一个。
+  各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽铺满整个页面（H5 之下），同一时间最多显示一个。
   H5 仍用 `files` + `state`，不另加 `content`。未上线，不提供旧插槽存档迁移或编码别名。
 - 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发
   `AISession.workspaceDidChangeNotification`，随后延迟保存；保存失败有限重试并记录最终错误。恢复同样校验当前格式的工作区。
@@ -94,7 +108,9 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 返回概览和 `live`（触摸模式、加载失败、页面脚本错误），模型据此修页面。
 
-## 页面 JS 约定（v1）
+## 页面 JS 约定（v2）
+
+v2（相对 v1）：页面铺满整屏，安全区经 `env(safe-area-inset-*)` 与 layout 的 `insets` 给出，底部含输入栏（见「安全区」）。
 
 模型写的页面只依赖下面这些接口。宿主若要在 AppAgent 之外运行保存下来的页面（例如百度地图的需求体验页），
 照这份约定实现同样的命名空间、原生回调和隔离规则；约定改动时升版本号并在 CHANGELOG 里写明，两边一起改。
@@ -112,7 +128,8 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 - `setState` 是纯数据写入，不依赖 active layout：非空 key 最多 256 UTF-8 字节，value 为 string/null；校验后立即发送，
   原生写文档绑定的 Session，不积攒隐藏期间的 pendingState。原生先提交 Session，再同步替换页面 state 并发 `appagent:state`，
   通知不自动回写原生；加载完成同步最新 Session state。已发出的消息不能撤回。
-- 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（epoch、active、hasSlot、width、height）、
+- 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（epoch、active、hasSlot、width、height、
+  insets{top,right,bottom,left}）、
   `window.__appAgentWorkspaceState(state)`、`window.__appAgentInvokeResult(callID, result)`。
 - 页面到原生的消息（`webkit.messageHandlers`，带 documentID）：`ready`、`setState`、`setTouchRegions`
   （epoch、revision、viewport、mode、rects、polygons、blocks）、`invoke`、`send`、`error`。

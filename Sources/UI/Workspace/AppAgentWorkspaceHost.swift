@@ -13,10 +13,14 @@
 #if canImport(UIKit)
 import UIKit
 
-/// 插槽视图：宿主放在工作区页面 H5 下方的原生视图。插槽铺满页面，同一时间只显示一个。
+/// 插槽视图：宿主放在工作区页面 H5 下方的原生视图。插槽铺满整个页面（含状态栏、刘海、底部输入栏下面），同一时间只显示一个。
 ///
 /// 每个 AgentUI 的每个插槽名只有一个视图：SDK 第一次需要时向宿主要一次，之后哪个页面在前台就 `bind` 给哪个页面，
 /// 切会话只换数据。SDK 负责把它铺满页面、决定触摸给 H5 还是给它。视图里画什么、怎么操作，是宿主自己的事。
+///
+/// 安全区：插槽能画满整屏，但四边有一部分被挡住或不适合放内容——顶部状态栏 / 刘海、横屏时左右的刘海与圆角、
+/// 底部系统手势区加 AppAgent 输入栏。SDK 经 `safeAreaDidChange(_:)` 告诉插槽这四边各占多少；
+/// 背景类内容（如底图）照常铺满，可交互控件、视野适配、居中都应留在安全区以内。
 @MainActor
 public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
 
@@ -40,6 +44,10 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
 
     /// 不再使用（功能关闭、内存告警）：释放视图占用的资源。
     func dispose()
+
+    /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区（状态栏、刘海、横屏左右、底部手势区）加底部输入栏。
+    /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏、输入栏长高）时调用，调用时视图 frame 已是新尺寸。默认不处理。
+    func safeAreaDidChange(_ insets: UIEdgeInsets)
 }
 
 /// 可选扩展接入点：`ui.workspace.configure(host: host)`；nil 移除扩展，纯 H5 不要求实现此协议。
@@ -68,6 +76,13 @@ public protocol AppAgentWorkspaceHost: AnyObject {
 
     /// 执行页面调用的宿主动作。`invoke` 时结果原样回给页面（12 秒内）；`send` 时结果丢弃。
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output
+}
+
+/// 不关心安全区的插槽视图（纯背景）不必实现。
+public extension AppAgentWorkspaceSlotView {
+
+    func safeAreaDidChange(_ insets: UIEdgeInsets) {
+    }
 }
 
 /// 只要纯 H5 页面的宿主不必实现插槽和页面动作。

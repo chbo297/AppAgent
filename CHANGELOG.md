@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Changed
+- 工作区安全区（页面 JS 约定升 v2）：工作区页面铺满整屏（此前顶部按安全区留白、底部没有），H5 背景与插槽都画到边缘；
+  底部输入栏（含 peek 拖拽条与宿主预留）计入页面安全区。H5 用 `env(safe-area-inset-*)`（WebView 不再设
+  `contentInsetAdjustmentBehavior = .never`），`appagent:layout` 增加 `insets`；插槽新增
+  `AppAgentWorkspaceSlotView.safeAreaDidChange(_:)`（默认空实现）。旋转、分屏、横屏左右安全区都会重新下发。
+  workspace 工具的布局说明同步：可交互内容留在安全区内、宽窄屏用流式布局。
 - **Breaking**：宿主入口统一使用名为 `main` 的 `AIAgent.default`。`AIAgentCentral` 保留在 SDK 内部管理未来的多 Agent 注册、创建、查找和删除，当前不向宿主模块开放多 Agent 创建。宿主在首个会话前配置默认实例；Agent 定义和宿主定义共同生效，会话仍可独立创建。
 - Skills 支持首轮摘要和用户显式选择。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
 - **Breaking（0.1.0，未发布）**：原生公开 UI 从 `AppAgentOverlay` / `AppAgentViewController` / `AppAgentWorkspace`

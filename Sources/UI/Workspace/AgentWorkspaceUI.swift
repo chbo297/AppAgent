@@ -109,6 +109,9 @@ public final class AgentWorkspaceUI: NSObject {
     private var applicationIsActive = UIApplication.shared.applicationState == .active
     private var isObserving = false
 
+    /// 底部输入栏在系统底部安全区之上占的高度，由对话界面每次布局时给出；页面延迟创建时补上。
+    private var inputBarInset: CGFloat = 0
+
     private static let accessibilityName = "工作区页面"
 
     init(chatViewController: AppAgentViewController) {
@@ -292,6 +295,12 @@ public final class AgentWorkspaceUI: NSObject {
         container?.hidePage()
     }
 
+    /// 对话界面布局时给出底部输入栏占的高度（旋转、分屏、输入栏长高、宿主预留变化都会重新给）。
+    func setInputBarInset(_ height: CGFloat) {
+        inputBarInset = height
+        page?.setInputBarInset(height)
+    }
+
     // MARK: - 插槽视图
 
     func sharedSlotView(named name: String) throws -> any AppAgentWorkspaceSlotView {
@@ -403,6 +412,7 @@ public final class AgentWorkspaceUI: NSObject {
         let made = AppAgentWorkspacePageVC()
         made.workspace = self
         made.host = host
+        made.setInputBarInset(inputBarInset)
         made.onCollapse = { [weak self] in
             self?.collapseFromPage()
         }

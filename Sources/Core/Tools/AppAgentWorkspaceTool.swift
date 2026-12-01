@@ -313,8 +313,18 @@ extension AppAgentWorkspaceTool {
           inline for unfinished controls, without an alert or toast. Mention briefly in the reply that the page is a demo.
 
         LAYOUT AND DESIGN
-        - A native collapse button (36 pt circle) floats at the top-left with a 10 pt inset; keep the top-left
-          56x56 CSS px free, for example padding-left: 56px on the first header.
+        - The page fills the whole screen, under the status bar, the notch / rounded corners (left and right in
+          landscape) and the chat input bar at the bottom. env(safe-area-inset-top / right / bottom / left) give
+          those edges; the bottom one already includes the input bar. Only backgrounds may extend into them: keep
+          buttons, forms, text and anything to read or tap inside, e.g. padding: env(safe-area-inset-top)
+          env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) on the content wrapper,
+          and bottom: env(safe-area-inset-bottom) on a fixed bottom bar. The edges change on rotation; use CSS
+          (env, flex, %), not sizes measured once. The appagent:layout event detail has the same values as insets.
+        - A native collapse button (36 pt circle) floats 10 pt inside the top-left safe corner; keep the 56x56 CSS
+          px below env(safe-area-inset-top) and right of env(safe-area-inset-left) free, for example
+          padding-left: 56px on the first header.
+        - The screen may be narrow or wide (landscape, iPad): use fluid layouts, cap reading width
+          (max-width about 640px, centered) instead of fixed widths.
         - One clear job per screen. Compact panels with their own background (white at about 0.9 opacity,
           12-16 px radius); -apple-system font, body 14-15 px, titles 17 px semibold, 8 px spacing grid; one
           accent color. Avoid full-screen gradients, emoji-heavy titles, stacks of identical cards and shadows on everything.

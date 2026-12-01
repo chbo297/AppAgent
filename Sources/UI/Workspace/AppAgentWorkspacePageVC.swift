@@ -109,6 +109,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     private var keyboardFrame: CGRect = .null
     private var lastSafeAreaInsets = UIEdgeInsets.zero
 
+    /// 最近一次告诉插槽视图的安全区；换了插槽视图时清空，保证新视图至少收到一次。
+    private var slotSafeAreaInsets: UIEdgeInsets?
+
     /// 最近一次加载的结果和页面脚本报的错，给模型 `read` 看。
     private(set) var loadFailure: String?
     private(set) var scriptErrors: [String] = []
@@ -137,13 +140,15 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         toggleButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(toggleButton)
 
+        // 画布铺满整页：H5 背景和插槽视图都可以画到状态栏、刘海和输入栏下面；
+        // 安全区（系统安全区 + 底部输入栏，见 `setInputBarInset`）交给 H5 和插槽各自避让。
         NSLayoutConstraint.activate([
-            canvas.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            toggleButton.topAnchor.constraint(equalTo: canvas.topAnchor, constant: Self.toggleInset),
-            toggleButton.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: Self.toggleInset),
+            toggleButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Self.toggleInset),
+            toggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: Self.toggleInset),
             toggleButton.widthAnchor.constraint(equalToConstant: AppAgentPageToggleButton.visualSize),
             toggleButton.heightAnchor.constraint(equalToConstant: AppAgentPageToggleButton.visualSize)
         ])
@@ -153,8 +158,18 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                                                name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
     }
 
-    /// 按钮离页面左上角的距离（pt）；工具说明里告诉模型这块区域被原生按钮占用。
+    /// 按钮离安全区左上角的距离（pt）；工具说明里告诉模型这块区域被原生按钮占用。
     static let toggleInset: CGFloat = 10
+
+    /// 底部输入栏（含对话面板收起时露出的拖拽条）在系统底部安全区之上多占的高度。
+    /// 记进本页的安全区，H5 的 `env(safe-area-inset-bottom)` 和插槽视图的 `safeAreaInsets` 都随之包含输入栏。
+    func setInputBarInset(_ height: CGFloat) {
+        let bottom = height.isFinite ? max(0, height) : 0
+        guard abs(additionalSafeAreaInsets.bottom - bottom) > 0.5 else {
+            return
+        }
+        additionalSafeAreaInsets.bottom = bottom
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -162,10 +177,16 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let webView else {
             return
         }
+        // 旋转、分屏、横屏左右刘海、输入栏长高都会走到这里：尺寸或安全区一变就重报布局（含 insets）。
         if webView.bounds.size != webView.touchPolicy.nativeSize || lastSafeAreaInsets != view.safeAreaInsets {
             lastSafeAreaInsets = view.safeAreaInsets
             invalidateLayout()
         }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
     }
 
     /// 插槽视图不用约束，跟随 canvas 显式写 frame：有的宿主视图只在 `setFrame:` 里重建绘制面
@@ -180,6 +201,13 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         slotView.view.frame = target
+
+        // 先给新尺寸再给安全区：宿主按安全区调视野时拿到的已经是旋转 / 改尺寸后的视图大小。
+        let insets = view.safeAreaInsets
+        if slotSafeAreaInsets != insets {
+            slotSafeAreaInsets = insets
+            slotView.safeAreaDidChange(insets)
+        }
     }
 
     /// 当前 Session 是唯一数据源。隐藏或后台写入不依赖本页面；重新绑定时读最新数据。
@@ -261,7 +289,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.backgroundColor = .clear
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .clear
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+
+        // 保持滚动视图默认的安全区调整：WKWebView 只在这种模式下把自身 safeAreaInsets（含 `setInputBarInset`）
+        // 交给页面的 env(safe-area-inset-*)；页面声明了 viewport-fit=cover，视口仍是整页、不加滚动偏移。
 
         // 插槽层显示时固定 viewport，面板需要滚动时在 H5 内使用 overflow:auto。
         webView.scrollView.isScrollEnabled = !next.hasSlot
@@ -334,6 +364,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         slotView = nil
         slotName = nil
+        slotSafeAreaInsets = nil
         if slotSession != nil {
             slot.unbind()
         }
@@ -739,12 +770,20 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard isPageReady, let webView else {
             return
         }
+        // WebView 铺满本页，安全区与本页相同；直接读本页，布局回调里不必等子视图先更新。
+        let insets = view.safeAreaInsets
         let payload: [String: Any] = [
             "epoch": webView.touchPolicy.epoch,
             "active": isWorkspaceActive,
             "hasSlot": webView.hasSlot,
             "width": webView.bounds.width,
-            "height": webView.bounds.height
+            "height": webView.bounds.height,
+            "insets": [
+                "top": insets.top,
+                "right": insets.right,
+                "bottom": insets.bottom,
+                "left": insets.left
+            ]
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else {
