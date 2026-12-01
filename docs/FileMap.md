@@ -12,7 +12,7 @@
 | **加新内置工具** | `Core/Tools/` 新建文件 → `Core/Agent/AIAgent.swift` registerBuiltInTools() 注册 → `Core/Agent/AIAgentProfile.swift` defaultBuiltInToolPrompts 加提示词 |
 | **加宿主 app 注入工具** | 同上 + `Core/Tools/Protocols/` 新建 Provider 协议 |
 | **改 session 管理** | `Core/Session/AISession.swift` + `Core/Session/AISessionManager.swift` |
-| **改默认 Agent / 初始会话选择** | `Core/Agent/AIAgentCentral.swift` + `Core/Agent/AIAgent.swift` prepareInitialSession() + `Core/Session/AISessionManager.swift` + `SessionSelectionStore.swift` |
+| **改默认 Agent / Agent 管理 / 初始会话选择** | `Core/Agent/AIAgent.swift`、`Core/Agent/AIAgentCentral.swift`、`prepareInitialSession()` + `Core/Session/AISessionManager.swift` + `SessionSelectionStore.swift` |
 | **改 prompt/Context 组装** | `Core/Session/LLMExecutor.swift` assembleSystemPrompt() → `Core/Agent/AIAgentContext.swift` / `Core/Session/AISessionContext.swift`（先读 Context.md） |
 | **改执行循环** | `Core/Session/LLMExecutor.swift` runLoop() + `Core/Agent/ToolLoopDetector.swift` + `Core/Agent/ContextCompressor.swift` |
 | **查「切后台回来不动 / 一直转圈」** | `Core/Foundation/StreamIdleGuard.swift` + `Core/Foundation/BackgroundActivity.swift` + `Core/Session/LLMExecutor.swift` 流消费段（先读 `docs/TurnLifecycle.md` → 打断与恢复） |
@@ -34,7 +34,6 @@
 | `AIAgentProfile.swift` | Agent 配置：promptBuilders、identity、maxIterations、toolPrompts、memoryConfig |
 | `AIAgentDelegate.swift` | 宿主 app 回调协议：session 生命周期 + `policyFor(request:)` 策略钩子（非交互；呈现由 AppAgent 面板负责） |
 | `AIAgentMask.swift` | session 创建时的不可变配置快照（profile、toolPolicy、toolCentral），解耦 session 与 Agent 运行时变更 |
-| `AIAgentCentral.swift` | Agent 注册中心 actor：懒建并复用 main、仅隐式创建应用已存配置；resolveAgent 保留显式实例 |
 | `PromptBuilder.swift` | 静态文本 / 动态闭包的 system prompt 片段 |
 | `ToolLoopDetector.swift` | 检测工具调用循环（精确重复 + A-B 乒乓），防止无限执行 |
 | `ContextCompressor.swift` | 上下文压缩协议 |

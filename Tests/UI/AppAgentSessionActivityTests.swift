@@ -57,12 +57,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
     }
 
     func testTerminalReloadRetainsAllocatedHeightAndSessionSwitchResetsIt() async throws {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "reply-height",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let session = await agent.createSession(title: "Height")
         let turnID = session.addUserMessage("长回复")
         session.openTurnRecord(turnID: turnID, modelRef: nil)
@@ -108,12 +103,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
     }
 
     func testStageRefreshPreservesLiveContentAndCollapseChoice() async throws {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "activity-refresh",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let session = await agent.createSession(title: "Live")
         session.addUserMessage("检查页面")
         let turnID = session.currentTurnID
@@ -165,12 +155,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
     }
 
     func testCompletedReasoningSurvivesReloadExpansionAndFollowingTurn() async throws {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "activity-reasoning",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let session = await agent.createSession(title: "Reasoning")
         let turnID = session.addUserMessage("解释结果")
         session.openTurnRecord(turnID: turnID, modelRef: nil)
@@ -236,12 +221,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
     }
 
     func testTerminalWithoutWireActivityPreservesDisplayedDetails() async throws {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "activity-terminal-details",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let outcomes: [AIAgentTurnRecord.Outcome] = [
             .empty, .cancelled, .interrupted, .failed(stage: .requesting, message: "连接失败")
         ]
@@ -291,12 +271,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
     }
 
     func testTerminalRefreshUsesRecordedFailureAndIgnoresLateLiveEvents() async throws {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "activity-terminal",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let session = await agent.createSession(title: "Failure")
         session.addUserMessage("读取文件")
         let turnID = session.currentTurnID

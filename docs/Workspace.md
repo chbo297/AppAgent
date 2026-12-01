@@ -65,7 +65,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 ## 接入
 
 ```swift
-let ui = try await AgentUI.start(in: windowScene, agent: agent) // 返回隐藏 UI
+let ui = try await AgentUI.start(in: windowScene) // 返回隐藏 UI
 ui.workspace.configure(host: myHost) // 可选；调用方保留 myHost
 ui.show()
 

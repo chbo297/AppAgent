@@ -1,6 +1,38 @@
 import XCTest
 @testable import AppAgent
 
+final class TestSessionSelectionStore: SessionSelectionStore, @unchecked Sendable {
+    private let selections = Locked<[String: String]>(wrappedValue: [:])
+
+    func selectedSessionID(agentID: String) -> String? {
+        selections.wrappedValue[agentID]
+    }
+
+    func record(sessionID: String, agentID: String) {
+        selections.mutate {
+            $0[agentID] = sessionID
+        }
+    }
+}
+
+// One fresh owner and fresh registries/storage on every call. Only restart tests share storage.
+func makeIsolatedAgent(
+    id: String = UUID().uuidString,
+    profile: AIAgentProfile = AIAgentProfile(),
+    context: AIAgentContext = AIAgentContext(),
+    toolCentral: ToolCentral = ToolCentral(),
+    providerCentral: ModelProviderCentral = ModelProviderCentral(),
+    modelPolicy: ModelPolicy? = nil,
+    sessionStorage: any SessionStorage = InMemorySessionStorage()
+) -> AIAgent {
+    AIAgent(
+        id: id, profile: profile, context: context, toolCentral: toolCentral,
+        providerCentral: providerCentral, modelPolicy: modelPolicy,
+        memoryStorage: InMemoryMemoryStorage(), sessionStorage: sessionStorage,
+        sessionSelectionStore: TestSessionSelectionStore()
+    )
+}
+
 final class AppAgentCoreTests: XCTestCase {
 
     func testToolTimeoutCanAlwaysBeScheduled() {
@@ -896,14 +928,9 @@ final class AppAgentCoreTests: XCTestCase {
 
     // MARK: - AIAgent
 
-    func testAgentCreation() async {
-        let central = AIAgentCentral()
+    func testAgentCreation() {
         let config = AIAgentProfile(identity: "Test AIAgent", additionalPromptBuilders: [PromptBuilder("Be helpful")])
-        let agent = await central.create(
-            name: "test",
-            profile: config,
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(id: "test", profile: config)
 
         XCTAssertEqual(agent.id, "test")
         XCTAssertEqual(agent.profile.identity, "Test AIAgent")
@@ -1022,13 +1049,8 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testAgentCreateAndFindSession() async {
-        let central = AIAgentCentral()
         let config = AIAgentProfile(identity: "Test AIAgent")
-        let agent = await central.create(
-            name: "test",
-            profile: config,
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: config)
 
         let session = await agent.createSession(title: "Test Chat")
         XCTAssertEqual(session.title, "Test Chat")
@@ -1037,13 +1059,8 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testAgentDeleteSession() async throws {
-        let central = AIAgentCentral()
         let config = AIAgentProfile(identity: "Test AIAgent")
-        let agent = await central.create(
-            name: "test",
-            profile: config,
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: config)
 
         let session = await agent.createSession(title: "To Delete")
         XCTAssertEqual(agent.allSessions.count, 1)
@@ -1058,16 +1075,14 @@ final class AppAgentCoreTests: XCTestCase {
     func testSessionSaveAndRestore() async throws {
         let storage = InMemorySessionStorage()
         let config = AIAgentProfile(identity: "Test AIAgent")
-        let central = AIAgentCentral()
-
         // Create agent and session, add messages
-        let agent1 = await central.create(name: "test1", profile: config, sessionStorage: storage)
+        let agent1 = makeIsolatedAgent(profile: config, sessionStorage: storage)
         let session = await agent1.createSession(title: "Persistent Chat")
         session.addUserMessage("Hello")
         try await agent1.sessionManager.saveSession(session)
 
         // Create new agent and restore
-        let agent2 = await AIAgentCentral().create(name: "test1", profile: config, sessionStorage: storage)
+        let agent2 = makeIsolatedAgent(id: agent1.id, profile: config, sessionStorage: storage)
         try await agent2.restoreAll()
 
         XCTAssertEqual(agent2.allSessions.count, 1)
@@ -1217,9 +1232,7 @@ final class AppAgentCoreTests: XCTestCase {
             )
         )
 
-        let agentCentral = AIAgentCentral()
-        let agent = await agentCentral.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test"),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "testProvider/test-model"),
@@ -1244,9 +1257,7 @@ final class AppAgentCoreTests: XCTestCase {
         )
 
         // AIAgent without defaultModel — should fall back to central's default
-        let agentCentral = AIAgentCentral()
-        let agent = await agentCentral.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test"),
             providerCentral: providerCentral,
             sessionStorage: InMemorySessionStorage()
@@ -1429,10 +1440,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     private func makeSessionWithResponder(_ responder: DecisionResponder) async -> AISession {
-        let central = AIAgentCentral()
-        let agent = await central.create(name: "webfetch",
-                                        profile: AIAgentProfile(identity: "Test"),
-                                        sessionStorage: InMemorySessionStorage())
+        let agent = makeIsolatedAgent(profile: .init(identity: "Test"))
         let session = await agent.createSession(title: "Chat")
         // 用独立注册表，别碰进程级的 .default（会跟别的用例串味）
         let registry = DecisionResponderCentral()
@@ -1479,10 +1487,7 @@ final class AppAgentCoreTests: XCTestCase {
 
     func testPrivateNetworkWithoutResponderStaysBlocked() async throws {
         // 没有能呈现的人（headless 集成）= 默认不放行，安全性不因为改成「问用户」而下降
-        let central = AIAgentCentral()
-        let agent = await central.create(name: "noui",
-                                        profile: AIAgentProfile(identity: "Test"),
-                                        sessionStorage: InMemorySessionStorage())
+        let agent = makeIsolatedAgent(profile: .init(identity: "Test"))
         let session = await agent.createSession(title: "Chat")
         session.decisionResponders = DecisionResponderCentral()  // 空注册表
 
@@ -1518,10 +1523,7 @@ final class AppAgentCoreTests: XCTestCase {
 
     func testHostPolicyPreemptsAskingTheUser() async throws {
         let policy = DenyAllPolicy()
-        let central = AIAgentCentral()
-        let agent = await central.create(name: "policy",
-                                        profile: AIAgentProfile(identity: "Test"),
-                                        sessionStorage: InMemorySessionStorage())
+        let agent = makeIsolatedAgent(profile: .init(identity: "Test"))
         agent.delegate = policy
         let session = await agent.createSession(title: "Chat")
         let spy = ResponderSpy(.allowOnce)
@@ -1911,125 +1913,10 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertTrue(entries.isEmpty)
     }
 
-    // MARK: - AIAgentCentral
-
-    func testAgentCentralCreateAndRetrieve() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "alpha",
-            profile: AIAgentProfile(identity: "A"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let retrieved = await central.agent(named: "alpha")
-        XCTAssertTrue(retrieved === agent)
-        XCTAssertEqual(agent.id, "alpha")
-
-        let names = await central.registeredNames
-        XCTAssertEqual(names, ["alpha"])
-    }
-
-    func testAgentCentralRemove() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "beta",
-            profile: AIAgentProfile(identity: "B"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let removed = await central.remove(name: "beta")
-        XCTAssertTrue(removed === agent)
-
-        let after = await central.agent(named: "beta")
-        XCTAssertNil(after)
-    }
-
-    func testAgentCentralMainLazyCreation() async {
-        let central = AIAgentCentral()
-        let main1 = await central.main
-        XCTAssertNotNil(main1)
-        XCTAssertEqual(main1.id, AIAgentCentral.mainName)
-
-        let names = await central.registeredNames
-        XCTAssertTrue(names.contains(AIAgentCentral.mainName))
-
-        // Access again — same instance
-        let main2 = await central.main
-        XCTAssertTrue(main1 === main2)
-    }
-
-    func testAgentCentralMainExplicitCreation() async {
-        let central = AIAgentCentral()
-        let custom = await central.create(
-            name: AIAgentCentral.mainName,
-            profile: AIAgentProfile(identity: "Custom Main"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let main = await central.main
-        XCTAssertTrue(main === custom)
-    }
-
-    func testAgentCentralOverwrite() async {
-        let central = AIAgentCentral()
-        let _ = await central.create(
-            name: "slot",
-            profile: AIAgentProfile(identity: "First"),
-            sessionStorage: InMemorySessionStorage()
-        )
-        let second = await central.create(
-            name: "slot",
-            profile: AIAgentProfile(identity: "Second"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let retrieved = await central.agent(named: "slot")
-        XCTAssertTrue(retrieved === second)
-    }
-
-    func testAgentCentralAllAgents() async {
-        let central = AIAgentCentral()
-        let a = await central.create(
-            name: "alpha",
-            profile: AIAgentProfile(identity: "A"),
-            sessionStorage: InMemorySessionStorage()
-        )
-        let b = await central.create(
-            name: "beta",
-            profile: AIAgentProfile(identity: "B"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let all = await central.allAgents
-        XCTAssertEqual(all.count, 2)
-        XCTAssertEqual(all[0].name, "alpha")
-        XCTAssertEqual(all[1].name, "beta")
-        XCTAssertTrue(all[0].agent === a)
-        XCTAssertTrue(all[1].agent === b)
-    }
-
-    func testAgentCentralIsolation() async {
-        let central1 = AIAgentCentral()
-        let central2 = AIAgentCentral()
-        let _ = await central1.create(
-            name: "test",
-            profile: AIAgentProfile(identity: "Isolated"),
-            sessionStorage: InMemorySessionStorage()
-        )
-
-        let fromCentral2 = await central2.agent(named: "test")
-        XCTAssertNil(fromCentral2)
-    }
-
     // MARK: - Session ID Generation (via AISessionManager)
 
     func testSessionIDContainsAgentId() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "mybot",
-            profile: AIAgentProfile(identity: "Test"),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(id: "mybot")
 
         let session = await agent.createSession(title: "Chat")
         XCTAssertTrue(session.id.hasPrefix("mybot_"), "Session ID should start with agent id, got: \(session.id)")
@@ -2038,12 +1925,7 @@ final class AppAgentCoreTests: XCTestCase {
     // MARK: - LLMExecutor
 
     func testSessionHasExecutor() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
-            profile: AIAgentProfile(identity: "Test"),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent()
 
         let session = await agent.createSession(title: "Test Chat")
         XCTAssertNotNil(session.executor, "Session should have a mounted LLMExecutor")
@@ -2059,12 +1941,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testSessionCancelDelegatesToExecutor() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
-            profile: AIAgentProfile(identity: "Test"),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent()
 
         let session = await agent.createSession(title: "Test")
         // Cancel should not crash even when nothing is running
@@ -2077,9 +1954,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: provider)
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 autoPersist: false,
@@ -2119,9 +1994,7 @@ final class AppAgentCoreTests: XCTestCase {
         let secondGate = ReadySignal()
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: FixedTextReplyProvider(reply: "完成"))
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 autoPersist: false,
@@ -2199,9 +2072,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: provider)
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 autoPersist: false,
@@ -2235,9 +2106,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: provider)
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/failing-model"),
@@ -2265,9 +2134,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: FixedTextReplyProvider(reply: "hi"))
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/fixed-model"),
@@ -2298,9 +2165,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: FixedTextReplyProvider(reply: "hi"))
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/fixed-model"),
@@ -2328,9 +2193,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: FixedTextReplyProvider(reply: "hi"))
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/fixed-model"),
@@ -2356,9 +2219,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: FailingModelProvider(error: ModelError.invalidResponse))
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/failing-model"),
@@ -2378,9 +2239,7 @@ final class AppAgentCoreTests: XCTestCase {
     /// 没配 provider 连请求都发不出去：这种一个 item 都没有的轮次也必须有终局记录，
     /// 否则界面上是彻底的静默（真机踩过）。
     func testRunWithoutProviderStillClosesTurnRecord() async {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: ModelProviderCentral(),
             sessionStorage: InMemorySessionStorage()
@@ -2490,9 +2349,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: EmptyToolUseProvider())
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             providerCentral: providerCentral,
             modelPolicy: ModelPolicy(primary: "mock/empty-tooluse-model"),
@@ -2521,9 +2378,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: provider)
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 maxIterations: 3,
@@ -2579,9 +2434,7 @@ final class AppAgentCoreTests: XCTestCase {
         ))
         let toolCentral = ToolCentral()
         await toolCentral.register(WebFetchTool())
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "structured-tool-error",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
             toolCentral: toolCentral,
             providerCentral: providerCentral,
@@ -2627,9 +2480,7 @@ final class AppAgentCoreTests: XCTestCase {
         let toolCentral = ToolCentral()
         await toolCentral.register(DeviceInfoTool())
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 maxIterations: 2,
@@ -2685,9 +2536,7 @@ final class AppAgentCoreTests: XCTestCase {
         let providerCentral = ModelProviderCentral()
         await providerCentral.register(name: "mock", provider: provider)
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(
                 identity: "Test",
                 autoPersist: false,
@@ -2723,9 +2572,7 @@ final class AppAgentCoreTests: XCTestCase {
         let toolCentral = ToolCentral()
         await toolCentral.register(DeviceInfoTool())
 
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "test",
+        let agent = makeIsolatedAgent(
             profile: AIAgentProfile(identity: "Test", maxIterations: 2,
                                     autoPersist: false, registerBuiltInTools: false),
             toolCentral: toolCentral,

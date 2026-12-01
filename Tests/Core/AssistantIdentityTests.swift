@@ -157,18 +157,18 @@ final class AssistantIdentityTests: XCTestCase {
         ), "宿主应用")
     }
 
-    func testDefaultHostUsesMainBundleMetadata() async {
+    func testDefaultHostUsesMainBundleMetadata() {
         let expectedHost = ["CFBundleDisplayName", "CFBundleName"]
             .compactMap { Bundle.main.object(forInfoDictionaryKey: $0) as? String }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty } ?? "宿主应用"
 
         XCTAssertEqual(HostAppProfile.fromBundle().name, expectedHost)
-        let agent = await AIAgentCentral().create(name: "default-host",
-                                               sessionStorage: InMemorySessionStorage())
+        let agent = makeIsolatedAgent()
         XCTAssertEqual(agent.hostProfile.name, expectedHost)
         let empty = AIAgent(id: "empty-host", hostProfile: HostAppProfile(),
-                            sessionStorage: InMemorySessionStorage())
+                            toolCentral: ToolCentral(), providerCentral: ModelProviderCentral(),
+                            memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage())
         XCTAssertNil(empty.hostProfile.systemPrompt)
     }
 

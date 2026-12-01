@@ -12,13 +12,8 @@ import XCTest
 
 final class SessionManageTests: XCTestCase {
 
-    private func makeAgent() async -> AIAgent {
-        let central = AIAgentCentral()
-        return await central.create(
-            name: "session-manage-test",
-            profile: AIAgentProfile(identity: "Test"),
-            sessionStorage: InMemorySessionStorage()
-        )
+    private func makeAgent() -> AIAgent {
+        makeIsolatedAgent(profile: .init(identity: "Test"))
     }
 
     private let tool = SessionTool()
@@ -44,7 +39,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testListReportsSessionsStatusAndCurrent() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "First")
         let s2 = await agent.createSession(title: "Second")
 
@@ -63,7 +58,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testReadReturnsHistory() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "Reader")
         let other = await agent.createSession(title: "Other")
         other.addUserMessage("hello from other")
@@ -78,7 +73,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testRenameChangesTitle() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "Home")
         let target = await agent.createSession(title: "Old Name")
 
@@ -92,7 +87,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testDeleteArchivesSessionRecoverably() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "Home")
         let target = await agent.createSession(title: "Trash Me")
         XCTAssertEqual(agent.allSessions.count, 2)
@@ -113,7 +108,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testCannotDeleteCurrentSession() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "Current")
 
         let result = try await run([
@@ -126,7 +121,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testDeleteMissingSessionErrors() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "Current")
 
         let result = try await run([
@@ -139,7 +134,7 @@ final class SessionManageTests: XCTestCase {
     // MARK: - 会话控制：新建 / 切换 / 换模型 / 清空
 
     func testCreateSessionAddsAnotherSession() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "First")
 
         let result = try await run(["op": .string("create"), "title": .string("由工具新建")], on: s1)
@@ -150,7 +145,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testSwitchRequiresHostHandlerAndReportsSuccess() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "First")
         let s2 = await agent.createSession(title: "Second")
 
@@ -170,7 +165,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testSetModelFailsForUnknownReference() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "First")
 
         let result = try await run([
@@ -377,7 +372,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testClearRefusesToWipeHistory() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let s1 = await agent.createSession(title: "First")
         let target = await agent.createSession(title: "Target")
         target.addUserMessage("one")
@@ -389,7 +384,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testReadPagesEntireHistoryAndClampsLegacyCap() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let current = await agent.createSession(title: "Reader")
         let target = await agent.createSession(title: "Long")
         target.updateMessages((0..<120).map { .user("message \($0)", turnID: $0 + 1) })
@@ -422,7 +417,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testPermanentDeletionCannotBeRequestedThroughToolParameters() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let current = await agent.createSession(title: "Current")
         let target = await agent.createSession(title: "Keep")
         for op in ["purge", "permanent_delete", "clear"] {
@@ -440,7 +435,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testReadOnlyExecuteChecksCurrentAndParentWithoutInspectionGrant() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let target = await agent.createSession(title: "Keep")
         let parent = await agent.createSession(title: "Parent")
         var restricted = agent.profile
@@ -466,7 +461,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testMergeToolValidationAndSuccess() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let caller = await agent.createSession(title: "Caller")
         let a = await agent.createSession(title: "A")
         let b = await agent.createSession(title: "B")
@@ -489,7 +484,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testReadFragmentsPreserveOversizedBlocksAndImagesWithinExecutorBudget() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let caller = await agent.createSession(title: "Reader")
         let source = await agent.createSession(title: "Large history")
         let text = String(repeating: "完整文本\n\"\\", count: 12_000)
@@ -545,7 +540,7 @@ final class SessionManageTests: XCTestCase {
     }
 
     func testSearchToolResultIncludesMatchingPreview() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let caller = await agent.createSession(title: "Reader")
         let source = await agent.createSession(title: "Tool history")
         source.updateMessages([

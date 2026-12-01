@@ -33,7 +33,8 @@ Do not import `AppAgentCore` or `AppAgentUI`; those products do not exist in the
 ## Runtime Layers
 
 ```text
-AIAgentCentral.default.main -> AIAgent (Core-owned reusable default)
+AIAgent.default (the host-facing Agent named main)
+AIAgentCentral (SDK-internal registry reserved for multi-Agent management)
 
 AIAgent
   AIAgentProfile
@@ -73,16 +74,19 @@ AgentUI (@MainActor; start returns hidden)
 - `SkillsManager`: markdown skill discovery and lifecycle
 - `AISessionManager`: session creation, lookup, persistence, deletion
 
-Core resolves the default agent via `AIAgentCentral.default.main`; implicit creation applies saved endpoint settings once,
-while explicit agents retain their configuration. `agent.prepareInitialSession()` restores and chooses the last selected/activated
+Core exposes one host-facing `AIAgent.default`, whose stable identity is `main`. Reading it does not start a session or consume the host's opportunity to configure it.
+`AIAgentCentral` remains in Core as the registry for future multi-Agent creation and lifecycle management. Its managed creation entry is currently closed to host modules.
+Configure it once before preparing sessions or starting UI; duplicate or late configuration throws.
+Agent and host definitions are both captured in the session mask; runtime inputs stay in Context.
+`agent.prepareInitialSession()` restores and chooses the last selected/activated
 valid top-level session, then the most recently updated valid one, otherwise prepares the first. `SessionSelectionStore` belongs
 to Core and is keyed by agent ID; background creation does not replace the selection.
 
-Create agents through `AIAgentCentral`:
+Configure the default Agent in the app's integration entry point:
 
 ```swift
-let agent = await AIAgentCentral.default.create(
-    name: "main",
+let agent = AIAgent.default
+try agent.configure(
     profile: AIAgentProfile(identity: "You are helpful."),
     providerCentral: providerCentral,
     modelPolicy: ModelPolicy(primary: "anthropic/claude-sonnet-4-6")

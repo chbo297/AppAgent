@@ -15,16 +15,6 @@ final class HostToolSetTests: XCTestCase {
         }
     }
 
-    private func makeAgent(_ toolCentral: ToolCentral) async -> AIAgent {
-        await AIAgentCentral().create(
-            name: "host-tool-set-\(UUID().uuidString)",
-            profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
-            toolCentral: toolCentral,
-            providerCentral: ModelProviderCentral(),
-            sessionStorage: InMemorySessionStorage()
-        )
-    }
-
     func testHostToolsArePrefixedAndKeepTheirLocalName() async throws {
         let central = ToolCentral()
         try await central.registerHost(HostToolSet(
@@ -82,7 +72,10 @@ final class HostToolSetTests: XCTestCase {
             namespace: "bdmap", displayName: "百度地图", summary: "map",
             tools: [EchoTool(name: "route"), EchoTool(name: "fe_capture", deferredGroup: ToolGroups.debug)]
         ))
-        let agent = await makeAgent(central)
+        let agent = makeIsolatedAgent(
+            profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            toolCentral: central
+        )
         let session = await agent.createSession(title: "deferred")
 
         let before = await session.executor.availableTools(session: session).map(\.name)

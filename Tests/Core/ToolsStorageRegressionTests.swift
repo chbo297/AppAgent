@@ -346,9 +346,9 @@ final class ToolsStorageRegressionTests: XCTestCase {
     }
 
     func testDisabledMemoryDoesNotReportSuccessfulSave() async throws {
-        let agent = await AIAgentCentral().create(name: "disabled-memory", profile: AIAgentProfile(
+        let agent = makeIsolatedAgent(profile: AIAgentProfile(
             identity: "test", memoryConfig: MemoryConfig(longTermEnabled: false), registerBuiltInTools: false
-        ), sessionStorage: InMemorySessionStorage())
+        ))
         let session = await agent.createSession()
         let output = try await MemoryTool().execute(arguments: [
             "action": .string("add"), "content": .string("must not claim saved")

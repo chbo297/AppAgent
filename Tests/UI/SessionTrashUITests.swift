@@ -18,12 +18,8 @@ final class SessionTrashUITests: XCTestCase {
         )
     }
 
-    private func makeAgent() async -> AIAgent {
-        await AIAgentCentral().create(
-            name: "trash-ui",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+    private func makeAgent() -> AIAgent {
+        makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
     }
 
     private func table(in view: UIView) throws -> UITableView {
@@ -89,7 +85,7 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testArchiveFailurePreservesCurrentMessagesDraftAndObserver() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let session = await agent.createSession(title: "不能丢")
         session.addUserMessage("原有消息")
         let controller = AppAgentViewController()
@@ -128,7 +124,7 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testArchiveCurrentSwitchesAfterSuccessAndCreatesOnlyWhenLast() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let first = await agent.createSession(title: "First")
         let second = await agent.createSession(title: "Second")
         let controller = AppAgentViewController()
@@ -149,7 +145,7 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testArchiveLateSuccessDoesNotStealUserSessionSwitch() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let first = await agent.createSession(title: "First")
         let second = await agent.createSession(title: "Second")
         let controller = AppAgentViewController()
@@ -173,9 +169,9 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testArchiveLateSuccessDoesNotTouchReplacementAgent() async throws {
-        let original = await makeAgent()
+        let original = makeAgent()
         let oldSession = await original.createSession(title: "Old")
-        let replacement = await makeAgent()
+        let replacement = makeAgent()
         let newSession = await replacement.createSession(title: "New")
         let controller = AppAgentViewController()
         controller.agent = original
@@ -198,9 +194,9 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testAgentRebindImmediatelyUnlocksAndOldArchiveCompletionCannotUnlockNewOperation() async throws {
-        let original = await makeAgent()
+        let original = makeAgent()
         let oldSession = await original.createSession(title: "Old")
-        let replacement = await makeAgent()
+        let replacement = makeAgent()
         let newSession = await replacement.createSession(title: "New")
         let controller = AppAgentViewController()
         controller.agent = original
@@ -257,9 +253,9 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testAgentRebindDuringCreateSessionCannotClearNewOperation() async throws {
-        let original = await makeAgent()
+        let original = makeAgent()
         let oldSession = await original.createSession(title: "Only Old")
-        let replacement = await makeAgent()
+        let replacement = makeAgent()
         let newSession = await replacement.createSession(title: "New")
         let controller = AppAgentViewController()
         controller.agent = original
@@ -560,7 +556,7 @@ final class SessionTrashUITests: XCTestCase {
     }
 
     func testRestoreRunsOnceAndCloseDoesNotSwitchActiveConversation() async throws {
-        let agent = await makeAgent()
+        let agent = makeAgent()
         let archived = await agent.createSession(title: "Archived")
         let active = await agent.createSession(title: "Active")
         try await agent.sessionManager.archiveSession(archived.id)

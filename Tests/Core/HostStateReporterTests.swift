@@ -435,12 +435,11 @@ final class HostStateReporterTests: XCTestCase {
         )
     }
 
-    func testCentralReplacementWithSameIDKeepsContextAndHostSnapshotsIndependent() async throws {
-        let central = AIAgentCentral()
+    func testSameIDFixturesKeepContextAndHostSnapshotsIndependent() async throws {
         let firstContext = AIAgentContext(hostStateProvider: ValueStateProvider(fields: ["page": "first"]))
         let originalHost = HostAppProfile(name: "Example", summary: "Static summary", definition: "Static definition")
-        let firstAgent = await central.create(
-            name: "same-id",
+        let firstAgent = AIAgent(
+            id: "same-id",
             profile: .init(autoPersist: false, registerBuiltInTools: false),
             hostProfile: originalHost,
             context: firstContext,
@@ -459,13 +458,8 @@ final class HostStateReporterTests: XCTestCase {
         XCTAssertTrue(firstAgent.context === firstContext)
         XCTAssertNil(firstAgent.activateSessionHandler, "Host context must work without mounted UI")
 
-        let reused = await central.create(name: "same-id", context: AIAgentContext())
-        XCTAssertTrue(reused === firstAgent)
-        XCTAssertTrue(reused.context === firstContext)
-        let removed = await central.remove(name: "same-id")
-        XCTAssertTrue(removed === firstAgent)
-        let secondAgent = await central.create(
-            name: "same-id",
+        let secondAgent = AIAgent(
+            id: firstAgent.id,
             profile: .init(autoPersist: false, registerBuiltInTools: false),
             context: AIAgentContext(hostStateProvider: ValueStateProvider(fields: ["page": "second"])),
             toolCentral: ToolCentral(),

@@ -11,36 +11,97 @@ import Foundation
 /// a `ToolCentral` and a `ModelProviderCentral` — defaulting to `.default`
 /// but injectable for testing or multi-registry scenarios.
 ///
-/// The host app creates one or more AIAgent instances, each with its own profile
-/// and model selection.
+/// The app configures the single default Agent before starting its first session.
 public final class AIAgent: @unchecked Sendable {
+
+    /// Well-known identity of the process-wide default Agent.
+    public static let mainName = "main"
+
+    public static let `default` = AIAgent()
+
+    private struct Startup: Sendable {
+        var runtime: AgentRuntime?
+        var preparation: Task<Void, Never>?
+    }
+
+    private let startup = Locked(wrappedValue: Startup())
+    private let loadSavedSettings: Bool
+
+    /// Taking the default reference alone does not pick a configuration. Once resources
+    /// are requested they are stable for the rest of the process.
+    private func resources(_ state: inout Startup) -> AgentRuntime {
+        if let runtime = state.runtime {
+            return runtime
+        }
+        let runtime = AgentRuntime()
+        runtime.sessionManager.agent = self
+        state.runtime = runtime
+        return runtime
+    }
+
+    private var runtime: AgentRuntime {
+        startup.mutate {
+            resources(&$0)
+        }
+    }
+
+    init() {
+        id = Self.mainName
+        loadSavedSettings = true
+    }
 
     // MARK: - Identity
 
-    /// Unique identifier for this agent (the name registered in AIAgentCentral).
+    /// Stable storage identity.
     public let id: String
 
     // MARK: - Configuration (the "what")
 
     /// AIAgent profile: prompts, identity, memory, tool settings.
-    @Locked
-    public var profile: AIAgentProfile
+    public var profile: AIAgentProfile {
+        get {
+            runtime.profile
+        }
+        set {
+            runtime.profile = newValue
+        }
+    }
 
     /// Fixed host-app definition, snapshotted when building a mask.
-    @Locked
-    public var hostProfile: HostAppProfile
+    public var hostProfile: HostAppProfile {
+        get {
+            runtime.hostProfile
+        }
+        set {
+            runtime.hostProfile = newValue
+        }
+    }
 
     /// Shared runtime inputs. Masks never copy these into their fixed configuration.
-    public let context: AIAgentContext
+    public var context: AIAgentContext {
+        runtime.context
+    }
 
     /// Tool filtering policy applied to all sessions created by this agent.
     /// Combined with session-level toolPolicy when resolving available tools.
-    @Locked
-    public var toolPolicy: ToolCentral.ToolPolicy?
+    public var toolPolicy: ToolCentral.ToolPolicy? {
+        get {
+            runtime.toolPolicy
+        }
+        set {
+            runtime.toolPolicy = newValue
+        }
+    }
 
     /// Tool central for this agent. Defaults to `.default` if not overridden at init.
-    @Locked
-    public var toolCentral: ToolCentral
+    public var toolCentral: ToolCentral {
+        get {
+            runtime.toolCentral
+        }
+        set {
+            runtime.toolCentral = newValue
+        }
+    }
 
     /// UI 扩展提供的不可变工具描述，限定到本 Agent，不污染共享 registry。
     @Locked
@@ -48,8 +109,14 @@ public final class AIAgent: @unchecked Sendable {
 
     /// Model selection policy for this agent (e.g., primary + fallbacks in "providerName/modelId" format).
     /// If nil, falls back to providerCentral.resolveDefault().
-    @Locked
-    public var modelPolicy: ModelPolicy?
+    public var modelPolicy: ModelPolicy? {
+        get {
+            runtime.modelPolicy
+        }
+        set {
+            runtime.modelPolicy = newValue
+        }
+    }
 
     /// 宿主 UI 注入的「切换到某个会话」钩子。核心没有 current session 概念（那是 UI 概念），
     /// 由 `AppAgentViewController` 安装；未安装时 `session` 的 `switch` 会明确报未支持。
@@ -57,40 +124,71 @@ public final class AIAgent: @unchecked Sendable {
     public var activateSessionHandler: (@Sendable (String) -> Bool)?
 
     /// Provider central for this agent. Defaults to `.default` if not overridden at init.
-    @Locked
-    public var providerCentral: ModelProviderCentral
+    public var providerCentral: ModelProviderCentral {
+        get {
+            runtime.providerCentral
+        }
+        set {
+            runtime.providerCentral = newValue
+        }
+    }
 
     // MARK: - Infrastructure (the "how")
 
     /// AISession lifecycle manager.
-    public let sessionManager: AISessionManager
+    public var sessionManager: AISessionManager {
+        runtime.sessionManager
+    }
 
-    private let sessionSelectionStore: any SessionSelectionStore
+    private var sessionSelectionStore: any SessionSelectionStore {
+        runtime.sessionSelectionStore
+    }
 
     /// Memory store coordinating long-term and hot memory.
-    public let memoryStore: MemoryStore
+    public var memoryStore: MemoryStore {
+        runtime.memoryStore
+    }
 
     /// Skills manager for skill discovery and lifecycle.
-    public let skillsManager: SkillsManager
+    public var skillsManager: SkillsManager {
+        runtime.skillsManager
+    }
 
     /// Optional host action bridge. When provided, `app_action` is registered
     /// with the SDK built-ins so every host can expose its own core actions
     /// through the same default tool.
-    private let appActionProvider: (any AppActionProvider)?
+    private var appActionProvider: (any AppActionProvider)? {
+        runtime.appActionProvider
+    }
 
     /// Optional host metadata extension used by the default `host_info` tool.
-    private let hostInfoProvider: (any HostInfoProvider)?
+    private var hostInfoProvider: (any HostInfoProvider)? {
+        runtime.hostInfoProvider
+    }
 
     /// Delegate for lifecycle callbacks.
     @WeakLocked
     public var delegate: AIAgentDelegate?
 
-    /// Readiness signal — gates session creation until built-in tools are registered.
-    private let readySignal = ReadySignal()
-
     /// Wait until built-in tool registration is complete. Called automatically by `createSession`.
     public func ensureReady() async {
-        await readySignal.wait()
+        let preparation = startup.mutate { state -> Task<Void, Never> in
+            if let task = state.preparation {
+                return task
+            }
+            let runtime = resources(&state)
+            let task = Task {
+                if loadSavedSettings && runtime.modelPolicy == nil {
+                    await runtime.providerCentral.applyEndpointSettings(AppAgentSettingsStore.loadOrDefault(), to: self)
+                }
+                if runtime.profile.registerBuiltInTools {
+                    await installBuiltInTools()
+                }
+            }
+            state.preparation = task
+            return task
+        }
+        await preparation.value
     }
 
     /// Build a fresh AIAgentMask snapshot from the agent's current configuration.
@@ -105,13 +203,10 @@ public final class AIAgent: @unchecked Sendable {
         )
     }
 
-    /// Create a new AIAgent.
-    ///
-    /// - Important: Use `AIAgentCentral.create(name:...)` instead. This initializer is internal
-    ///   to ensure all agents are created and managed through AIAgentCentral.
+    /// Isolated fixture initializer. Host code uses `default`.
     ///
     /// - Parameters:
-    ///   - id: Unique identifier (the name in AIAgentCentral).
+    ///   - id: Storage identity for the fixture.
     ///   - profile: AIAgent profile (prompts, identity, memory, tool settings).
     ///   - hostProfile: Fixed host-app definition. Default: the main Bundle's App name.
     ///   - context: Shared runtime inputs retained by reference. Default: a new empty context.
@@ -139,37 +234,43 @@ public final class AIAgent: @unchecked Sendable {
         sessionSelectionStore: any SessionSelectionStore = UserDefaultsSessionSelectionStore()
     ) {
         self.id = id
-        self._profile = Locked(wrappedValue: profile)
-        self._hostProfile = Locked(wrappedValue: hostProfile)
-        self.context = context
-        self._toolCentral = Locked(wrappedValue: toolCentral)
-        self._providerCentral = Locked(wrappedValue: providerCentral)
-        self._modelPolicy = Locked(wrappedValue: modelPolicy)
-        self._activateSessionHandler = Locked(wrappedValue: nil)
-        self._toolPolicy = Locked(wrappedValue: toolPolicy)
-        self._delegate = WeakLocked(wrappedValue: nil)
-        self.memoryStore = MemoryStore(config: profile.memoryConfig, storage: memoryStorage)
-        self.sessionManager = AISessionManager(storage: sessionStorage)
-        self.sessionSelectionStore = sessionSelectionStore
-        self.skillsManager = skillsManager
-        self.appActionProvider = appActionProvider
-        self.hostInfoProvider = hostInfoProvider
+        loadSavedSettings = false
+        let runtime = AgentRuntime(profile: profile, hostProfile: hostProfile, context: context,
+                                   toolCentral: toolCentral, providerCentral: providerCentral, modelPolicy: modelPolicy,
+                                   toolPolicy: toolPolicy, memoryStorage: memoryStorage, sessionStorage: sessionStorage,
+                                   skillsManager: skillsManager, appActionProvider: appActionProvider,
+                                   hostInfoProvider: hostInfoProvider, sessionSelectionStore: sessionSelectionStore)
+        runtime.sessionManager.agent = self
+        startup.mutate {
+            $0.runtime = runtime
+        }
+    }
 
-        // Wire back-references
-        self.sessionManager.agent = self
-
-        Logger.info("AIAgent", "init: id=\(id), modelPolicy=\(modelPolicy.map { "\($0.primary) +\($0.fallbacks.count) fallbacks" } ?? "nil"), promptBuilders=\(profile.promptBuilders.count), identity=\(profile.identity.isEmpty ? "(none)" : "\(profile.identity.count) chars"), maxIterations=\(profile.maxIterations), autoPersist=\(profile.autoPersist), memory=(longTerm=\(profile.memoryConfig.longTermEnabled), hot=\(profile.memoryConfig.hotMemoryEnabled), maxEntries=\(profile.memoryConfig.longTermMaxEntries))")
-
-        // Auto-register built-in tools
-        if profile.registerBuiltInTools {
-            Task { [weak self] in
-                await self?.registerBuiltInTools()
-                await self?.readySignal.signal()
+    /// Install the host definition once, before using resources or starting UI.
+    public func configure(
+        profile: AIAgentProfile = AIAgentProfile(), hostProfile: HostAppProfile = .fromBundle(),
+        context: AIAgentContext = AIAgentContext(), toolCentral: ToolCentral = .default,
+        providerCentral: ModelProviderCentral = .default, modelPolicy: ModelPolicy? = nil,
+        toolPolicy: ToolCentral.ToolPolicy? = nil, memoryStorage: any MemoryStorage = FileMemoryStorage(),
+        sessionStorage: any SessionStorage = FileSessionStorage(), skillsManager: SkillsManager = SkillsManager(),
+        appActionProvider: (any AppActionProvider)? = nil, hostInfoProvider: (any HostInfoProvider)? = nil,
+        sessionSelectionStore: any SessionSelectionStore = UserDefaultsSessionSelectionStore()
+    ) throws {
+        let configured = AgentRuntime(profile: profile, hostProfile: hostProfile, context: context,
+                                      toolCentral: toolCentral, providerCentral: providerCentral, modelPolicy: modelPolicy,
+                                      toolPolicy: toolPolicy, memoryStorage: memoryStorage, sessionStorage: sessionStorage,
+                                      skillsManager: skillsManager, appActionProvider: appActionProvider,
+                                      hostInfoProvider: hostInfoProvider, sessionSelectionStore: sessionSelectionStore)
+        configured.sessionManager.agent = self
+        let installed = startup.mutate { state in
+            guard state.runtime == nil else {
+                return false
             }
-        } else {
-            Task { [weak self] in
-                await self?.readySignal.signal()
-            }
+            state.runtime = configured
+            return true
+        }
+        guard installed else {
+            throw AgentConfigurationError.alreadyConfiguredOrInUse
         }
     }
 
@@ -181,6 +282,7 @@ public final class AIAgent: @unchecked Sendable {
     /// 1. `modelPolicy.primary` against `providerCentral`
     /// 2. `providerCentral.resolveDefault()` as fallback
     public func resolveProvider() async -> (provider: any ModelProvider, modelId: String)? {
+        await ensureReady()
         if let ref = modelPolicy?.primary,
            let result = await providerCentral.resolve(modelReference: ref) {
             return result
@@ -227,6 +329,11 @@ public final class AIAgent: @unchecked Sendable {
     /// Register all SDK built-in tools into the tool central.
     /// Called automatically on init when `profile.registerBuiltInTools` is true.
     public func registerBuiltInTools() async {
+        await ensureReady()
+        await installBuiltInTools()
+    }
+
+    private func installBuiltInTools() async {
         let disabled = profile.disabledBuiltInTools
 
         // 按需加载：debug 组（ToolCentral 预置）平时只在提示词里占一行，load_tools 后才发完整定义。

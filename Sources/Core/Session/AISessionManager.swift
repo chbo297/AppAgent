@@ -122,6 +122,7 @@ public final class AISessionManager: @unchecked Sendable {
         provider: (any ModelProvider)? = nil,
         modelId: String? = nil
     ) async -> AISession {
+        await agent?.ensureReady()
         let session = await makeSession(title: title, toolPolicy: toolPolicy, provider: provider, modelId: modelId)
         $sessions.mutate {
             $0[session.id] = session

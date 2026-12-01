@@ -46,7 +46,7 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         // Test the identity-only branch: otherwise package-built tests would hide a broken
         // source integration behind the AppAgent module prefix. Do not instantiate UIWindow.
         let sdkTypes: [AnyClass] = [
-            AIAgent.self, AIAgentCentral.self, AISession.self, AISessionManager.self,
+            AIAgent.self, AISession.self, AISessionManager.self,
             LLMExecutor.self, RunGovernor.self, SessionUIState.self, DecisionResponderCentral.self,
             InMemorySessionStorage.self, FileSessionStorage.self,
             ToolCentral.self, ModelProviderCentral.self, AnthropicProvider.self,

@@ -135,8 +135,8 @@ Register shared tools before creating sessions:
 let toolCentral = ToolCentral()
 await toolCentral.register(WeatherLookupTool())
 
-let agent = await AIAgentCentral.default.create(
-    name: "main",
+let agent = AIAgent.default
+try agent.configure(
     profile: AIAgentProfile(identity: "You are helpful."),
     toolCentral: toolCentral,
     providerCentral: providerCentral,
@@ -261,8 +261,8 @@ Use it:
 let toolCentral = ToolCentral()
 await toolCentral.register(WeatherLookupTool())
 
-let agent = await AIAgentCentral.default.create(
-    name: "main",
+let agent = AIAgent.default
+try agent.configure(
     profile: AIAgentProfile(identity: "You can answer weather questions."),
     toolCentral: toolCentral,
     providerCentral: providerCentral,
@@ -295,7 +295,7 @@ Host app tools such as app actions, app state, and web search require provider i
 
 ### Local skills
 
-Provide a directory of `SKILL.md` packages through `AIAgent(skillsManager:)`.
+Provide a directory of `SKILL.md` packages through `try AIAgent.default.configure(skillsManager: manager)`.
 The `description` in frontmatter describes when a skill applies. A normal request
 carries a compact index of model-invocable skills (up to 4 KiB). The model can
 load a matching name directly or use `catalog` and `list` to browse further.

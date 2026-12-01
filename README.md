@@ -88,8 +88,8 @@ await providerCentral.register(
     )
 )
 
-let agent = await AIAgentCentral.default.create(
-    name: "main",
+let agent = AIAgent.default
+try agent.configure(
     profile: AIAgentProfile(identity: "You are a helpful assistant."),
     providerCentral: providerCentral,
     modelPolicy: ModelPolicy(primary: "anthropic/claude-sonnet-4-6")
@@ -126,7 +126,6 @@ import AppAgent
 
 let ui = try await AgentUI.start(
     in: windowScene,
-    agent: agent,
     showMode: .expanded
 )
 
@@ -136,7 +135,9 @@ ui.show()
 ```
 
 `@MainActor AgentUI` is the native public entry point; its controller and window are internal, not host-embeddable APIs.
-Omitting `agent` reuses Core's main agent; an explicit agent keeps its configuration. Startup prepares the last selected valid session,
+All scenes use the same `AIAgent.default` named `main`; configure it once before starting UI. The SDK keeps
+`AIAgentCentral` as an internal registry for the future multi-Agent lifecycle, while host modules use the default Agent.
+Startup prepares the last selected valid session,
 then the most recent valid session, or the first session in Core. `ui.agent`, read-only `ui.session` and `ui.workspace` expose the binding.
 `show()` / `hide()` affect the whole UI (including the ball), without deleting data or cancelling runs.
 `setShowMode(.collapsed/.expanded, animated: true)` while hidden only stores the next mode, never reveals it.
@@ -149,7 +150,7 @@ For UI inside a host screen, build against `AISession` directly.
 | Guide | Description |
 |---|---|
 | [Getting Started](docs/GettingStarted.md) | Installation, provider registration, first session |
-| [Architecture](docs/Architecture.md) | Current single-module architecture and runtime flow |
+| [Architecture](docs/Architecture.md) | Default Agent architecture and runtime flow |
 | [Providers](docs/Providers.md) | `ModelProvider`, `ModelSpec`, provider stream events |
 | [Tools](docs/Tools.md) | `ToolProtocol`, schemas, outputs, tool registration |
 | [UI Customization](docs/UICustomization.md) | Overlay UI and custom UI built on `AISession` |

@@ -7,6 +7,7 @@ import UIKit
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
+    @MainActor private static var didConfigureAgent = false
     var hostWindow: UIWindow?
     var agentUI: AgentUI?
     var regionDebugOverlay: AppAgentRegionDebugOverlay?
@@ -50,7 +51,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             // 用户在会话列表的「设置」里填写自己的接口地址、API Key 并选择模型。
             // 未保存配置时保持为空，由 SDK 的统一校验拒绝未完成的配置。
             let settings = AppAgentSettingsStore.loadOrDefault()
-            await ModelProviderCentral.`default`.register(settings: settings)
 
             if !settings.isUsable, !isSelfCheck, !showsSampleConversation, let presenter = host.rootViewController {
                 showAlert(
@@ -67,18 +67,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 ]
             )
 
-            let agent = await AIAgentCentral.default.create(
-                name: "main",
-                profile: agentProfile,
-                modelPolicy: settings.modelPolicy,
-                sessionStorage: FileSessionStorage()
-            )
-            self.agent = agent
+            let agent = AIAgent.default
 
             // Core 负责恢复历史和默认选择；UI 启动后保持隐藏，由 App 决定何时展示。
             let ui: AgentUI
             do {
-                ui = try await AgentUI.start(in: windowScene, agent: agent)
+                if !Self.didConfigureAgent {
+                    try agent.configure(profile: agentProfile)
+                    Self.didConfigureAgent = true
+                }
+                self.agent = agent
+                ui = try await AgentUI.start(in: windowScene)
             } catch {
                 showAlert(on: tabs, title: "会话恢复失败", message: error.localizedDescription)
                 return

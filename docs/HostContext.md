@@ -1269,7 +1269,8 @@ let store = HostStateStore()
 store.setField("BMPoiDetailPage", forKey: "page.top")        // 状态变了就写
 store.setDescription("当前最上层页面", forKey: "page.top")   // 可选：字段含义
 let context = AIAgentContext(hostStateProvider: store)
-let agent = await AIAgentCentral.default.create(name: "main", context: context)
+let agent = AIAgent.default
+try agent.configure(context: context)
 let session = await agent.createSession()
 
 // 在会话创建 / 恢复前接入默认来源；store 不重放订阅前事件。

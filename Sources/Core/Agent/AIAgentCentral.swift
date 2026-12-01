@@ -1,77 +1,40 @@
-//
-//  AIAgentCentral.swift
-//  AppAgent
-//
-
 import Foundation
 
-/// AIAgent 总站 — 所有 AIAgent 实例的唯一工厂和注册中心。
+/// The reserved multi-Agent registry.
 ///
-/// AIAgent.init 是 internal，外部只能通过 AIAgentCentral 创建 agent。
-/// A default "main" agent is lazily created from saved endpoint settings
-/// when first accessed. Explicitly registered agents keep their configuration.
-///
-/// Usage:
-///   let agent = await AIAgentCentral.default.create(name: "main", profile: myProfile)
-///   let found = await AIAgentCentral.default.agent(named: "main")
-///   let main  = await AIAgentCentral.default.main
+/// The SDK currently exposes `AIAgent.default` as the host-facing entry point. The
+/// registry remains in the core so multiple Agents can be restored later without
+/// moving lifecycle ownership back into UI or host code.
 public actor AIAgentCentral {
 
-    /// The default instance, used by most apps.
-    public static let `default` = AIAgentCentral()
+    /// The registry used by the default host-facing Agent.
+    public static let `default` = AIAgentCentral(sharedDefault: true)
 
-    /// Well-known name for the main agent.
-    public static let mainName = "main"
+    /// Well-known name for the process-wide default Agent.
+    public static let mainName = AIAgent.mainName
 
     private var agents: [String: AIAgent] = [:]
-    private var mainInitialization: (id: UUID, agent: AIAgent, task: Task<AIAgent, Never>, current: Locked<Bool>)?
+    private var mainInitialization: (
+        id: UUID,
+        agent: AIAgent,
+        task: Task<AIAgent, Never>,
+        current: Locked<Bool>
+    )?
     private let mainProviderCentral: ModelProviderCentral
     private let loadEndpointSettings: @Sendable () async -> AppAgentEndpointSettings
+    private let managedCreationEnabled: Bool
     private var mainInitializationWaitObserver: (@Sendable () -> Void)?
 
-    func setMainInitializationWaitObserver(_ observer: (@Sendable () -> Void)?) {
-        mainInitializationWaitObserver = observer
-    }
-
-    public init(
-        mainProviderCentral: ModelProviderCentral = .default,
-        loadEndpointSettings: @escaping @Sendable () async -> AppAgentEndpointSettings = {
-            AppAgentSettingsStore.loadOrDefault()
-        }
-    ) {
-        self.mainProviderCentral = mainProviderCentral
-        self.loadEndpointSettings = loadEndpointSettings
-    }
-
-    // MARK: - Factory
-
-    /// Create and register an agent. This is the only way to create an AIAgent.
-    ///
-    /// If an agent with the same name already exists, return it unchanged.
-    /// The `name` parameter becomes the agent's `id`.
-    ///
-    /// - Parameters:
-    ///   - name: Unique name for this agent (becomes `agent.id`).
-    ///   - profile: AIAgent profile (prompts, identity, memory, tool settings).
-    ///   - hostProfile: Fixed host-app definition. Default: the main Bundle's App name.
-    ///   - context: Shared runtime inputs retained by reference. Default: a new empty context.
-    ///   - toolCentral: Tool registry. Default: `.default`.
-    ///   - providerCentral: Provider registry. Default: `.default`.
-    ///   - modelPolicy: Model selection policy (primary + fallbacks). Default: nil.
-    ///   - toolPolicy: Tool filtering policy. Default: nil.
-    ///   - memoryStorage: Storage backend for long-term memory. Default: FileMemoryStorage.
-    ///   - sessionStorage: Storage backend for session persistence. Default: FileSessionStorage.
-    ///   - sessionSelectionStore: Last selected session preference, keyed by agent ID.
-    ///   - skillsManager: Skills manager. Default: auto-configured.
-    /// - Returns: The existing agent, or a newly created and registered AIAgent.
+    /// The management factory is retained for the future multi-Agent lifecycle.
+    /// The default registry rejects managed creation until that mode is enabled.
     @discardableResult
     public func create(
         name: String,
         profile: AIAgentProfile = AIAgentProfile(),
         hostProfile: HostAppProfile = .fromBundle(),
         context: AIAgentContext = AIAgentContext(),
-        toolCentral: ToolCentral = .`default`,
-        providerCentral: ModelProviderCentral = .`default`,
+        toolCentral: ToolCentral = .default,
+        providerCentral: ModelProviderCentral = .default,
         modelPolicy: ModelPolicy? = nil,
         toolPolicy: ToolCentral.ToolPolicy? = nil,
         memoryStorage: any MemoryStorage = FileMemoryStorage(),
@@ -81,7 +44,10 @@ public actor AIAgentCentral {
         appActionProvider: (any AppActionProvider)? = nil,
         hostInfoProvider: (any HostInfoProvider)? = nil,
         sessionSelectionStore: any SessionSelectionStore = UserDefaultsSessionSelectionStore()
-    ) async -> AIAgent {
+    ) async throws -> AIAgent {
+        guard managedCreationEnabled else {
+            throw AgentManagementError.managedCreationDisabled
+        }
         if name == Self.mainName, let mainInitialization {
             mainInitializationWaitObserver?()
             return await mainInitialization.task.value
@@ -114,12 +80,45 @@ public actor AIAgentCentral {
         return agent
     }
 
+    public init(
+        mainProviderCentral: ModelProviderCentral = .default,
+        loadEndpointSettings: @escaping @Sendable () async -> AppAgentEndpointSettings = {
+            AppAgentSettingsStore.loadOrDefault()
+        }
+    ) {
+        self.mainProviderCentral = mainProviderCentral
+        self.loadEndpointSettings = loadEndpointSettings
+        managedCreationEnabled = false
+    }
+
+    init(
+        managedCreationEnabled: Bool,
+        mainProviderCentral: ModelProviderCentral = .default,
+        loadEndpointSettings: @escaping @Sendable () async -> AppAgentEndpointSettings = {
+            AppAgentSettingsStore.loadOrDefault()
+        }
+    ) {
+        self.mainProviderCentral = mainProviderCentral
+        self.loadEndpointSettings = loadEndpointSettings
+        self.managedCreationEnabled = managedCreationEnabled
+    }
+
+    private init(sharedDefault: Bool) {
+        mainProviderCentral = .default
+        loadEndpointSettings = {
+            AppAgentSettingsStore.loadOrDefault()
+        }
+        managedCreationEnabled = !sharedDefault
+    }
+
     // MARK: - Removal
 
-    /// Remove an agent by name.
-    /// Returns the removed agent, or nil if not found.
+    /// Remove an Agent from a private registry.
     @discardableResult
     public func remove(name: String) -> AIAgent? {
+        guard managedCreationEnabled else {
+            return nil
+        }
         let removed = agents.removeValue(forKey: name)
             ?? (name == Self.mainName ? mainInitialization?.agent : nil)
         if name == Self.mainName {
@@ -136,8 +135,11 @@ public actor AIAgentCentral {
 
     // MARK: - Retrieval
 
-    /// Get an agent by name.
+    /// Get an Agent by name from the registry.
     public func agent(named name: String) async -> AIAgent? {
+        if !managedCreationEnabled {
+            return name == Self.mainName ? AIAgent.default : nil
+        }
         if name == Self.mainName, let mainInitialization {
             mainInitializationWaitObserver?()
             return await mainInitialization.task.value
@@ -145,9 +147,12 @@ public actor AIAgentCentral {
         return agents[name]
     }
 
-    /// The reusable "main" agent. Saved endpoint settings are applied only on implicit creation.
+    /// The reusable process-wide default Agent, named `main`.
     public var main: AIAgent {
         get async {
+            if !managedCreationEnabled {
+                return AIAgent.default
+            }
             if let mainInitialization {
                 mainInitializationWaitObserver?()
                 return await mainInitialization.task.value
@@ -157,7 +162,10 @@ public actor AIAgentCentral {
             }
 
             // Reserve the name, but publish only after endpoint configuration is complete.
-            let agent = AIAgent(id: Self.mainName, providerCentral: mainProviderCentral)
+            let agent = AIAgent(
+                id: Self.mainName,
+                providerCentral: mainProviderCentral
+            )
             let id = UUID()
             let current = Locked(wrappedValue: true)
             let initialization = Task {
@@ -177,7 +185,7 @@ public actor AIAgentCentral {
         }
     }
 
-    /// Resolve an optional caller-supplied agent without configuring or replacing it.
+    /// Resolve an optional caller-supplied Agent without configuring or replacing it.
     public func resolveAgent(_ agent: AIAgent? = nil) async -> AIAgent {
         if let agent {
             return agent
@@ -185,15 +193,92 @@ public actor AIAgentCentral {
         return await main
     }
 
-    /// All registered agent names (stably sorted).
-    public var registeredNames: [String] {
-        StableSort.byName(Array(agents.keys))
+    /// Observe calls that join a pending private-registry `main` initialization.
+    func setMainInitializationWaitObserver(_ observer: (@Sendable () -> Void)?) {
+        mainInitializationWaitObserver = observer
     }
 
-    /// All registered agents as (name, agent) pairs, sorted by name.
+    /// All registered Agent names in a private registry.
+    public var registeredNames: [String] {
+        if !managedCreationEnabled {
+            return [Self.mainName]
+        }
+        return StableSort.byName(Array(agents.keys))
+    }
+
+    /// All registered Agents as `(name, agent)` pairs.
     public var allAgents: [(name: String, agent: AIAgent)] {
-        StableSort.byName(agents.map {
-            (name: $0.key, agent: $0.value)
-        }, key: \.name)
+        if !managedCreationEnabled {
+            return [(name: Self.mainName, agent: AIAgent.default)]
+        }
+        return StableSort.byName(
+            agents.map {
+                (name: $0.key, agent: $0.value)
+            },
+            key: \.name
+        )
+    }
+}
+
+public enum AgentManagementError: LocalizedError {
+    case managedCreationDisabled
+
+    public var errorDescription: String? {
+        "Managed Agent creation is reserved for the SDK and is currently disabled for host modules."
+    }
+}
+
+/// Resources installed together, before the first session can capture them.
+final class AgentRuntime: @unchecked Sendable {
+    @Locked var profile: AIAgentProfile
+    @Locked var hostProfile: HostAppProfile
+    @Locked var toolCentral: ToolCentral
+    @Locked var providerCentral: ModelProviderCentral
+    @Locked var modelPolicy: ModelPolicy?
+    @Locked var toolPolicy: ToolCentral.ToolPolicy?
+    let context: AIAgentContext
+    let sessionManager: AISessionManager
+    let sessionSelectionStore: any SessionSelectionStore
+    let memoryStore: MemoryStore
+    let skillsManager: SkillsManager
+    let appActionProvider: (any AppActionProvider)?
+    let hostInfoProvider: (any HostInfoProvider)?
+
+    init(
+        profile: AIAgentProfile = AIAgentProfile(),
+        hostProfile: HostAppProfile = .fromBundle(),
+        context: AIAgentContext = AIAgentContext(),
+        toolCentral: ToolCentral = .default,
+        providerCentral: ModelProviderCentral = .default,
+        modelPolicy: ModelPolicy? = nil,
+        toolPolicy: ToolCentral.ToolPolicy? = nil,
+        memoryStorage: any MemoryStorage = FileMemoryStorage(),
+        sessionStorage: any SessionStorage = FileSessionStorage(),
+        skillsManager: SkillsManager = SkillsManager(),
+        appActionProvider: (any AppActionProvider)? = nil,
+        hostInfoProvider: (any HostInfoProvider)? = nil,
+        sessionSelectionStore: any SessionSelectionStore = UserDefaultsSessionSelectionStore()
+    ) {
+        _profile = Locked(wrappedValue: profile)
+        _hostProfile = Locked(wrappedValue: hostProfile)
+        _toolCentral = Locked(wrappedValue: toolCentral)
+        _providerCentral = Locked(wrappedValue: providerCentral)
+        _modelPolicy = Locked(wrappedValue: modelPolicy)
+        _toolPolicy = Locked(wrappedValue: toolPolicy)
+        self.context = context
+        self.sessionManager = AISessionManager(storage: sessionStorage)
+        self.sessionSelectionStore = sessionSelectionStore
+        self.memoryStore = MemoryStore(config: profile.memoryConfig, storage: memoryStorage)
+        self.skillsManager = skillsManager
+        self.appActionProvider = appActionProvider
+        self.hostInfoProvider = hostInfoProvider
+    }
+}
+
+public enum AgentConfigurationError: LocalizedError {
+    case alreadyConfiguredOrInUse
+
+    public var errorDescription: String? {
+        "Configure AIAgent.default once, before the first use of its resources or sessions."
     }
 }

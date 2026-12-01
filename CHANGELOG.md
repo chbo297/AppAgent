@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Changed
+- **Breaking**：宿主入口统一使用名为 `main` 的 `AIAgent.default`。`AIAgentCentral` 保留在 SDK 内部管理未来的多 Agent 注册、创建、查找和删除，当前不向宿主模块开放多 Agent 创建。宿主在首个会话前配置默认实例；Agent 定义和宿主定义共同生效，会话仍可独立创建。
 - Skills 支持首轮摘要和用户显式选择。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
 - **Breaking（0.1.0，未发布）**：原生公开 UI 从 `AppAgentOverlay` / `AppAgentViewController` / `AppAgentWorkspace`
-  收口为 `@MainActor AgentUI` / `AgentWorkspaceUI`，不留旧别名；VC/window 为内部实现。`try await AgentUI.start(in:agent:showMode:)`
-  返回隐藏 UI，默认 Agent / 初始有效 Session 由 Core 复用与准备，显式 Agent 保留配置；会话只读绑定经 `try ui.setSession(session)`
+  收口为 `@MainActor AgentUI` / `AgentWorkspaceUI`，不留旧别名；VC/window 为内部实现。`try await AgentUI.start(in:showMode:)`
+  返回隐藏 UI，默认 Agent / 初始有效 Session 由 Core 复用与准备；会话只读绑定经 `try ui.setSession(session)`
   校验同 Agent 的精确 active 顶层实例，UI 无 newSession。整套 show/hide 含小球、不停 run / 删数据；隐藏时 setShowMode 不自动显示。
   quickActions / delegate / navigationAccessory / onNavigationAccessoryTapped / invalidateHostReservedBottomHeight 直接经 ui；
   ui.workspace 默认纯 H5、可选 configure(host:)，isEnabled 只控制 UI，数据仍归 SessionWorkspace；工作区导航独立于宿主导航。

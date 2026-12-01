@@ -24,7 +24,8 @@ Demo App 在 `Examples/iOS/AppAgentDemo.xcodeproj`，支持 iOS 和 Mac Catalyst
 ## 架构概览
 
 ```
-AIAgentCentral.default.main  Core 懒建并复用；显式 Agent 不改配置
+AIAgent.default  每进程一个 Agent，固定名称为 main；宿主在准备首个会话前配置它，读取引用不触发配置
+AIAgentCentral   SDK 内部保留多 Agent 注册、创建、查找、删除能力；宿主当前只使用 AIAgent.default
 
 AIAgent (facade)
   ├── AIAgentProfile         promptBuilders(核心)、identity、memory 配置、工具开关
@@ -60,14 +61,17 @@ AgentUI (@MainActor，UIKit 公开入口，start 返回隐藏)
   └── workspace            AgentWorkspaceUI（只读；默认 H5，可选 configure(host:)）
 ```
 
-## 两个 Central — `.default` 模式
+## Agent 与两个资源 Central — `.default` 模式
 
 类似 `NotificationCenter.default`，允许创建新实例但一般使用默认实例。
 
+- **`AIAgentCentral`** — SDK 内部的 Agent 注册与生命周期管理。默认 registry 只绑定 `AIAgent.default`
+  （名称为 `main`），多 Agent 创建入口暂时关闭于宿主模块。
 - **`ToolCentral`** — 工具注册中心。存储共享工具实例 + ToolFactory（按 session 创建实例）。
 - **`ModelProviderCentral`** — Provider 注册中心。通过 `"providerName/modelId"` 复合引用解析 provider+model。
 
-AIAgent.init 接收两者作为参数（默认 `.default`），AISession 通过 `agentMask?.toolCentral` 访问工具注册中心。Session 直接持有 `provider` 和 `modelId`，创建时由 AIAgent resolve。
+AIAgent.init 接收两个资源 Central 作为参数（默认 `.default`），宿主入口使用 `AIAgent.default`。
+AISession 通过 `agentMask?.toolCentral` 访问工具注册中心。Session 直接持有 `provider` 和 `modelId`，创建时由 AIAgent resolve。
 
 ## 核心类型速查
 

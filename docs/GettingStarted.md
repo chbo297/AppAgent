@@ -62,13 +62,14 @@ await providerCentral.register(
 
 Never hard-code production API keys in source. Load them from Keychain, your server, or a local config file excluded from Git.
 
-## Create an Agent and Session
+## Configure the Default Agent and Create a Session
 
-`AIAgent` is created through `AIAgentCentral`. The agent owns provider selection, tool registration, memory, skills, and session lifecycle.
+`AIAgent.default` is the host-facing Agent in the app process, with the stable name `main`. It owns provider selection, tool registration, memory, skills, and session lifecycle.
+The SDK keeps `AIAgentCentral` internally for the future multi-Agent lifecycle. Host modules use `AIAgent.default`.
 
 ```swift
-let agent = await AIAgentCentral.default.create(
-    name: "main",
+let agent = AIAgent.default
+try agent.configure(
     profile: AIAgentProfile(
         identity: "You are a helpful assistant.",
         additionalPromptBuilders: [
@@ -85,10 +86,10 @@ let session = await agent.createSession(title: "First chat")
 
 For reusable startup rather than an intentional new conversation, use `try await agent.prepareInitialSession()` in Core.
 It restores and selects the last selected/activated valid top-level session, then the most recent valid one, otherwise prepares the first.
-Ordinary `createSession` does not change that selection. The implicit default agent is `await AIAgentCentral.default.main`;
-explicit agents retain their configuration.
+Ordinary `createSession` does not change that selection. Reading `.default` does not prevent later configuration;
+call `configure` once, before the first session or UI startup. If the SDK defaults are sufficient, omit `configure`.
 
-For built-in UIKit UI, `try await AgentUI.start(in:agent:showMode:)` prepares a session and returns hidden.
+For built-in UIKit UI, `try await AgentUI.start(in:showMode:)` prepares a session and returns hidden.
 Retain it and call `ui.show()` explicitly. See [UI Customization](UICustomization.md) for binding and direct customization APIs.
 
 ## Send a Message

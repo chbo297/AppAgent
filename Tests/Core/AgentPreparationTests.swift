@@ -41,6 +41,32 @@ final class AgentPreparationTests: XCTestCase {
         )
     }
 
+    func testDefaultAgentIsMainAndDefaultRegistryUsesTheSameInstance() async throws {
+        XCTAssertEqual(AIAgent.default.id, AIAgent.mainName)
+        XCTAssertEqual(AIAgentCentral.mainName, "main")
+
+        let central = AIAgentCentral.default
+        let main = await central.main
+        let resolved = await central.resolveAgent()
+        let names = await central.registeredNames
+
+        XCTAssertTrue(main === AIAgent.default)
+        XCTAssertTrue(resolved === AIAgent.default)
+        XCTAssertEqual(names, [AIAgent.mainName])
+
+        let constructed = AIAgentCentral()
+        let constructedMain = await constructed.main
+        XCTAssertTrue(constructedMain === AIAgent.default)
+
+        do {
+            _ = try await central.create(name: "secondary")
+            XCTFail("The default registry must not expose managed Agent creation.")
+        } catch AgentManagementError.managedCreationDisabled {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testDefaultMainIsInitializedOnceAndReuseDoesNotReapplySettings() async throws {
         let loads = Locked(wrappedValue: 0)
         let settings = AppAgentEndpointSettings(
@@ -48,7 +74,7 @@ final class AgentPreparationTests: XCTestCase {
             enabledModels: [.init(modelId: "first", apiProtocol: .openaiCompletions)]
         )
         let providers = ModelProviderCentral()
-        let central = AIAgentCentral(mainProviderCentral: providers, loadEndpointSettings: {
+        let central = AIAgentCentral(managedCreationEnabled: true, mainProviderCentral: providers, loadEndpointSettings: {
             loads.mutate {
                 $0 += 1
             }
@@ -90,13 +116,13 @@ final class AgentPreparationTests: XCTestCase {
 
     func testCreateIsIdempotentAndExplicitAgentsAreNeverConfigured() async throws {
         let loads = Locked(wrappedValue: 0)
-        let central = AIAgentCentral(mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
+        let central = AIAgentCentral(managedCreationEnabled: true, mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
             loads.mutate {
                 $0 += 1
             }
             return AppAgentEndpointSettings()
         })
-        let first = await central.create(
+        let first = try await central.create(
             name: AIAgentCentral.mainName,
             profile: .init(identity: "original", autoPersist: false, registerBuiltInTools: false),
             providerCentral: ModelProviderCentral(),
@@ -104,7 +130,7 @@ final class AgentPreparationTests: XCTestCase {
             sessionStorage: InMemorySessionStorage()
         )
         let liveSession = await first.createSession()
-        let duplicate = await central.create(
+        let duplicate = try await central.create(
             name: AIAgentCentral.mainName,
             profile: .init(identity: "replacement"),
             modelPolicy: .init(primary: "replacement/model")
@@ -130,7 +156,7 @@ final class AgentPreparationTests: XCTestCase {
             baseURL: "https://pending-main.invalid/v1", apiKey: "synthetic-test-key",
             enabledModels: [.init(modelId: "ready", apiProtocol: .openaiCompletions)]
         )
-        let central = AIAgentCentral(mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
+        let central = AIAgentCentral(managedCreationEnabled: true, mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
             await entered.signal()
             await release.wait()
             return settings
@@ -157,7 +183,7 @@ final class AgentPreparationTests: XCTestCase {
             return agent
         }
         let duplicate = Task {
-            let agent = await central.create(
+            let agent = try await central.create(
                 name: AIAgentCentral.mainName, modelPolicy: .init(primary: "ignored/model")
             )
             completed.mutate {
@@ -171,7 +197,7 @@ final class AgentPreparationTests: XCTestCase {
         await release.signal()
         let main = await first.value
         let found = await lookup.value
-        let reused = await duplicate.value
+        let reused = try await duplicate.value
         XCTAssertTrue(found === main)
         XCTAssertTrue(reused === main)
         XCTAssertEqual(main.modelPolicy?.primary, settings.primaryModelRef)
@@ -184,7 +210,7 @@ final class AgentPreparationTests: XCTestCase {
         let entered = ReadySignal()
         let release = ReadySignal()
         let loads = Locked(wrappedValue: 0)
-        let central = AIAgentCentral(mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
+        let central = AIAgentCentral(managedCreationEnabled: true, mainProviderCentral: ModelProviderCentral(), loadEndpointSettings: {
             loads.mutate {
                 $0 += 1
             }
@@ -197,7 +223,7 @@ final class AgentPreparationTests: XCTestCase {
         }
         await entered.wait()
         let removed = await central.remove(name: AIAgentCentral.mainName)
-        let replacement = await central.create(
+        let replacement = try await central.create(
             name: AIAgentCentral.mainName,
             profile: .init(autoPersist: false, registerBuiltInTools: false),
             providerCentral: ModelProviderCentral(), modelPolicy: .init(primary: "explicit/model"),
@@ -231,7 +257,7 @@ final class AgentPreparationTests: XCTestCase {
             let release = ReadySignal()
             let loads = Locked(wrappedValue: 0)
             let providers = ModelProviderCentral()
-            let central = AIAgentCentral(mainProviderCentral: providers, loadEndpointSettings: {
+        let central = AIAgentCentral(managedCreationEnabled: true, mainProviderCentral: providers, loadEndpointSettings: {
                 let index = loads.mutate {
                     $0 += 1
                     return $0

@@ -68,6 +68,7 @@ public extension AIAgent {
     /// 应用一份接口设置：刷新本接口的 Provider 注册项，并把 `modelPolicy` 指向启用模型。
     /// 空配置或无效配置取消所有会话的运行并清除模型选择，保留聊天历史和宿主注册项。
     func applyEndpointSettings(_ settings: AppAgentEndpointSettings) async {
+        await ensureReady()
         await providerCentral.applyEndpointSettings(settings, to: self)
     }
 }
@@ -187,7 +188,7 @@ extension ModelProviderCentral {
 
     // Registration, resolution and publication share one actor turn with no suspension.
     // An earlier valid apply cannot resume after a clear and republish its provider.
-    fileprivate func applyEndpointSettings(_ settings: AppAgentEndpointSettings, to agent: AIAgent) {
+    func applyEndpointSettings(_ settings: AppAgentEndpointSettings, to agent: AIAgent) {
         replaceEndpointProviders(settings)
         agent.setEndpointConfigurationCleared(!settings.isUsable)
         agent.modelPolicy = settings.modelPolicy

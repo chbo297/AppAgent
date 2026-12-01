@@ -231,11 +231,7 @@ final class AppAgentReplyPresentationTests: XCTestCase {
     }
 
     private func makeRunningController() async -> (AppAgentViewController, AISession, Int) {
-        let agent = await AIAgentCentral().create(
-            name: "presentation-height",
-            profile: AIAgentProfile(autoPersist: false, registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
         let session = await agent.createSession(title: "Presentation")
         let turnID = session.addUserMessage("问题")
         session.openTurnRecord(turnID: turnID, modelRef: nil)

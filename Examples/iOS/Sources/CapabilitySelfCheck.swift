@@ -1379,11 +1379,10 @@ enum CapabilitySelfCheck {
         rec.record("export contains marker", ok: export.contains("selfcheck marker"),
                    detail: trimmed(String(export.suffix(200))))
     }
-    /// Build a throwaway agent + session so the self-check can run even when the
-    /// demo has no usable provider config (tool.execute never calls the model).
+    /// Build a self-check session without creating a second Agent.
     ///
     /// `AISession.agentMask` holds only a *weak* back-reference to its agent, so
-    /// the ephemeral agent must be retained for the lifetime of the check —
+    /// the default agent must be retained for the lifetime of the check —
     /// otherwise the `session` tool sees a detached session. We park it in a static
     /// strong holder, along with the stub delegate that answers `clarify`.
     ///
@@ -1395,12 +1394,7 @@ enum CapabilitySelfCheck {
 
     @MainActor
     static func ephemeralSession() async -> AISession {
-        let central = AIAgentCentral()
-        let agent = await central.create(
-            name: "selfcheck",
-            profile: AIAgentProfile(identity: "selfcheck"),
-            sessionStorage: InMemorySessionStorage()
-        )
+        let agent = AIAgent.default
         agent.delegate = autoAnswerDelegate
         retainedEphemeralAgent = agent
         return await agent.createSession(title: "自检")

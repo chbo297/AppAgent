@@ -5,7 +5,7 @@
 
 ### 挂载形态只有一种：独占一个穿透 window
 
-宿主接 UI 的唯一入口是 `@MainActor AgentUI`：`try await AgentUI.start(in:agent:showMode:)` 返回隐藏的 UI，
+宿主接 UI 的唯一入口是 `@MainActor AgentUI`：`try await AgentUI.start(in:showMode:)` 返回隐藏的 UI，
 默认 Agent 与初始 Session 由 Core 准备；`show/hide` 控制包括小球在内的整套 UI，`setShowMode` 在隐藏时只记下次模式。
 公开绑定与定制契约见 `UICustomization.md`。内部建一个 `AppAgentWindow`（`windowLevel = .normal + 1`、
 命中自己返回 nil 所以空白处穿透），并把 `AppAgentViewController` 装成这个 window 的 rootViewController。

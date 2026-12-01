@@ -76,10 +76,16 @@ public final class AgentUI {
 
     public static func start(
         in scene: UIWindowScene,
-        agent: AIAgent? = nil,
         showMode: ShowMode = .expanded
     ) async throws -> AgentUI {
-        let resolved = await AIAgentCentral.default.resolveAgent(agent)
+        try await start(in: scene, agent: AIAgent.default, showMode: showMode)
+    }
+
+    static func start(
+        in scene: UIWindowScene,
+        agent resolved: AIAgent,
+        showMode: ShowMode = .expanded
+    ) async throws -> AgentUI {
         let session = try await resolved.prepareInitialSession()
         let ui = AgentUI(agent: resolved, session: session, window: AppAgentWindow(windowScene: scene), showMode: showMode)
         await ui.workspace.installTools(for: resolved)

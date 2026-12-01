@@ -12,7 +12,6 @@ import AppAgent
 
 let ui = try await AgentUI.start(
     in: windowScene,
-    agent: agent,
     showMode: .expanded
 )
 
@@ -20,9 +19,8 @@ let ui = try await AgentUI.start(
 ui.show()
 ```
 
-The signature is `static start(in: UIWindowScene, agent: AIAgent? = nil, showMode: ShowMode = .expanded) async throws -> AgentUI`.
-Omitting `agent` reuses Core's `AIAgentCentral.default.main`; saved endpoint settings are applied only when Core implicitly creates it.
-An explicit agent is used unchanged, without replacing its profile, provider registry or model policy. Read it through `ui.agent`.
+The signature is `static start(in: UIWindowScene, showMode: ShowMode = .expanded) async throws -> AgentUI`.
+Every scene uses `AIAgent.default`. Apply host configuration before starting UI; `ui.agent` is that same object.
 
 `show()` / `hide()` control the **whole UI, including the floating ball**. Hiding neither deletes session/workspace data nor cancels a run.
 `ui.setShowMode(.collapsed, animated: true)` and `.expanded` select the ball or expanded UI; `animated` defaults to true.

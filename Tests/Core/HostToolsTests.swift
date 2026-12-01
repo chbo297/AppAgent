@@ -348,12 +348,8 @@ final class HostToolsTests: XCTestCase {
         XCTAssertEqual(survivors, ["a", "b"])
     }
 
-    func testAgentGroupConvenienceMutatesPolicy() async {
-        let agent = await AIAgentCentral().create(
-            name: "grp-test",
-            profile: AIAgentProfile(identity: "t", registerBuiltInTools: false),
-            sessionStorage: InMemorySessionStorage()
-        )
+    func testAgentGroupConvenienceMutatesPolicy() {
+        let agent = makeIsolatedAgent(profile: .init(identity: "t", registerBuiltInTools: false))
         agent.restrictToolGroups([ToolGroups.hostStorage, ToolGroups.session])
         XCTAssertEqual(agent.toolPolicy?.allowedGroups, [ToolGroups.hostStorage, ToolGroups.session])
 
