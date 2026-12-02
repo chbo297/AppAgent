@@ -130,9 +130,9 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(workspaceTaps, 1)
     }
 
-    /// 插槽铺满整页（不再在顶部安全区下留白），输入栏计入底部安全区；改成横屏尺寸、带上左右安全区后
+    /// 插槽铺满整页（不再在顶部安全区下留白），系统边缘作为安全区；改成横屏尺寸、带上左右安全区后
     /// 插槽重新收到安全区，且收到时 frame 已经是新尺寸。
-    func testSlotFillsPageAndReceivesSafeAreaWithInputBarAcrossRotation() throws {
+    func testSlotFillsPageAndReceivesSystemSafeAreaAcrossRotation() throws {
         let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
         let host = WorkspaceExtensionSpy()
         let page = AppAgentWorkspacePageVC()
@@ -153,13 +153,12 @@ final class AgentWorkspaceUITests: XCTestCase {
             data.h5.isShown = false
             data.slots["canvas"] = SessionWorkspace.Slot(isShown: true)
         }
-        page.setInputBarInset(80)
         try page.render(session: session)
         window.layoutIfNeeded()
         let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
         XCTAssertEqual(slot.view.frame, page.view.bounds)
         let portrait = try XCTUnwrap(slot.safeAreas.last)
-        XCTAssertEqual(portrait.bottom, window.safeAreaInsets.bottom + 80, accuracy: 0.5)
+        XCTAssertEqual(portrait.bottom, window.safeAreaInsets.bottom, accuracy: 0.5)
         XCTAssertEqual(portrait.top, window.safeAreaInsets.top, accuracy: 0.5)
 
         // 横屏：窗口变宽，并带上左右安全区（模拟刘海在侧边）。
@@ -172,11 +171,11 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(slot.frameAtSafeArea.size, CGSize(width: 844, height: 390))
         XCTAssertGreaterThanOrEqual(landscape.left, 47)
         XCTAssertGreaterThanOrEqual(landscape.right, 47)
-        XCTAssertGreaterThanOrEqual(landscape.bottom, 80)
+        XCTAssertEqual(landscape.bottom, window.safeAreaInsets.bottom, accuracy: 0.5)
     }
 
-    /// H5 页面拿到的 env(safe-area-inset-bottom) 包含输入栏，layout 事件带同样的 insets；旋转后两者跟着变。
-    func testH5SafeAreaIncludesInputBarAndFollowsRotation() async throws {
+    /// H5 页面拿到的 env(safe-area-inset-bottom) 只包含系统边缘，layout 事件带同样的 insets；旋转后两者跟着变。
+    func testH5SystemSafeAreaFollowsRotation() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Workspace H5 layout requires an active UIKit application")
         }
@@ -195,6 +194,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         try session.updateWorkspace { data in
             data.isShown = true
             data.h5.files["index.html"] = """
+            <meta name="viewport" content="width=device-width,initial-scale=1">
             <div id="bar" style="position:fixed;left:0;right:0;bottom:0;padding-bottom:env(safe-area-inset-bottom);\
             padding-left:env(safe-area-inset-left)"></div>
             <script>
@@ -204,7 +204,6 @@ final class AgentWorkspaceUITests: XCTestCase {
             </script>
             """
         }
-        page.setInputBarInset(80)
         try page.render(session: session)
         page.setWorkspaceActive(true)
         let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
@@ -234,14 +233,34 @@ final class AgentWorkspaceUITests: XCTestCase {
             }
             return values
         }
-        let portraitBottom = window.safeAreaInsets.bottom + 80
+        let portraitBottom = window.safeAreaInsets.bottom
         let portrait = try await measure(expectedBottom: portraitBottom, expectedLeft: 0)
         XCTAssertEqual(portrait, [portraitBottom, 0, portraitBottom, 0].map(Double.init))
+
+        let viewport = try await web.evaluateJavaScript("window.innerHeight")
+        XCTAssertEqual(viewport as? CGFloat, web.bounds.height)
+        for collapsed in [false, true] {
+            let width: CGFloat = collapsed ? 48 : 300
+            page.updateOverlayLayout(AppAgentUIState(
+                reason: .layout, animation: .immediate, isWindowVisible: true, isInputBarCollapsed: collapsed,
+                isWorkspaceExpanded: true, keyboardHeight: 0,
+                areas: [.init(kind: .inputBar, frame: CGRect(x: 8, y: 700, width: width, height: 48), opacity: 1)]
+            ))
+            let values = try await web.evaluateJavaScript("""
+                (() => {
+                    const l = appAgent.workspace.layout;
+                    return [l.version, l.inputMode, l.overlays[0].kind, l.overlays[0].rect.width, l.insets.bottom].join(",");
+                })()
+                """)
+            let mode = collapsed ? "ball" : "expanded"
+            let kind = collapsed ? "ball" : "inputBar"
+            XCTAssertEqual(values as? String, "3,\(mode),\(kind),\(Int(width)),\(Int(portraitBottom))")
+        }
 
         window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
         page.additionalSafeAreaInsets.left = 47
         window.layoutIfNeeded()
-        let landscapeBottom = window.safeAreaInsets.bottom + 80
+        let landscapeBottom = window.safeAreaInsets.bottom
         let landscapeLeft = window.safeAreaInsets.left + 47
         let landscape = try await measure(expectedBottom: landscapeBottom, expectedLeft: landscapeLeft)
         XCTAssertEqual(landscape, [landscapeBottom, landscapeLeft, landscapeBottom, landscapeLeft].map(Double.init))
@@ -481,17 +500,17 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         await workspace.installTools(for: agent)
         let rawRegistry = await ToolCentral.default.resolveTools()
-        XCTAssertEqual(targets(try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)), ["h5"])
+        XCTAssertEqual(targets(try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)), ["h5", "workspace", "chatPanel"])
         let unrelatedFuture = await unrelated.createSession()
         let future = await agent.createSession()
         for session in [existing, future] {
-            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas"])
+            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
             XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide,
                            AppAgentWorkspaceTool(hostGuide: guide).usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
             XCTAssertEqual(targets(try XCTUnwrap(offered.first { tool in
                 tool.name == "workspace"
-            } as? AppAgentWorkspaceTool)), ["h5", "canvas"])
+            } as? AppAgentWorkspaceTool)), ["h5", "canvas", "workspace", "chatPanel"])
             let output = try await XCTUnwrap(session.tool(AppAgentWorkspaceTool.self)).execute(arguments: [
                 "op": .string("show"), "target": .string("canvas")
             ], session: session)
@@ -503,12 +522,12 @@ final class AgentWorkspaceUITests: XCTestCase {
         for session in [unrelatedSession, unrelatedFuture] {
             await session.reinstallTools(replacing: ["workspace"])
             let tool = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-            XCTAssertEqual(targets(tool), ["h5"])
+            XCTAssertEqual(targets(tool), ["h5", "workspace", "chatPanel"])
             XCTAssertEqual(tool.usageGuide, AppAgentWorkspaceTool().usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
             XCTAssertEqual(targets(try XCTUnwrap(offered.first { tool in
                 tool.name == "workspace"
-            } as? AppAgentWorkspaceTool)), ["h5"])
+            } as? AppAgentWorkspaceTool)), ["h5", "workspace", "chatPanel"])
             let rejected = try await tool.execute(arguments: [
                 "op": .string("show"), "target": .string("canvas")
             ], session: session)
@@ -527,17 +546,17 @@ final class AgentWorkspaceUITests: XCTestCase {
             otherWorkspace.tearDown()
         }
         await otherWorkspace.installTools(for: unrelated)
-        XCTAssertEqual(targets(try XCTUnwrap(unrelatedSession.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery"])
+        XCTAssertEqual(targets(try XCTUnwrap(unrelatedSession.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
         await unrelated.registerBuiltInTools()
         await existing.reinstallTools(replacing: ["workspace"])
-        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas"])
+        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
         try await agent.sessionManager.saveSession(future)
         try await agent.deleteSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
-        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas"])
+        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
         workspace.configure(host: nil)
         await workspace.installTools(for: agent)
-        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5"])
+        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "workspace", "chatPanel"])
         XCTAssertEqual(host.makeCount, 0)
     }
 
@@ -554,17 +573,17 @@ final class AgentWorkspaceUITests: XCTestCase {
         for session in [session, future] {
             for replacing: Set<String> in [[], ["workspace"]] {
                 let installed = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-                XCTAssertEqual(targets(installed), ["h5", "canvas"])
+                XCTAssertEqual(targets(installed), ["h5", "canvas", "workspace", "chatPanel"])
                 XCTAssertEqual(installed.usageGuide, registered.usageGuide)
                 await session.reinstallTools(replacing: replacing)
                 let reinstalled = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-                XCTAssertEqual(targets(reinstalled), ["h5", "canvas"])
+                XCTAssertEqual(targets(reinstalled), ["h5", "canvas", "workspace", "chatPanel"])
                 XCTAssertEqual(reinstalled.usageGuide, registered.usageGuide)
                 let offered = await LLMExecutor(session: session).availableTools(session: session)
                 let requestTool = try XCTUnwrap(offered.first { tool in
                     tool.name == "workspace"
                 } as? AppAgentWorkspaceTool)
-                XCTAssertEqual(targets(requestTool), ["h5", "canvas"])
+                XCTAssertEqual(targets(requestTool), ["h5", "canvas", "workspace", "chatPanel"])
                 XCTAssertEqual(requestTool.usageGuide, registered.usageGuide)
             }
         }
@@ -582,7 +601,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         )
         let configured = AppAgentWorkspaceTool.configuredTools(["workspace": original], for: agent, policies: [])
         let tool = try XCTUnwrap(configured["workspace"] as? AppAgentWorkspaceTool)
-        XCTAssertEqual(targets(tool), ["h5", "gallery"])
+        XCTAssertEqual(targets(tool), ["h5", "gallery", "workspace", "chatPanel"])
         XCTAssertEqual(tool.usageGuide, original.usageGuide)
         XCTAssertEqual(tool.safetyLevel(for: ["op": .string("read")]), .safe)
         XCTAssertEqual(tool.safetyLevel(for: [:]), .moderate)
@@ -613,7 +632,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         // AgentUI.start installs before configure(host:); this must not erase registered metadata.
         await workspace.installTools(for: agent)
         XCTAssertNil(agent.workspaceToolOverride)
-        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas"])
+        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
         XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
 
         // UI configuration must recover the original session guide even if the registry is now default H5.
@@ -634,7 +653,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let future = await agent.createSession()
         for session in [session, future] {
             await session.reinstallTools(replacing: ["workspace"])
-            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery"])
+            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
             XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
             XCTAssertEqual(offered.first { tool in
@@ -644,18 +663,18 @@ final class AgentWorkspaceUITests: XCTestCase {
         try await agent.sessionManager.saveSession(future)
         try await agent.deleteSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
-        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery"])
+        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
         XCTAssertEqual(restored.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
         workspace.configure(host: nil)
         await workspace.installTools(for: agent)
-        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5"])
+        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "workspace", "chatPanel"])
         XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
         XCTAssertFalse(workspace.canAffectHostUI(sessionId: session.id))
         XCTAssertEqual(host.makeCount, 0)
         assertNoLazyControllers(workspace)
         let rawRegistry = await agent.toolCentral.resolveTools()
         let defaultTool = try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)
-        XCTAssertEqual(targets(defaultTool), ["h5"])
+        XCTAssertEqual(targets(defaultTool), ["h5", "workspace", "chatPanel"])
         XCTAssertEqual(defaultTool.usageGuide, AppAgentWorkspaceTool().usageGuide)
     }
 
@@ -700,7 +719,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         workspace.configure(host: host)
         XCTAssertEqual(workspace.slotNames, ["canvas"])
-        XCTAssertEqual(targets(AppAgentWorkspaceTool(slots: host.slots)), ["h5", "canvas"])
+        XCTAssertEqual(targets(AppAgentWorkspaceTool(slots: host.slots)), ["h5", "canvas", "workspace", "chatPanel"])
         XCTAssertEqual(host.makeCount, 0)
         assertNoLazyControllers(workspace)
     }

@@ -28,6 +28,18 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     }
 }
 
+/// 当前会话中用户要查看的界面。切换时保留对话面板的档位。
+public enum AppAgentViewTarget: String, Sendable {
+    case workspace
+    case chatPanel
+}
+
+public enum AppAgentViewSwitchError: String, Error, Sendable {
+    case notForeground = "not_foreground"
+    case noContent = "no_content"
+    case unavailable
+}
+
 public struct AppAgentWorkspaceTool: ToolProtocol {
     public let name = "workspace"
     public let description: String
@@ -36,7 +48,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
     public let group = "app-workspace"
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
-    static let operations = ["read", "write", "edit", "delete", "set_state", "clear", "show", "hide"]
+    static let operations = ["read", "write", "edit", "delete", "set_state", "clear", "show", "hide", "switch_view"]
 
     /// 原始不可变元数据；重配只换 slots，不从合成后的 usageGuide 反向解析宿主说明。
     let slots: [AppAgentWorkspaceSlot]
@@ -63,7 +75,8 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
             }
         }
         self.description = description
-        slotNames = slots.map(\.name)
+        let slotNames = slots.map(\.name)
+        self.slotNames = slotNames
         var guide = Self.guide
         for slot in slots {
             if let design = slot.designGuide, !design.isEmpty {
@@ -76,7 +89,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         usageGuide = guide
         parameters = Tool.Schema(properties: [
             "op": .string(description: "read / write / edit / delete / set_state / clear change the H5 page; "
-                          + "show / hide change what is visible.", enumValues: Self.operations),
+                          + "show / hide select layers; switch_view offers a Browse button or switches the foreground UI.", enumValues: Self.operations),
             "path": .string(description: "read: return this file's full text. edit: file to edit."),
             "files": .object(description: "write: {path: text}. Entry is index.html; css, js, json, svg by relative path."),
             "title": .string(description: "write: page title."),
@@ -87,8 +100,12 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
             "state": .object(description: "set_state: {key: string or null}. Null removes the key. "
                              + "The page reads appAgent.workspace.state and gets an appagent:state event."),
             "target": .string(description: "show / hide: omit for the whole workspace; h5 for the H5 layer; "
-                              + "a slot name for that slot (showing a slot hides the other slots).",
-                              enumValues: ["h5"] + slots.map(\.name))
+                              + "a slot name for that slot. switch_view: workspace or chatPanel.",
+                              enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
+                                  !slotNames.contains(target)
+                              }),
+            "trigger": .string(description: "switch_view only: button attaches Browse to this reply; now switches immediately.",
+                               enumValues: ["button", "now"])
         ], required: ["op"])
     }
 
@@ -96,6 +113,8 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
     /// 由 `AgentWorkspaceUI` 启动时安装（Core 不引用 UI，界面只回接这一个 hook）；
     /// 未安装（无 UI、后台或 macOS）时结果里没有 `live`。
     @MainActor public static var liveReporter: ((AISession) -> JSONValue?)?
+
+    @MainActor static var switchView: ((AppAgentViewTarget, AISession) throws -> Void)?
 
     /// 不可变的 agent 级工具覆盖，只包含描述，不持有 UI、宿主或 Session 数据。
     /// Core 在创建/恢复/重装工具，以及模型清单合并之后调用本方法。
@@ -138,13 +157,50 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
     }
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        arguments["op"]?.stringValue == "read" ? .safe : .moderate
+        switch arguments["op"]?.stringValue {
+        case "read", "switch_view":
+            return .safe
+        default:
+            return .moderate
+        }
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let op = arguments["op"]?.stringValue ?? ""
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
+        }
+        if op == "switch_view" {
+            guard let target = AppAgentViewTarget(rawValue: arguments["target"]?.stringValue ?? "") else {
+                return .error("switch_view requires target workspace or chatPanel")
+            }
+            switch arguments["trigger"]?.stringValue {
+            case "button" where target == .workspace:
+                guard session.workspace.hasContent else {
+                    return .error(AppAgentViewSwitchError.noContent.rawValue)
+                }
+                guard session.offerWorkspaceForCurrentTurn() else {
+                    return .error("no active reply")
+                }
+                return .text("Browse button attached to this reply")
+            case "now":
+                return await MainActor.run {
+                    do {
+                        try Task.checkCancellation()
+                        guard let switchView = Self.switchView else {
+                            return .error(AppAgentViewSwitchError.notForeground.rawValue)
+                        }
+                        try switchView(target, session)
+                        return .text(target.rawValue)
+                    } catch let error as AppAgentViewSwitchError {
+                        return .error(error.rawValue)
+                    } catch {
+                        return .error(error.localizedDescription)
+                    }
+                }
+            default:
+                return .error("use trigger now, or button with target workspace")
+            }
         }
         if op == "read", let path = arguments["path"]?.stringValue {
             guard let text = session.workspace.h5.files[path] else {
@@ -295,7 +351,10 @@ extension AppAgentWorkspaceTool {
         - write saves files without showing them; call show afterwards. A background conversation may edit and
           show its own workspace; it appears when that conversation is on screen. onScreen in a result says
           whether the page is on screen now; live then reports touch, loadFailure and scriptErrors.
-        - To let the user look at the page, collapse the chat panel with session op chat_panel state collapsed.
+        - From front to back: input bar (or floating ball), conversation panel, workspace H5 over the native slot.
+        - When the result benefits from browsing, call switch_view target workspace trigger button before your
+          final reply. If viewing the result immediately is the clear next step, use trigger now. This shows the whole workspace
+          and folds chat into the ball. Target chatPanel with trigger now restores the previous chat detent.
         - The workspace sits above the App's windows and below the chat panel. To check it, call screenshot with
           target workspace once after show (it includes the slot view); target app never shows the workspace.
           When it looks right, reply to the user.
@@ -328,13 +387,12 @@ extension AppAgentWorkspaceTool {
           inline for unfinished controls, without an alert or toast. Mention briefly in the reply that the page is a demo.
 
         LAYOUT AND DESIGN
-        - The page fills the whole screen, under the status bar, the notch / rounded corners (left and right in
-          landscape) and the chat input bar at the bottom. env(safe-area-inset-top / right / bottom / left) give
-          those edges; the bottom one already includes the input bar. Only backgrounds may extend into them: keep
-          buttons, forms, text and anything to read or tap inside, e.g. padding: env(safe-area-inset-top)
-          env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) on the content wrapper,
-          and bottom: env(safe-area-inset-bottom) on a fixed bottom bar. The edges change on rotation; use CSS
-          (env, flex, %), not sizes measured once. The appagent:layout event detail has the same values as insets.
+        - Use the full viewport. CSS env(safe-area-inset-*) and appAgent.workspace.layout.insets describe the
+          system edges. Input bar, ball and chat panel are movable overlays, not bottom padding. Choose which
+          controls need clearance using layout.overlays (kind, rect in viewport CSS pixels); appagent:layout
+          publishes changes. The latest layout is null until the first native layout.
+        - H5 buttons may await appAgent.workspace.switchView("workspace") or switchView("chatPanel").
+          The promise returns ok and, on failure, a code. Use layout events for geometry.
         - A native collapse button (36 pt circle) floats 10 pt inside the top-left safe corner; keep the 56x56 CSS
           px below env(safe-area-inset-top) and right of env(safe-area-inset-left) free, for example
           padding-left: 56px on the first header.

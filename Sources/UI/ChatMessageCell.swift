@@ -19,6 +19,8 @@ public final class ChatMessageCell: UITableViewCell {
     /// cell 只做透传：cell 会被复用，存在这里等于存在「谁碰巧复用了这一格」上。
     var onActivityDetailPositionChanged: ((AppAgentActivityDetailPosition) -> Void)?
 
+    var onBrowseWorkspace: (() -> Void)?
+    let browseButton = UIButton(type: .system)
     private let rootStack = UIStackView()
     private let activityView = AppAgentActivityView()
     /// 用户随提问发出的图片 / 文件，排在用户气泡上方、右对齐。
@@ -105,6 +107,18 @@ public final class ChatMessageCell: UITableViewCell {
         rootStack.addArrangedSubview(activityView)
         rootStack.addArrangedSubview(attachmentRow)
         rootStack.addArrangedSubview(bubbleRow)
+        var browseStyle = UIButton.Configuration.plain()
+        browseStyle.title = "浏览"
+        browseStyle.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right")
+        browseStyle.imagePadding = 6
+        browseButton.configuration = browseStyle
+        browseButton.contentHorizontalAlignment = .leading
+        browseButton.accessibilityLabel = "浏览工作区"
+        browseButton.isHidden = true
+        browseButton.addAction(UIAction { [weak self] _ in
+            self?.onBrowseWorkspace?()
+        }, for: .touchUpInside)
+        rootStack.addArrangedSubview(browseButton)
         contentView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
@@ -147,6 +161,7 @@ public final class ChatMessageCell: UITableViewCell {
         messageTextView.selectedRange = NSRange(location: 0, length: 0)
         displayedMessageID = nil
         renderedTextInput = nil
+        onBrowseWorkspace = nil
         onToggleActivity = nil
         onActivityDetailPositionChanged = nil
         hideStreamingCaret()
@@ -158,6 +173,7 @@ public final class ChatMessageCell: UITableViewCell {
         with message: ChatMessage,
         activityDetailPosition: AppAgentActivityDetailPosition? = nil
     ) {
+        browseButton.isHidden = !message.offersWorkspace
         let baseFont = UIFont.systemFont(ofSize: 15)
         if displayedMessageID != message.id {
             messageTextView.selectedRange = NSRange(location: 0, length: 0)

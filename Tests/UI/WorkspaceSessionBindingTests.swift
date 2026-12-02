@@ -144,6 +144,87 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertNil(controller.onNavigationAccessoryTapped)
     }
 
+    func testSwitchViewFromBallAndFromH5RestoresChatPanel() async throws {
+        let agent = AIAgent(id: "switch-view", profile: .init(autoPersist: false, registerBuiltInTools: false),
+                            sessionStorage: InMemorySessionStorage())
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), showMode: .collapsed)
+        try session.updateWorkspace { data in
+            data.h5.files["index.html"] = "<main>workspace</main>"
+            data.isShown = false
+        }
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let tool = AppAgentWorkspaceTool()
+        let opened = try await tool.execute(arguments: [
+            "op": .string("switch_view"), "target": .string("workspace"), "trigger": .string("now")
+        ], session: session)
+        guard case .text = opened else {
+            return XCTFail("Could not open Workspace from the ball: \(opened)")
+        }
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady
+        }
+        let web = try webView(page)
+        session.setChatPanel(.full)
+        ui.viewController.applySessionChatPanel(.full, animated: false)
+        func switchFromPage(_ target: String) async throws -> Bool {
+            try await withCheckedThrowingContinuation { continuation in
+                web.callAsyncJavaScript("return (await appAgent.workspace.switchView(target)).ok",
+                                        arguments: ["target": target], in: nil, in: .page) { result in
+                    continuation.resume(with: result.map { value in
+                        value as? Bool == true
+                    })
+                }
+            }
+        }
+        let response = try await switchFromPage("chatPanel")
+        XCTAssertTrue(response)
+        XCTAssertEqual(ui.showMode, .expanded)
+        XCTAssertEqual(session.chatPanel, .full)
+        XCTAssertThrowsError(try ui.switchView(to: .workspace, for: AISession(id: session.id)))
+        let folded = try await switchFromPage("workspace")
+        XCTAssertTrue(folded)
+        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(session.chatPanel, .full)
+    }
+
+    func testBrowseBelongsToAnsweredTurnAndSurvivesEncoding() async throws {
+        let session = try session("browse")
+        let id = session.addUserMessage("生成页面")
+        let run = UUID()
+        session.openTurnRecord(turnID: id, modelRef: nil, runID: run)
+        let tool = AppAgentWorkspaceTool()
+        let arguments: [String: JSONValue] = [
+            "op": .string("switch_view"), "target": .string("workspace"), "trigger": .string("button")
+        ]
+        let wrongRun = try await AIAgentTurnRecord.$executingRunID.withValue(UUID()) {
+            try await tool.execute(arguments: arguments, session: session)
+        }
+        guard case .error = wrongRun else {
+            return XCTFail("Attached button to another run")
+        }
+        let attached = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try await tool.execute(arguments: arguments, session: session)
+        }
+        guard case .text = attached else {
+            return XCTFail("Missing button")
+        }
+        let messages = session.messages + [AIAgentMessage(role: .assistant, content: [.text("完成")], turnID: id)]
+        XCTAssertFalse(ChatMessageAssembler.assemble(messages, turnRecords: session.turnRecords).last!.offersWorkspace)
+        session.closeTurnRecord(turnID: id, outcome: .answered, runID: run)
+        let restored = try JSONDecoder().decode([Int: AIAgentTurnRecord].self, from: JSONEncoder().encode(session.turnRecords))
+        XCTAssertEqual(ChatMessageAssembler.assemble(messages, turnRecords: restored).map(\.offersWorkspace), [false, true])
+    }
+
     func testOpeningHostPageWaitsForReceiptAndPreservesChatDetent() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Host actions require an active application")

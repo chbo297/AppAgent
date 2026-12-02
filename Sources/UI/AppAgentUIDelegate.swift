@@ -144,6 +144,41 @@ public struct AppAgentUIState: Equatable, Sendable {
         self.areas = areas
     }
 
+    /// Workspace v3 的遮挡矩形。传入同一场景内使用单位缩放、铺满视口的网页视图。
+    @MainActor func workspaceOverlays(in view: UIView, from sourceWindow: UIWindow? = nil) -> [[String: Any]] {
+        areas.compactMap { area -> [String: Any]? in
+            let frame: CGRect
+            if let sourceWindow, let window = view.window, window !== sourceWindow {
+                guard window.windowScene === sourceWindow.windowScene else {
+                    return nil
+                }
+                frame = window.convert(area.frame, from: sourceWindow)
+            } else {
+                frame = area.frame
+            }
+            let rect = view.convert(frame, from: view.window).intersection(view.bounds)
+            guard !rect.isNull, !rect.isEmpty else {
+                return nil
+            }
+            let kind: String
+            switch area.kind {
+            case .inputBar:
+                kind = isInputBarCollapsed ? "ball" : "inputBar"
+            case .chatPanel:
+                kind = "chatPanel"
+            case .sessionSidebar:
+                kind = "sessionSidebar"
+            case .attachmentPanel:
+                kind = "attachmentPanel"
+            case .decisionCard:
+                kind = "decisionCard"
+            case .voiceInputOverlay:
+                kind = "voiceInputOverlay"
+            }
+            return ["kind": kind, "rect": ["x": rect.minX, "y": rect.minY, "width": rect.width, "height": rect.height]]
+        }
+    }
+
     public func frame(of kind: AppAgentOccludingArea.Kind) -> CGRect? {
         areas.first { area in
             area.kind == kind

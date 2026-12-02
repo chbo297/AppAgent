@@ -37,6 +37,10 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
         case interrupted
     }
 
+    @TaskLocal static var executingRunID: UUID?
+
+    /// 最终答复的原生浏览按钮；可选字段使旧会话仍可直接解码。
+    public var offersWorkspace: Bool?
     public var turnID: Int
     public var startedAt: Date
     public var endedAt: Date?

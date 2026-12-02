@@ -59,6 +59,14 @@ extension AppAgentViewController {
         chatPanelCoordinator.onDetentSettled = { [weak self] detent in
             self?.chatPanelDidSettle(at: detent)
         }
+        chatPanelView.listView.onBrowseWorkspace = { [weak self] message in
+            guard let self, let session = currentSession, let id = message.turnID,
+                  let record = session.turnRecord(turnID: id), record.offersWorkspace == true,
+                  record.startedAt == message.activity?.startedAt else {
+                return
+            }
+            try? uiOwner?.switchView(to: .workspace, for: session)
+        }
         // 过程区展开态由 ViewController 持有：列表每轮结束都会整体重建，
         // 只有把「用户点开了哪一轮」记在这边才不会被重建擦掉。
         chatPanelView.listView.onActivityToggled = { [weak self] message in
@@ -125,12 +133,6 @@ extension AppAgentViewController {
             inputBarHeight: inputBarExpandedFrame.height,
             hostReservedBottomHeight: effectiveHostReservedBottomHeight
         )
-        // 工作区铺满整屏、在面板和输入栏之下：面板收在 peek 时底部被输入栏、拖拽条和宿主预留高度挡住，
-        // 这一段算进工作区的底部安全区。按静止的 peek 位置算，拖面板、键盘弹起都不改，旋转和输入栏长高才改。
-        workspace?.setInputBarInset(
-            inputBarExpandedFrame.height + AppAgentChatPanelGeometry.dragHandleAreaHeight
-                + effectiveHostReservedBottomHeight
-        )
         // 宿主要求了底部避让（超过 1 像素）时，输入栏下方让出的那段不挡宿主的点击和滑动。
         let pixel = 1 / max(1, view.traitCollection.displayScale)
         chatPanelView.passesTouchesBelowViewport = effectiveHostReservedBottomHeight > pixel
@@ -142,12 +144,16 @@ extension AppAgentViewController {
             inputBarExpandedFrame: inputBarExpandedFrame
         )
         // 横向完全收起后重新展开；用实际显隐边界，不能把每帧 resize 当成重新进入。
-        if chatPanelContainer.alpha <= 0.01, chatPanelContainer.isVisuallyHidden,
-           layout.panelAlpha > 0.01 {
+        let revealingChat = chatPanelContainer.alpha <= 0.01 && chatPanelContainer.isVisuallyHidden
+            && layout.panelAlpha > 0.01
+        if revealingChat {
             prepareChatForPresentation()
         }
         // 收起成小球时只有面板淡出；工作区留在会话容器里继续显示，等用户点它的收起按钮。
         chatPanelContainer.apply(layout, animation: animation)
+        if revealingChat {
+            chatPanelView.listView.restoreWorkspaceReadingPosition()
+        }
 
         // 决策卡片要停在 inputBar 上方：面板 viewport 会一直延伸到 inputBar 底下那一段。
         let panelBottomInView = chatPanelContainer.frame.maxY

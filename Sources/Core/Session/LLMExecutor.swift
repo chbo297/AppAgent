@@ -223,19 +223,21 @@ public final class LLMExecutor: @unchecked Sendable {
                         TurnSkillSelection(session: ObjectIdentifier(session), turnID: turnID, name: name)
                     }
                     await TurnSkillSelection.$current.withValue(selection) {
-                        await self.runLoop(
-                            runID: runID,
-                            turnID: turnID,
-                            initialMessages: session.messages,
-                            provider: provider,
-                            modelId: modelId,
-                            modelSelectionGeneration: modelSelection.generation,
-                            maxIterations: maxIter,
-                            session: session,
-                            agent: agent,
-                            journal: journal,
-                            continuation: outputContinuation
-                        )
+                        await AIAgentTurnRecord.$executingRunID.withValue(runID) {
+                            await self.runLoop(
+                                runID: runID,
+                                turnID: turnID,
+                                initialMessages: session.messages,
+                                provider: provider,
+                                modelId: modelId,
+                                modelSelectionGeneration: modelSelection.generation,
+                                maxIterations: maxIter,
+                                session: session,
+                                agent: agent,
+                                journal: journal,
+                                continuation: outputContinuation
+                            )
+                        }
                     }
                 }
             } onCancel: {

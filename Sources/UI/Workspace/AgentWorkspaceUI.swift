@@ -109,9 +109,6 @@ public final class AgentWorkspaceUI: NSObject {
     /// 上一次报给对话界面的工作区展开状态；变了才让对话界面同步会话的绑定状态。
     private var reportedExpanded = false
 
-    /// 底部输入栏在系统底部安全区之上占的高度，由对话界面每次布局时给出；页面延迟创建时补上。
-    private var inputBarInset: CGFloat = 0
-
     private static let accessibilityName = "工作区页面"
 
     init(chatViewController: AppAgentViewController) {
@@ -120,6 +117,12 @@ public final class AgentWorkspaceUI: NSObject {
         // Core 的 workspace 工具只经这个 hook 拿前台实况（Core 不引用 UI，唯一回接点）。
         AppAgentWorkspaceTool.liveReporter = { session in
             AgentWorkspaceUI.active?.liveReport(session: session)
+        }
+        AppAgentWorkspaceTool.switchView = { target, session in
+            guard let ui = AgentUI.foreground else {
+                throw AppAgentViewSwitchError.notForeground
+            }
+            try ui.switchView(to: target, for: session)
         }
         // screenshot target=workspace 同理：只截正在前台的那个会话的工作区。
         ScreenshotTool.workspaceCapturer = { session, maxPixelWidth in
@@ -320,6 +323,7 @@ public final class AgentWorkspaceUI: NSObject {
         guard sender === chatViewController else {
             return
         }
+        page?.updateOverlayLayout(state)
         // 对话面板收成小球不影响工作区；界面显隐、旋转等变化统一按当前状态重新对齐。
         render()
     }
@@ -334,12 +338,6 @@ public final class AgentWorkspaceUI: NSObject {
     /// App active 状态变了（对话界面统一观察后转过来）：退到非 active 先撤下页面，回来再按状态显示。
     func applicationActivityDidChange() {
         render()
-    }
-
-    /// 对话界面布局时给出底部输入栏占的高度（旋转、分屏、输入栏长高、宿主预留变化都会重新给）。
-    func setInputBarInset(_ height: CGFloat) {
-        inputBarInset = height
-        page?.setInputBarInset(height)
     }
 
     // MARK: - 插槽视图
@@ -431,6 +429,23 @@ public final class AgentWorkspaceUI: NSObject {
         return true
     }
 
+    func showForBrowsing(_ session: AISession) throws {
+        guard isEnabled else {
+            throw AppAgentViewSwitchError.unavailable
+        }
+        guard hasDisplayableContent(session.workspace) else {
+            throw AppAgentViewSwitchError.noContent
+        }
+        if !session.workspace.isShown {
+            try session.updateWorkspace { data in
+                data.isShown = true
+            }
+        }
+        guard render() else {
+            throw AppAgentViewSwitchError.unavailable
+        }
+    }
+
     private func hasDisplayableContent(_ data: SessionWorkspace) -> Bool {
         (data.h5.isShown && !(data.h5.files["index.html"] ?? "").isEmpty)
             || displayableSlotName(in: data) != nil
@@ -459,9 +474,12 @@ public final class AgentWorkspaceUI: NSObject {
         let made = AppAgentWorkspacePageVC()
         made.workspace = self
         made.host = host
-        made.setInputBarInset(inputBarInset)
+
         made.onCollapse = { [weak self] in
             self?.collapseFromPage()
+        }
+        if let state = chatViewController?.uiState {
+            made.updateOverlayLayout(state)
         }
         page = made
         return made

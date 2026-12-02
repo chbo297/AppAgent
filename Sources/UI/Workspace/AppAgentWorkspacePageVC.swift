@@ -142,7 +142,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         view.addSubview(toggleButton)
 
         // 画布铺满整页：H5 背景和插槽视图都可以画到状态栏、刘海和输入栏下面；
-        // 安全区（系统安全区 + 底部输入栏，见 `setInputBarInset`）交给 H5 和插槽各自避让。
+        // 安全区（系统边缘）交给 H5 和插槽各自避让。
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -162,14 +162,14 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 按钮离安全区左上角的距离（pt）；工具说明里告诉模型这块区域被原生按钮占用。
     static let toggleInset: CGFloat = 10
 
-    /// 底部输入栏（含对话面板收起时露出的拖拽条）在系统底部安全区之上多占的高度。
-    /// 记进本页的安全区，H5 的 `env(safe-area-inset-bottom)` 和插槽视图的 `safeAreaInsets` 都随之包含输入栏。
-    func setInputBarInset(_ height: CGFloat) {
-        let bottom = height.isFinite ? max(0, height) : 0
-        guard abs(additionalSafeAreaInsets.bottom - bottom) > 0.5 else {
+    private var overlayState: AppAgentUIState?
+
+    func updateOverlayLayout(_ state: AppAgentUIState) {
+        guard overlayState?.isInputBarCollapsed != state.isInputBarCollapsed || overlayState?.areas != state.areas else {
             return
         }
-        additionalSafeAreaInsets.bottom = bottom
+        overlayState = state
+        syncLayoutToWebView()
     }
 
     override func viewDidLayoutSubviews() {
@@ -291,7 +291,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .clear
 
-        // 保持滚动视图默认的安全区调整：WKWebView 只在这种模式下把自身 safeAreaInsets（含 `setInputBarInset`）
+        // 保持滚动视图默认的安全区调整：WKWebView 只在这种模式下把自身 safeAreaInsets
         // 交给页面的 env(safe-area-inset-*)；页面声明了 viewport-fit=cover，视口仍是整页、不加滚动偏移。
 
         // 插槽层显示时固定 viewport，面板需要滚动时在 H5 内使用 overflow:auto。
@@ -429,6 +429,24 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 pushState(session.workspace.h5.state)
                 syncLayoutToWebView()
             }
+            return
+        }
+        if type == "switchView", let callID = Self.integer(body["callID"]) {
+            var response: [String: Any] = ["ok": true]
+            do {
+                guard let session, let owner = AgentUI.foreground else {
+                    throw AppAgentViewSwitchError.notForeground
+                }
+                guard let raw = body["target"] as? String, let target = AppAgentViewTarget(rawValue: raw) else {
+                    throw AppAgentViewSwitchError.unavailable
+                }
+                try owner.switchView(to: target, for: session)
+            } catch {
+                response = ["ok": false, "code": (error as? AppAgentViewSwitchError)?.rawValue ?? "unavailable"]
+            }
+            webView.callAsyncJavaScript("window.__appAgentInvokeResult(id, result)", arguments: [
+                "id": callID, "result": response
+            ], in: nil, in: .page, completionHandler: nil)
             return
         }
         guard isWorkspaceActive, isPageReady, canHandleBridgeMessage() else {
@@ -820,6 +838,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         // WebView 铺满本页，安全区与本页相同；直接读本页，布局回调里不必等子视图先更新。
         let insets = view.safeAreaInsets
         let payload: [String: Any] = [
+            "version": 3,
+            "inputMode": overlayState?.isInputBarCollapsed == true ? "ball" : "expanded",
+            "overlays": overlayState?.workspaceOverlays(in: webView) ?? [],
             "epoch": webView.touchPolicy.epoch,
             "active": isWorkspaceActive,
             "hasSlot": webView.hasSlot,

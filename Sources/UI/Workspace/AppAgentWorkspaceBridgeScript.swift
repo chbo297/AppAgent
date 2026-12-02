@@ -197,7 +197,9 @@ enum AppAgentWorkspaceBridgeScript {
             }
             function announceLayout() {
                 if (layout && layout.active) {
-                    window.dispatchEvent(new CustomEvent("appagent:layout", {detail: {...layout}}));
+                    window.dispatchEvent(new CustomEvent("appagent:layout", {
+                        detail: window.appAgent.workspace.layout
+                    }));
                     autoReport();
                 }
             }
@@ -280,6 +282,31 @@ enum AppAgentWorkspaceBridgeScript {
             }
             let invokeSeq = 0;
             let pendingInvoke = null;
+            const pendingSwitches = new Map();
+            function request(body) {
+                const callID = ++invokeSeq;
+                return new Promise(resolve => {
+                    if (body.type === "switchView") {
+                        pendingSwitches.set(callID, resolve);
+                    } else {
+                        pendingInvoke = {
+                            callID, resolve
+                        };
+                    }
+                    body.callID = callID;
+                    post(body);
+                });
+            }
+            function switchView(target) {
+                if (target !== "workspace" && target !== "chatPanel") {
+                    return Promise.resolve({
+                        ok: false, code: "invalid_target"
+                    });
+                }
+                return request({
+                    type: "switchView", target
+                });
+            }
             function invoke(tool, args) {
                 if (pendingInvoke) {
                     return Promise.resolve({ok: false, error: "another invoke is running"});
@@ -288,10 +315,8 @@ enum AppAgentWorkspaceBridgeScript {
                 if (!payload) {
                     return Promise.resolve({ok: false, error: "invoke needs a tool name and a JSON args object"});
                 }
-                const callID = ++invokeSeq;
-                return new Promise(resolve => {
-                    pendingInvoke = {callID, resolve};
-                    post({type: "invoke", callID, tool, args: payload});
+                return request({
+                    type: "invoke", tool, args: payload
                 });
             }
             function send(tool, args) {
@@ -305,6 +330,10 @@ enum AppAgentWorkspaceBridgeScript {
             Object.defineProperty(window, "appAgent", {
                 value: Object.freeze({
                     workspace: Object.freeze({
+                        switchView,
+                        get layout() {
+                            return layout && JSON.parse(JSON.stringify(layout));
+                        },
                         get state() {
                             return Object.assign({}, state);
                         },
@@ -323,6 +352,12 @@ enum AppAgentWorkspaceBridgeScript {
             });
             Object.defineProperty(window, "__appAgentInvokeResult", {
                 value: (callID, result) => {
+                    const finishSwitch = pendingSwitches.get(callID);
+                    if (finishSwitch) {
+                        pendingSwitches.delete(callID);
+                        finishSwitch(result);
+                        return;
+                    }
                     if (!pendingInvoke || pendingInvoke.callID !== callID) {
                         return;
                     }
@@ -350,6 +385,18 @@ enum AppAgentWorkspaceBridgeScript {
                 },
                 writable: false,
                 configurable: false
+            });
+            // A generated full HTML document can supply another viewport meta after the SDK's.
+            // Use one edge-to-edge viewport so CSS pixels and native hit-test coordinates agree.
+            document.addEventListener("DOMContentLoaded", () => {
+                const metas = Array.from(document.querySelectorAll('meta[name="viewport" i]'));
+                if (metas.length > 1) {
+                    const canonical = metas[0].cloneNode();
+                    for (const meta of metas) {
+                        meta.remove();
+                    }
+                    document.head.appendChild(canonical);
+                }
             });
             window.addEventListener("resize", geometryChanged);
             window.addEventListener("scroll", contentChanged, true);

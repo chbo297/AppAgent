@@ -64,17 +64,14 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 
 ## 安全区
 
-工作区页面铺满整屏（H5 背景与插槽都画到状态栏、刘海、横屏左右圆角和底部输入栏下面），四边被挡住的部分统一当安全区：
+H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 `insets` 和插槽的
+`safeAreaDidChange(_:)` 都表示系统边缘。输入栏和小球可移动，页面按需避让它们实际占用的矩形。
 
-- **组成**：系统安全区（顶部状态栏 / 刘海，横屏时左右，底部手势区）+ 底部输入栏。输入栏这段 =
-  展开态输入栏高度 + 面板 peek 拖拽条 + 宿主底部预留，按**静止的 peek 位置**算：拖面板、键盘弹起不改；
-  旋转、分屏、窗口改尺寸、输入栏长高、宿主预留变化才改。由 `AppAgentViewController` 布局时经
-  `AgentWorkspaceUI.setInputBarInset` 写进页面 VC 的 `additionalSafeAreaInsets.bottom`，UIKit 自动传给 H5 与插槽。
-- **H5**：页面声明 `viewport-fit=cover`，WebView 保持默认 `contentInsetAdjustmentBehavior`（`.never` 会让 env 全为 0），
-  `env(safe-area-inset-*)` 就是上面四边；`appagent:layout` 的 `detail.insets` 给同样数值。旋转后两者自动更新。
-- **插槽**：`AppAgentWorkspaceSlotView.safeAreaDidChange(_:)` 在挂上、尺寸或安全区变化时调用（调用时 frame 已是新尺寸），
-  视图自身 `safeAreaInsets` 也一致。背景类插槽（底图）照常铺满，可交互控件、视野适配与居中留在安全区内。
-- 左上角收起按钮在安全区左上角内 10 pt。
+## 浏览和返回
+
+- 原生入口 `ui.switchView(to:for:animated:)` 操作当前 UI 绑定的会话，输入栏在小球状态也能调用。目标 `.workspace` 展示当前工作区、将输入栏收成小球；`.chatPanel` 展开输入栏。原来的仅输入栏、半屏或全屏档位保存在 Session。
+- 模型用 `workspace(op: switch_view, target: workspace, trigger: button)` 给本轮的成功回复附原生「浏览」按钮。动作随轮次保存，指向该会话当前的内容，内容清空后按钮禁用。`trigger: now` 立即切换到 workspace 或 chatPanel。
+- H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换，读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
 
 ## 截图
 
@@ -145,16 +142,19 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 返回概览和 `live`（触摸模式、加载失败、页面脚本错误），模型据此修页面。
 
-## 页面 JS 约定（v2）
+## 页面 JS 约定（v3）
 
-v2（相对 v1）：页面铺满整屏，安全区经 `env(safe-area-inset-*)` 与 layout 的 `insets` 给出，底部含输入栏（见「安全区」）。
+v3 将系统安全区与实际遮挡分开。读取 `window.appAgent.workspace.layout` 或监听 `appagent:layout`。
+首个布局前为 null。快照包含 version、active、hasSlot、epoch、width、height、insets、inputMode 和 overlays。
+会话工作区的 inputMode 为 expanded 或 ball；宿主单独展示已保存的页面时，也可以用 hidden 表示 Agent UI 已隐藏。每个 overlay 有 kind 和 rect（x/y/width/height，H5 视口左上角起算的 CSS 像素）。
+旋转、移动或折叠时跟随原生更新；小球只占自己的矩形。SDK 统一使用 viewport-fit=cover 和单位缩放。
 
 模型写的页面只依赖下面这些接口。宿主若要在 AppAgent 之外运行保存下来的页面（例如百度地图的需求体验页），
 照这份约定实现同样的命名空间、原生回调和隔离规则；约定改动时升版本号并在 CHANGELOG 里写明，两边一起改。
 
 文档开始时注入：
 
-- `window.appAgent.workspace`：`state`、`setState(key, value|null)`、`setTouchRegions(regions)`、`useAutoTouchRegions()`；
+- `window.appAgent.workspace`：`layout`、`switchView(target)`、`state`、`setState(key, value|null)`、`setTouchRegions(regions)`、`useAutoTouchRegions()`；
   事件 `appagent:layout`（布局变化）、`appagent:state`（模型改了 state）。
 - `window.hostApp` 调宿主登记的页面动作（名单由 `workspaceCanPerformPageAction` 决定，不要求用户点击）：
   - `invoke(action, args)`：等宿主返回，Promise 给 `{ok, result|error}`。用于取信息，或要确认宿主真的执行了的动作。
@@ -165,11 +165,10 @@ v2（相对 v1）：页面铺满整屏，安全区经 `env(safe-area-inset-*)` �
 - `setState` 是纯数据写入，不依赖 active layout：非空 key 最多 256 UTF-8 字节，value 为 string/null；校验后立即发送，
   原生写文档绑定的 Session，不积攒隐藏期间的 pendingState。原生先提交 Session，再同步替换页面 state 并发 `appagent:state`，
   通知不自动回写原生；加载完成同步最新 Session state。已发出的消息不能撤回。
-- 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（epoch、active、hasSlot、width、height、
-  insets{top,right,bottom,left}）、
+- 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（version、epoch、active、hasSlot、width、height、insets、inputMode、overlays）、
   `window.__appAgentWorkspaceState(state)`、`window.__appAgentInvokeResult(callID, result)`。
 - 页面到原生的消息（`webkit.messageHandlers`，带 documentID）：`ready`、`setState`、`setTouchRegions`
-  （epoch、revision、viewport、mode、rects、polygons、blocks）、`invoke`、`send`、`error`。
+  （epoch、revision、viewport、mode、rects、polygons、blocks）、`switchView`（target、callID）、`invoke`、`send`、`error`。
 - 隔离：每份文档独立的内存 scheme origin、CSP（只允许本 origin 和 inline 脚本样式），非持久化数据存储，
   不加载远程页面和本地文件，不注入宿主的通用 JS 桥。实现见 `AppAgentWorkspaceBridgeScript`、
   `AppAgentWorkspaceSchemeHandler`、`AppAgentWorkspaceUIPolicy`。
@@ -179,7 +178,7 @@ v2（相对 v1）：页面铺满整屏，安全区经 `env(safe-area-inset-*)` �
 - **界面只跟当前会话**：渲染器只观察当前会话的数据变化；后台会话的数据变化不碰界面。
 - **门禁**：`ui.workspace.canAffectHostUI(sessionId:)`——所属 `AgentUI` 是显示中的前台 UI，该会话是它的当前会话，
   且会话在前台（见「会话与界面的状态」：对话面板可见，或工作区可见且页面已挂上）。
-  插槽视图写操作和宿主改界面的工具都用这条；`workspace` 工具本身只改会话数据，不过这条门禁。
+  插槽视图写操作和宿主改界面的工具都用这条；`workspace` 的数据操作只写所属会话，视图切换由 SDK 直接作用于绑定的界面。
 - **只显示会话的工作区**：不属于任何会话的页面（例如宿主保存的需求页）由宿主自己的页面展示，SDK 不提供借用容器的接口。
 - **每个 AgentUI 的每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(session:content:state:)`
   给哪个，离开前台或换成别的插槽时 `unbind()`，功能关闭或内存告警且没人在用时 `dispose()`。

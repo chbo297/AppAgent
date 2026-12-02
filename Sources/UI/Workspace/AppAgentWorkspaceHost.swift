@@ -19,7 +19,7 @@ import UIKit
 /// 切会话只换数据。SDK 负责把它铺满页面、决定触摸给 H5 还是给它。视图里画什么、怎么操作，是宿主自己的事。
 ///
 /// 安全区：插槽能画满整屏，但四边有一部分被挡住或不适合放内容——顶部状态栏 / 刘海、横屏时左右的刘海与圆角、
-/// 底部系统手势区加 AppAgent 输入栏。SDK 经 `safeAreaDidChange(_:)` 告诉插槽这四边各占多少；
+/// 底部系统手势区。SDK 经 `safeAreaDidChange(_:)` 告诉插槽这四边各占多少；
 /// 背景类内容（如底图）照常铺满，可交互控件、视野适配、居中都应留在安全区以内。
 @MainActor
 public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
@@ -45,8 +45,8 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 不再使用（功能关闭、内存告警）：释放视图占用的资源。
     func dispose()
 
-    /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区（状态栏、刘海、横屏左右、底部手势区）加底部输入栏。
-    /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏、输入栏长高）时调用，调用时视图 frame 已是新尺寸。默认不处理。
+    /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区（状态栏、刘海、横屏左右、底部手势区）。
+    /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏）时调用，调用时视图 frame 已是新尺寸。默认不处理。
     func safeAreaDidChange(_ insets: UIEdgeInsets)
 
     /// 截工作区（`screenshot target=workspace`）时这个插槽的画面。默认 nil：SDK 直接截视图本身，普通 UIKit 内容足够。

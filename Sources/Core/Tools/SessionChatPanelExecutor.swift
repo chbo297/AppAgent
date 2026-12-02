@@ -14,8 +14,7 @@ struct SessionChatPanelExecutor: ToolProtocol {
 
     let description = """
         Set how far this conversation's chat panel opens: collapsed (only the input bar), half or full. \
-        Use collapsed when the user should look at what is underneath (an App page or this conversation's \
-        workspace); open it again when there is important conversation content to show.
+        Use the workspace tool's switch_view operation to view the whole workspace and restore this detent later.
         """
     let parameters = Tool.Schema(
         properties: [

@@ -38,6 +38,7 @@ public struct ChatMessage {
     /// 由「总是显示思考过程」设置关闭时、组装器对 `.answered` 成功轮置位。报错 / 异常回合
     /// 不受影响（此值恒为 false），仍保留过程入口。cell 渲染时与 `shouldDisplayActivity`
     /// 取与：只有「结构上有内容可展示」且「未被本开关抑制」才显示过程区。
+    public var offersWorkspace = false
     public var suppressResolvedActivity: Bool
     /// 用户随这条提问发出的图片 / 文件（只有用户气泡才有）。
     public var attachments: [AIAgentMessage.Attachment]
@@ -70,6 +71,7 @@ public struct ChatMessage {
     /// 内容一致就保留旧 `id` 与行高缓存命中，不做全量重测。
     func hasEquivalentContent(to other: ChatMessage) -> Bool {
         role == other.role
+            && offersWorkspace == other.offersWorkspace
             && status == other.status
             && text == other.text
             && turnID == other.turnID

@@ -48,6 +48,7 @@ final class ChatMessageHeightCache {
         let role: ChatMessage.Role
         let status: ChatMessage.Status
         let text: String
+        let offersWorkspace: Bool
         let isActivityExpanded: Bool
         /// 决定整个过程区显隐（高度差可达上百 pt），必须进判等。
         let suppressResolvedActivity: Bool
@@ -56,6 +57,7 @@ final class ChatMessageHeightCache {
         let attachmentIDs: [String]
 
         init(_ message: ChatMessage) {
+            offersWorkspace = message.offersWorkspace
             role = message.role
             status = message.status
             text = message.text

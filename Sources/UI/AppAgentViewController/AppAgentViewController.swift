@@ -340,6 +340,7 @@ class AppAgentViewController: UIViewController {
 
     var workspaceAccessory: AppAgentNavigationAccessory? {
         didSet {
+            chatPanelView.listView.canBrowseWorkspace = workspaceAccessory != nil
             chatPanelView.navigationBar.workspaceAccessory = workspaceAccessory
             if workspaceAccessory?.isActive != oldValue?.isActive {
                 relayoutForHostReservedBottomChange()

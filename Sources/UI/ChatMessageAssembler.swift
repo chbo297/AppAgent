@@ -130,7 +130,7 @@ public enum ChatMessageAssembler {
             // 让结果显示在收起后的过程入口下方（用户手动展开过该轮的除外）。
             let autoExpandWhileStreaming = isStreamingTurn && !finalAnswerStarted
 
-            out.append(ChatMessage(
+            var reply = ChatMessage(
                 role: .assistant,
                 text: text,
                 status: status,
@@ -143,7 +143,9 @@ public enum ChatMessageAssembler {
                 isActivityExpanded: !collapsedTurnIDs.contains(turn.key)
                     && (autoExpandWhileStreaming || expandedTurnIDs.contains(turn.key)),
                 suppressResolvedActivity: suppressResolved
-            ))
+            )
+            reply.offersWorkspace = isAnsweredTurn && record?.offersWorkspace == true
+            out.append(reply)
         }
 
         return out

@@ -149,6 +149,29 @@ public final class AgentUI {
         viewController.switchSession(to: session.id)
     }
 
+    /// 将当前输入栏、小球和面板的可见遮挡转换到宿主网页视口坐标。
+    public func workspaceOverlays(in view: UIView) -> [[String: Any]] {
+        state.workspaceOverlays(in: view, from: viewController.viewIfLoaded?.window)
+    }
+
+    /// 切换当前会话的查看目标；原对话档位由会话继续持有。
+    public func switchView(to target: AppAgentViewTarget, for session: AISession, animated: Bool = true) throws {
+        guard Self.foreground === self, self.session === session else {
+            throw AppAgentViewSwitchError.notForeground
+        }
+        if target == .workspace {
+            try workspace.showForBrowsing(session)
+        }
+        let mode: ShowMode = target == .workspace ? .collapsed : .expanded
+        if target == .workspace, showMode == .expanded {
+            viewController.chatPanelView.listView.rememberWorkspaceReadingPosition()
+            viewController.inputBar.endEditing(true)
+        }
+        if showMode != mode {
+            setShowMode(mode, animated: animated)
+        }
+    }
+
     public func setShowMode(_ mode: ShowMode, animated: Bool = true) {
         storedShowMode = mode
         guard isVisible else {

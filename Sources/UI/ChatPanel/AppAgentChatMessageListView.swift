@@ -59,6 +59,47 @@ final class AppAgentChatMessageListView: UIView {
 
     private(set) var messages: [ChatMessage] = []
 
+    var onBrowseWorkspace: ((ChatMessage) -> Void)?
+    var canBrowseWorkspace = false {
+        didSet {
+            guard canBrowseWorkspace != oldValue else {
+                return
+            }
+            for case let cell as ChatMessageCell in tableView.visibleCells {
+                cell.browseButton.isEnabled = canBrowseWorkspace
+            }
+        }
+    }
+
+    private var workspaceReadingPosition: (row: ChatRowIdentity, offset: CGFloat)?
+
+    func rememberWorkspaceReadingPosition() {
+        guard let first = tableView.indexPathsForVisibleRows?.min(), messages.indices.contains(first.row) else {
+            return
+        }
+        workspaceReadingPosition = (ChatRowIdentity(messages[first.row]),
+                                    tableView.contentOffset.y - tableView.rectForRow(at: first).minY)
+    }
+
+    func restoreWorkspaceReadingPosition() {
+        guard let position = workspaceReadingPosition else {
+            return
+        }
+        workspaceReadingPosition = nil
+        guard let row = messages.firstIndex(where: { message in
+            ChatRowIdentity(message) == position.row
+        }) else {
+            return
+        }
+        pendingScrollToBottomAnimated = nil
+        pendingScrollTraceSource = nil
+        pendingScrollSyncMode = nil
+        tableView.layoutIfNeeded()
+        let top = tableView.rectForRow(at: IndexPath(row: row, section: 0)).minY + position.offset
+        tableView.setContentOffset(CGPoint(x: 0, y: max(-tableView.adjustedContentInset.top,
+                                                        min(tableView.bo_maximumContentOffsetY, top))), animated: false)
+    }
+
     /// 用户点了某条消息的过程区折叠行之后回调，带上切换后的那条消息。
     /// 宿主（ViewController）用它把展开态同步到自己的快照与「已展开的轮次」集合里，
     /// 否则下一次整体重建就把用户点开的过程区又折回去了。
@@ -159,6 +200,7 @@ final class AppAgentChatMessageListView: UIView {
             reloadTableData()
         }
         if messages.isEmpty {
+            workspaceReadingPosition = nil
             pendingScrollToBottomAnimated = nil
             pendingScrollTraceSource = nil
             pendingScrollSyncMode = nil
@@ -322,6 +364,10 @@ final class AppAgentChatMessageListView: UIView {
         let identity = ChatRowIdentity(message)
         cell.onActivityDetailPositionChanged = { [weak self] position in
             self?.activityDetailPositions[identity] = position
+        }
+        cell.browseButton.isEnabled = canBrowseWorkspace
+        cell.onBrowseWorkspace = { [weak self] in
+            self?.onBrowseWorkspace?(message)
         }
         cell.configure(with: message, activityDetailPosition: activityDetailPositions[identity])
     }

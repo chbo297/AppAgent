@@ -575,6 +575,21 @@ public final class AISession: @unchecked Sendable {
         }
     }
 
+    func offerWorkspaceForCurrentTurn() -> Bool {
+        guard let runID = AIAgentTurnRecord.executingRunID, !Task.isCancelled else {
+            return false
+        }
+        let id = currentTurnID
+        return $turnRecords.mutate { records in
+            guard var record = records[id], record.runID == runID, !record.isFinished else {
+                return false
+            }
+            record.offersWorkspace = true
+            records[id] = record
+            return true
+        }
+    }
+
     /// 推进阶段。记录已经有终局了就不再动它（终局是不可逆的）。
     func advanceTurnStage(turnID: Int, stage: AIAgentRunStage, modelRef: String? = nil, runID: UUID? = nil) {
         $turnRecords.mutate {
