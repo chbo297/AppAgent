@@ -144,6 +144,65 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertNil(controller.onNavigationAccessoryTapped)
     }
 
+    func testOpeningHostPageWaitsForReceiptAndPreservesChatDetent() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host actions require an active application")
+        }
+        let agent = AIAgent(id: "workspace-navigation", profile: .init(autoPersist: false, registerBuiltInTools: false),
+                            sessionStorage: InMemorySessionStorage())
+        let session = await agent.createSession()
+        session.setChatPanel(.half)
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = "<main>workspace</main>"
+        }
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), showMode: .collapsed)
+        let host = WorkspaceActionHost()
+        ui.workspace.configure(host: host)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady
+        }
+        let web = try webView(page)
+        _ = try await evaluate("window.hostApp.invoke('refused', {}).then(r => window.reason = r.error); null", on: web)
+        var reason: String?
+        for _ in 0..<100 {
+            reason = try await evaluate("window.reason", on: web)
+            if reason != nil {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(reason, "destination unavailable")
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertTrue(container.currentChild === page)
+        ui.setShowMode(.expanded, animated: false)
+        let send = """
+            window.hostApp.send('open', {
+                parameters: {
+                    navigate: true
+                }
+            });
+            null
+            """
+        _ = try await evaluate(send, on: web)
+        try await waitUntil {
+            !session.workspace.isShown
+        }
+        XCTAssertEqual(host.calls, ["refused", "open"])
+        XCTAssertEqual(host.lastParams?["parameters"]?["navigate"], .bool(true))
+        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertEqual(session.chatPanel, .half)
+    }
+
     func testNewDocumentDoesNotWaitForOldInvoke() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Host actions require an active application")
@@ -233,6 +292,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
 @MainActor
 private final class WorkspaceActionHost: AppAgentWorkspaceHost {
     var calls: [String] = []
+    var lastParams: JSONValue?
     var pending: CheckedContinuation<Tool.Output, Never>?
 
     func workspaceIsEnabled() -> Bool {
@@ -244,11 +304,15 @@ private final class WorkspaceActionHost: AppAgentWorkspaceHost {
     }
 
     func workspacePageActionHidesWorkspace(_ name: String) -> Bool {
-        false
+        name == "refused" || name == "open"
     }
 
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output {
+        lastParams = params
         calls.append(name)
+        if name == "refused" {
+            return .error("destination unavailable")
+        }
         if name == "slow" {
             return await withCheckedContinuation { continuation in
                 pending = continuation

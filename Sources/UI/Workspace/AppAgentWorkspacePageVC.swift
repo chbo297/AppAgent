@@ -100,6 +100,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     /// 页面眼里的状态：页面自己写的先记在这里，回写的数据再到达时不重复通知页面。
     private var pageState: [String: String] = [:]
+    private var presentationRevision = 0
     private var isWorkspaceActive = false
     private(set) var isPageReady = false
 
@@ -380,6 +381,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard active != isWorkspaceActive else {
             return
         }
+        presentationRevision &+= 1
         isWorkspaceActive = active
         webView?.isUserInteractionEnabled = active
         if !active {
@@ -645,15 +647,12 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         return workspace?.isEnabled == true && workspace?.canAffectHostUI(session: session) == true
     }
 
-    /// `invoke` 等宿主返回的上限；超时回失败并放开「同一时间只跑一个」。`send` 不等返回，不受它限制。
+    /// 等待宿主回执的上限。超时后迟到的回执不能再切换界面。
     private static let pageActionTimeout: UInt64 = 12_000_000_000
 
-    /// 页面调宿主动作，两种：
-    /// - `invoke`：等宿主返回，结果回填给页面的 Promise。用于取信息，或要确认宿主真的执行了的动作。同一时间一个。
-    /// - `send`：单向发出，不等结果、不占「同一时间一个」，宿主失败也不回页面。
-    /// 哪些动作可调、名字怎么解析、要不要先收起工作区都由宿主决定。
+    /// invoke 等回执；send 不回 JS。需要让出界面的动作也等宿主受理，避免失败时露出宿主首页。
     private func handlePageAction(_ body: [String: Any], waitsForResult: Bool) {
-        let callID = Self.integer(body["callID"])
+        let callID = waitsForResult ? Self.integer(body["callID"]) : nil
         if waitsForResult, callID == nil {
             return
         }
@@ -665,10 +664,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
 
-        if waitsForResult, actionInFlight {
-            reject("another invoke is running")
-            return
-        }
         guard let name = body["tool"] as? String, let host,
               host.workspaceIsEnabled(), host.workspaceCanPerformPageAction(name) else {
             reject("\(kind) tool is not allowed on this page")
@@ -688,63 +683,71 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         let documentID = schemeHandler?.documentID
-        if host.workspacePageActionHidesWorkspace(name) {
-            onCollapse?()
-        }
-        guard waitsForResult, let callID else {
-            Task { @MainActor [weak self, weak host] in
-                guard let self, let host, self.canStartPageAction(
-                    name, host: host, session: actionSession, documentID: documentID
-                ) else {
-                    return
-                }
-                _ = await host.workspacePerformPageAction(name, params: params)
-            }
+        let revision = presentationRevision
+        let revealsHost = host.workspacePageActionHidesWorkspace(name)
+        let tracksReceipt = waitsForResult || revealsHost
+        if tracksReceipt && actionInFlight {
+            reject("another page action is running")
             return
         }
-        actionInFlight = true
-        actionToken &+= 1
+        if tracksReceipt {
+            actionInFlight = true
+            actionToken &+= 1
+        }
         let token = actionToken
-        Task { @MainActor [weak self, weak host] in
-            guard let self else {
+        var timeoutTask: Task<Void, Never>?
+        func complete(_ output: Tool.Output) {
+            if tracksReceipt {
+                guard actionInFlight, token == actionToken else {
+                    return
+                }
+                actionInFlight = false
+                timeoutTask?.cancel()
+                timeoutTask = nil
+            }
+            guard documentID == schemeHandler?.documentID else {
                 return
             }
-            guard let host, self.canStartPageAction(
-                name, host: host, session: actionSession, documentID: documentID
-            ) else {
-                self.finishPageAction(token: token, documentID: documentID, callID: callID,
-                                      output: .error("workspace is no longer active"))
+            if let callID {
+                deliverInvokeResult(callID: callID, output: output)
+            }
+            let canChangePresentation = presentationRevision == revision && isWorkspaceActive
+                && self.session === actionSession && self.host === host && canHandleBridgeMessage()
+            if case .error(let message) = output {
+                Logger.warning("AppAgentWorkspace", "page \(kind) \(name) failed: \(Logger.redactDiagnostic(message).prefix(256))")
+                if revealsHost, callID == nil, canChangePresentation, viewIfLoaded?.window != nil,
+                   presentedViewController == nil {
+                    let alert = UIAlertController(title: "未能打开页面", message: message, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "好", style: .default))
+                    present(alert, animated: true)
+                }
+                return
+            }
+            Logger.info("AppAgentWorkspace", "page \(kind) \(name) accepted by host")
+            if revealsHost, canChangePresentation {
+                workspace?.revealHostInterface()
+            }
+        }
+        Task { @MainActor in
+            guard presentationRevision == revision, isWorkspaceActive,
+                  self.session === actionSession, self.host === host, documentID == schemeHandler?.documentID,
+                  canHandleBridgeMessage(), host.workspaceIsEnabled(), host.workspaceCanPerformPageAction(name) else {
+                complete(.error("workspace is no longer active"))
                 return
             }
             let output = await host.workspacePerformPageAction(name, params: params)
-            self.finishPageAction(token: token, documentID: documentID, callID: callID, output: output)
+            complete(output)
         }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: Self.pageActionTimeout)
-            self?.finishPageAction(token: token, documentID: documentID, callID: callID,
-                                   output: .error("invoke timed out after 12 s"))
+        if tracksReceipt {
+            timeoutTask = Task { @MainActor in
+                do {
+                    try await Task.sleep(nanoseconds: Self.pageActionTimeout)
+                } catch {
+                    return
+                }
+                complete(.error("no host response within 12 s"))
+            }
         }
-    }
-
-    /// 从 JS 消息排队到 MainActor 执行前重验所属 Session/文档/宿主，避免隐藏或换会话后才启动动作。
-    /// 动作主动收起工作区不改变会话内容的前台资格，已开始的异步动作由宿主负责后续门禁。
-    private func canStartPageAction(_ name: String, host: AppAgentWorkspaceHost,
-                                    session: AISession, documentID: String?) -> Bool {
-        self.session === session && self.host === host && documentID != nil
-            && schemeHandler?.documentID == documentID && canHandleBridgeMessage()
-            && host.workspaceIsEnabled() && host.workspaceCanPerformPageAction(name)
-    }
-
-    /// 宿主返回或超时，先到的那个生效。结果只回给发起调用的那份文档，页面已重载就不回。
-    private func finishPageAction(token: Int, documentID: String?, callID: Int, output: Tool.Output) {
-        guard actionInFlight, token == actionToken else {
-            return
-        }
-        actionInFlight = false
-        guard documentID != nil, documentID == schemeHandler?.documentID else {
-            return
-        }
-        deliverInvokeResult(callID: callID, output: output)
     }
 
     private func deliverInvokeResult(callID: Int, output: Tool.Output) {

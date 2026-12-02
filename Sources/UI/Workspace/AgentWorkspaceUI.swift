@@ -508,6 +508,12 @@ public final class AgentWorkspaceUI: NSObject {
         render()
     }
 
+    /// 宿主受理了会打开页面的动作，给原生页面让出工作区和对话界面。
+    func revealHostInterface() {
+        collapseFromPage()
+        chatViewController?.uiOwner?.setShowMode(.collapsed)
+    }
+
     /// 顶栏开关：当前会话的工作区有内容时才出现，亮暗表示是否显示。
     func updateAccessory() {
         guard let chatViewController, chatViewController.isViewLoaded else {

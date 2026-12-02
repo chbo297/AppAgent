@@ -74,7 +74,7 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// 页面能否调用这个宿主动作。`invoke` 和 `send` 共用这份名单。
     func workspaceCanPerformPageAction(_ name: String) -> Bool
 
-    /// 执行这个动作前是否先收起工作区，让 App 页面露出来（如打开页面、算路）。
+    /// 这个动作是否需要露出宿主界面（如打开页面）。工作区在宿主受理后收起，并将对话界面收成小球。
     /// 取信息这类不改界面的动作返回 false，页面保持显示。默认 true。
     func workspacePageActionHidesWorkspace(_ name: String) -> Bool
 

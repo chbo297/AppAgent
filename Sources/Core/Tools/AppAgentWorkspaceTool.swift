@@ -318,8 +318,8 @@ extension AppAgentWorkspaceTool {
           One call runs at a time; no answer within 12 s resolves {ok: false}.
         - window.hostApp.send(name, args) fires the action without waiting and returns true once sent (false for
           bad arguments). Use it when the page does not need the outcome.
-        - Either may be called at any time, not only from a tap. Actions that open App pages hide the workspace
-          first so the App page shows.
+        - Either may be called at any time, not only from a tap. For a button that opens an App page, use invoke and show its
+          error inline on failure. When the App accepts the action the SDK reveals the App and folds chat into the ball.
 
         DEMOS
         - Use sample data only when the user explicitly asks for a prototype or demo. Label each sample on its
