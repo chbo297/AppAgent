@@ -32,6 +32,15 @@ final class AppAgentKeyboardObserver {
     /// 键盘遮挡高度变化时回调（主线程）。height 为键盘与 referenceView 的相交高度。
     var onChange: (@MainActor (_ height: CGFloat, _ animation: Animation) -> Void)?
 
+    enum Presentation {
+        case hidden
+        case showing
+        case shown
+    }
+
+    private(set) var presentation: Presentation = .hidden
+    var onDidShow: (() -> Void)?
+
     private(set) var keyboardHeight: CGFloat = 0
 
     private weak var referenceView: UIView?
@@ -44,6 +53,28 @@ final class AppAgentKeyboardObserver {
             name: UIResponder.keyboardWillChangeFrameNotification,
             object: nil
         )
+        for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
+                     UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(handlePresentation(_:)), name: name, object: nil
+            )
+        }
+    }
+
+    @objc private func handlePresentation(_ notification: Notification) {
+        if let screen = notification.object as? UIScreen, let window = referenceView?.window,
+           screen !== window.screen {
+            return
+        }
+        switch notification.name {
+        case UIResponder.keyboardWillShowNotification:
+            presentation = .showing
+        case UIResponder.keyboardDidShowNotification:
+            presentation = .shown
+            onDidShow?()
+        default:
+            presentation = .hidden
+        }
     }
 
     @objc private func handleKeyboardWillChangeFrame(_ notification: Notification) {

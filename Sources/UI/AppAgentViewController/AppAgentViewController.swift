@@ -262,8 +262,7 @@ class AppAgentViewController: UIViewController {
     /// 当前归档 UI 操作的 generation；agent 换绑立即失效，不取消已进入存储的写入。
     var archiveOperationToken: UUID?
     var observedKeyboardHeight: CGFloat = 0
-    var observedKeyboardAnimation: AppAgentKeyboardObserver.Animation?
-    /// 从加号面板切到键盘：面板留在原位托着输入栏，等键盘升起再在键盘动画里撤掉。
+    /// 从加号面板切到键盘：面板留在原位托着输入栏，等键盘完全展开再淡出。
     /// 值是这次等待的身份，超时回调只认自己那一次。
     var attachmentPanelKeyboardHandoff: UUID?
     var hasLaidOutInputBar = false
@@ -381,9 +380,12 @@ class AppAgentViewController: UIViewController {
         shouldInputBarAvoidKeyboard ? observedKeyboardHeight : 0
     }
 
-    /// 附件面板展示时，输入栏最多避让到面板默认高度。面板开始淡出时，输入栏改为跟随键盘。
+    /// 交接期间输入栏跟随正在升起的键盘，附件面板仍停在原位。
     var inputBarBottomAvoidanceHeight: CGFloat {
-        attachmentPanelCoordinator.avoidsInputBar
+        if attachmentPanelKeyboardHandoff != nil, effectiveKeyboardHeight > 0 {
+            return effectiveKeyboardHeight
+        }
+        return attachmentPanelCoordinator.avoidsInputBar
             ? attachmentPanelCoordinator.inputBarAvoidanceHeight
             : effectiveKeyboardHeight
     }

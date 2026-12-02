@@ -244,8 +244,8 @@ SDK 从不申请权限。
 - **下滑收起与键盘共用一个手势**：附件面板也是输入态。输入栏原有的「下滑收键盘 / 上滑弹键盘」统一按
   `isInInputState`（键盘弹着或面板展开）判断，下滑走 `endInputState()`：面板展开就收起面板，键盘弹着就收键盘。
   面板展开时上滑不会再去唤起键盘。回归见 `testSwipeDownOnInputBarEndsAttachmentInputState`。
-- **点输入框切回键盘**：按下输入框即开始淡化附件面板，取消触摸时恢复。进入编辑后输入栏随键盘移到新位置，面板留在原位继续淡出。动画完成后隐藏面板、把拖拽高度归零并释放相册缓存。
-  键盘通知先于编辑回调时复用已收到的动画参数；缺少通知或时长为零时使用 0.25 秒淡出。淡出期间再次打开，保留新面板。
+- **点输入框切回键盘**：输入栏跟随键盘上移。附件面板保持原位置和不透明，收到系统 `keyboardDidShow` 后用 0.2 秒淡出，结束后隐藏、复位并释放相册缓存。
+  外接键盘没有软键盘展开事件时走同样时长的淡出。交接中重新打开附件会取消这次收起。
   Mac Catalyst 没有软键盘，加号改成系统菜单。
 - **选了一格先收面板再弹选择器**：`inputBar(_:didSelectAttachmentSource:)` 之前 inputBar 已经收起面板并让出焦点。
   图片用 PHPicker（`selectionLimit` = 剩余张数，无需相册权限），文件用 `UIDocumentPickerViewController(asCopy:)`，
@@ -272,9 +272,6 @@ SDK 从不申请权限。
   缓存在面板上（`cachedAlbums`），收起相册列表不清、再展开直接用；面板关闭时清掉（`discardAlbumCache`），晚到的读取结果按代号丢弃。
   只缓存相册摘要，不缓存照片。标题栏开始收回（往下拉）就收起相册列表；每次重新展开面板回到「所有照片」。
   数据在 `AppAgentRecentPhotos.fetchAlbums()` / `fetchPhotos(in:)`。
-- **外层只写 bounds 和 center，不写 frame**：切回键盘时外层带着下沉的 transform 在做动画，键盘升起又会触发控制器布局。
-  这时给带 transform 的视图写 frame，UIKit 会把 center 反向挪掉整段下沉距离，表现是面板先跳上去、再随键盘动画往下走。
-  回归见 `testLayoutDuringDismissDoesNotShiftPanelContainer`。
 - **附件条在 bar 最上面一行**：`expandedHeight(forWidth:)` 在原高度上加一行缩略图（含叉的外伸），单行草稿也因此长高；
   输入区与按钮排在它下面，按钮仍贴底。附件条左边与最左侧圆形按钮对齐、横跨整条 bar。resize 收窄时附件区和多行一样线性让出。缩略图 72pt；
   图片不满 4 张时最后一张右边有个加号格，点它直接弹相册，选满后隐藏。

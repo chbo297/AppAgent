@@ -10,7 +10,7 @@
 //  面板拉得更高时直接盖住输入栏；低于默认高度时输入栏跟着往下，退到原位就停，面板继续往下收到 0。
 //  高于默认高度时面板内部换布局（列表上移、标题栏露出、固定行淡出），见 `AppAgentAttachmentPanelView.setHeaderReveal`。
 //  收起时面板底色不透明，靠近收起档只淡出里面的内容，停在收起档才把面板移除。
-//  切回键盘是另一条路：整块面板（含底色）跟着键盘的动画淡到全透明，见 `dismissAlongsideKeyboard`。
+//  切回键盘是另一条路：整块面板（含底色）在键盘完全展开后淡出，见 `dismissAfterKeyboardPresentation`。
 //
 
 #if canImport(UIKit)
@@ -256,7 +256,6 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
             dragScrollView.scroll(toDisplayHeight: start, animated: false)
             updatePanelAlpha()
         }
-        prepareKeyboardFade(false)
         dragScrollView.isUserInteractionEnabled = true
         dragScrollView.scroll(
             toDisplayHeight: geometry.defaultHeight,
@@ -297,29 +296,8 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
         )
     }
 
-    /// 系统键盘盖在宿主窗口之上。手指按下时先淡去一部分，让照片和按钮在键盘覆盖前就可见地变淡。
-    func prepareKeyboardFade(_ preparing: Bool) {
-        guard avoidsInputBar, !isCollapseCommitted else {
-            return
-        }
-        let alpha: CGFloat = preparing ? 0.35 : 1
-        guard containerView.alpha != alpha else {
-            return
-        }
-        UIView.animate(
-            withDuration: 0.18,
-            delay: 0,
-            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.containerView.alpha = alpha
-        }
-    }
-
-    /// 面板留在当前展示高度淡出，输入栏同时跟随键盘。透明度动画完成后再复位拖拽高度。
-    func dismissAlongsideKeyboard(
-        _ animation: AppAgentKeyboardObserver.Animation,
-        alongside: @escaping () -> Void
-    ) {
+    /// 键盘展开后，面板留在原位独立淡出，结束时再归零展示高度。
+    func dismissAfterKeyboardPresentation() {
         guard avoidsInputBar else {
             return
         }
@@ -327,12 +305,11 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
         keyboardDismissal = dismissal
         dragScrollView.isUserInteractionEnabled = false
         UIView.animate(
-            withDuration: animation.duration > 0 ? animation.duration : 0.25,
+            withDuration: 0.2,
             delay: 0,
-            options: animation.options.union(.beginFromCurrentState),
+            options: [.curveEaseOut, .beginFromCurrentState, .overrideInheritedDuration, .overrideInheritedCurve],
             animations: {
                 self.containerView.alpha = 0
-                alongside()
             },
             completion: { [weak self] _ in
                 guard let self, self.keyboardDismissal == dismissal else {

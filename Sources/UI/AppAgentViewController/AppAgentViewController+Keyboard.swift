@@ -14,6 +14,9 @@ extension AppAgentViewController {
         observer.onChange = { [weak self] height, animation in
             self?.handleKeyboardHeightChange(height: height, animation: animation)
         }
+        observer.onDidShow = { [weak self] in
+            self?.finishAttachmentPanelKeyboardHandoff()
+        }
         keyboardObserver = observer
     }
 
@@ -23,17 +26,9 @@ extension AppAgentViewController {
     ) {
         let oldEffectiveKeyboardHeight = inputBarBottomAvoidanceHeight
         observedKeyboardHeight = height
-        observedKeyboardAnimation = height > 0 ? animation : nil
         // iPad 可以保留输入焦点并收起软键盘；键盘与附件互切时仍属于同一次输入。
         if shouldInputBarAvoidKeyboard {
             chatPanelCoordinator.setInputActive(height > 0 || inputBar.isShowingAttachmentPanel)
-        }
-        if attachmentPanelKeyboardHandoff != nil, effectiveKeyboardHeight > 0 {
-            // 从加号面板切回键盘：键盘到了才撤面板，和输入栏一起走键盘的曲线。
-            ambientKeyboardAnimation = AppAgentUIAnimation(duration: animation.duration, options: animation.options)
-            finishAttachmentPanelKeyboardHandoff(animation: animation)
-            ambientKeyboardAnimation = nil
-            return
         }
         let newEffectiveKeyboardHeight = inputBarBottomAvoidanceHeight
 

@@ -85,6 +85,9 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
         logInputBarDelegate("didChangeTextInputFocus isFocused=\(isFocused)")
         if isFocused, bar.isShowingAttachmentPanel {
             beginAttachmentPanelKeyboardHandoff()
+        } else if !isFocused, attachmentPanelKeyboardHandoff != nil {
+            attachmentPanelKeyboardHandoff = nil
+            attachmentPanelCoordinator.collapse(animated: true)
         }
         chatPanelCoordinator.setInputActive(isFocused || bar.isShowingAttachmentPanel)
         layoutInputBar(reason: .keyboard)

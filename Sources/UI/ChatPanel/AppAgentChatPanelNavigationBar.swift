@@ -190,7 +190,7 @@ final class AppAgentChatPanelNavigationBar: UIView {
 
         configure(
             sessionSettingsButton,
-            symbolName: "gearshape",
+            symbolName: "ellipsis",
             accessibilityLabel: "会话设置",
             action: #selector(didTapSessionSettingsButton)
         )

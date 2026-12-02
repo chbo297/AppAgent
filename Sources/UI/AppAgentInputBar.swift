@@ -391,9 +391,6 @@ public final class AppAgentInputBar: UIView {
 
     public weak var delegate: AppAgentInputBarDelegate?
 
-    /// 附件面板打开时，按下文字输入区就开始淡出；未进入编辑的触摸结束后恢复。
-    var onAttachmentKeyboardPressChanged: ((Bool) -> Void)?
-
     // MARK: - Subviews
 
     public let menuButton = AppAgentMenuButton()
@@ -456,7 +453,7 @@ public final class AppAgentInputBar: UIView {
         return press
     }()
 
-    /// 观察输入栏触摸的开始与结束，驱动语音预热和附件面板切到键盘前的淡出。
+    /// 观察输入栏触摸的开始与结束，驱动语音预热。
     private lazy var inputTouchProbe: AppAgentTouchProbeGestureRecognizer = {
         let probe = AppAgentTouchProbeGestureRecognizer()
         probe.cancelsTouchesInView = false
@@ -464,22 +461,10 @@ public final class AppAgentInputBar: UIView {
         probe.delaysTouchesEnded = false
         probe.delegate = self
         probe.onTouchDown = { [weak self] touch in
-            guard let self else {
-                return
-            }
-            if self.isShowingAttachmentPanel, self.isTouch(touch, insideViewHierarchyOf: self.textView) {
-                self.onAttachmentKeyboardPressChanged?(true)
-            }
-            self.handleVoiceProbeTouchDown(touch)
+            self?.handleVoiceProbeTouchDown(touch)
         }
         probe.onTouchUp = { [weak self] in
-            guard let self else {
-                return
-            }
-            if self.isShowingAttachmentPanel, !self.textView.isFirstResponder {
-                self.onAttachmentKeyboardPressChanged?(false)
-            }
-            self.handleVoiceProbeTouchUp()
+            self?.handleVoiceProbeTouchUp()
         }
         return probe
     }()
@@ -1309,7 +1294,7 @@ public final class AppAgentInputBar: UIView {
         textView.resignFirstResponder()
     }
 
-    /// 退出附件输入态。切回键盘时，开始编辑的回调先通知控制器随键盘淡出面板。
+    /// 退出附件输入态。切回键盘时，开始编辑时登记交接，键盘完全展开后淡出面板。
     public func hideAttachmentPanel(showKeyboard: Bool) {
         if showKeyboard, !textView.isFirstResponder {
             textView.becomeFirstResponder()

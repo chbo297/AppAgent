@@ -17,9 +17,6 @@ extension AppAgentViewController {
     func setupAttachmentPanel() {
         let coordinator = attachmentPanelCoordinator
         view.insertSubview(coordinator.containerView, aboveSubview: inputBar)
-        inputBar.onAttachmentKeyboardPressChanged = { [weak coordinator] pressed in
-            coordinator?.prepareKeyboardFade(pressed)
-        }
         coordinator.panelView.sourceRowView.onSelect = { [weak self] source in
             self?.inputBar.selectAttachmentSource(source)
         }
@@ -71,18 +68,19 @@ extension AppAgentViewController {
 
     /// 文字输入开始时登记交接。键盘通知可能先于或晚于编辑回调。
     func beginAttachmentPanelKeyboardHandoff() {
-        attachmentPanelCoordinator.prepareKeyboardFade(true)
         let handoff = UUID()
         attachmentPanelKeyboardHandoff = handoff
-        if observedKeyboardHeight > 0 {
-            finishAttachmentPanelKeyboardHandoff(animation: observedKeyboardAnimation)
+        if keyboardObserver?.presentation == .shown {
+            finishAttachmentPanelKeyboardHandoff()
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.attachmentPanelKeyboardHandoffTimeout) { [weak self] in
-            guard let self, self.attachmentPanelKeyboardHandoff == handoff else {
+            // 外接键盘可能没有系统键盘展示通知。已开始的软键盘动画始终等 didShow。
+            guard let self, self.attachmentPanelKeyboardHandoff == handoff,
+                  self.keyboardObserver?.presentation == .hidden, self.observedKeyboardHeight == 0 else {
                 return
             }
-            self.finishAttachmentPanelKeyboardHandoff(animation: nil)
+            self.finishAttachmentPanelKeyboardHandoff()
         }
     }
 
@@ -177,16 +175,13 @@ extension AppAgentViewController {
         present(alert, animated: true)
     }
 
-    /// 随键盘淡出；外接键盘或零时长通知使用短淡出。
-    func finishAttachmentPanelKeyboardHandoff(animation: AppAgentKeyboardObserver.Animation?) {
+    func finishAttachmentPanelKeyboardHandoff() {
         guard attachmentPanelKeyboardHandoff != nil else {
             return
         }
         attachmentPanelKeyboardHandoff = nil
-        let fade = animation ?? .init(duration: 0.25, options: .curveEaseOut)
-        attachmentPanelCoordinator.dismissAlongsideKeyboard(fade) { [weak self] in
-            self?.layoutInputBar(reason: .keyboard)
-        }
+        attachmentPanelCoordinator.dismissAfterKeyboardPresentation()
+        layoutInputBar(reason: .keyboard)
     }
 }
 

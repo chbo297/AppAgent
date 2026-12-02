@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Changed
-- 对话面板旋转时同步更新嵌入面板尺寸、消息列表视口和当前档位的展示高度。键盘与附件输入期间只保留收起和半屏两档，进入输入态时保留当前展示高度。附件切到文字输入时随键盘淡出，动画完成后再收起。附件面板默认最多占可用高度的一半，横屏上拉时功能行渐隐并露出相册标题栏。
+- 对话面板旋转时同步更新嵌入面板尺寸、消息列表视口和当前档位的展示高度。键盘与附件输入期间只保留收起和半屏两档，进入输入态时保留当前展示高度。附件切到文字输入后保持可见，待键盘完全展开再用 0.2 秒淡出并收起。附件面板默认最多占可用高度的一半，横屏上拉时功能行渐隐并露出相册标题栏。
 - 附件选择面板与对话面板共用宽屏限宽布局，旋转和分屏时照片网格随面板宽度重排。
 - 输入栏收成小球时只有对话面板淡出，工作区不再跟着淡出消失：它按会话数据继续显示，用户点工作区左上角的收起按钮才收起。
   对话面板收起、只剩工作区展开时会话仍在前台，`canAffectHostUI` 随之成立。
@@ -35,8 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   点固定行也不收面板；上拉时露出带叉的标题栏，点叉回到默认高度。标题栏中间是相册下拉，可切换「所有照片」、系统相册与用户相册；
   相册列表后台读取、点开立即展开（0.2 秒从上往下），本次面板展示期间缓存相册摘要。
   面板顶边和输入栏底边之间留 8pt 空隙（默认高度减掉这 8pt，输入栏位置不变）。输入栏去掉 1pt 边框，只保留外阴影。
-  点输入框切回键盘时，整块面板按键盘的时长和曲线从不透明淡到全透明（键盘是半透明的，垫在后面等升完再移除会看到它突然消失），
-  顶边同步移到键盘顶边，键盘时长走完才移除。
+  点输入框切回键盘时，输入栏随键盘移动，附件面板在键盘展开后淡出。
   `AppAgentInputBarDelegate` 新增 `inputBar(_:didToggleRecentPhoto:selected:)`、`inputBarDidChangeAttachments(_:)`、
   `inputBar(_:didChangeAttachmentPanelVisibility:)`（均有默认空实现）；
   `AppAgentOccludingArea.Kind` 新增 `.attachmentPanel`、`AppAgentUIChangeReason` 新增 `.attachmentPanel`；

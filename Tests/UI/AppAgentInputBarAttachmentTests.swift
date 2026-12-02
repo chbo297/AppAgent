@@ -275,7 +275,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         XCTAssertEqual(viewController.inputBar.frame.maxY, restingMaxY, accuracy: 0.5, "下拉收起后输入栏回到原位")
     }
 
-    func testTextPressDimsVisibleAttachmentsAndCancelledPressRestoresThem() throws {
+    func testAttachmentsStayOpaqueUntilKeyboardDidShow() async throws {
         let controller = AppAgentViewController()
         controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         controller.view.layoutIfNeeded()
@@ -283,34 +283,32 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let coordinator = controller.attachmentPanelCoordinator
         bar.showAttachmentPanel()
         let height = coordinator.displayHeight
-        let press = try XCTUnwrap(bar.onAttachmentKeyboardPressChanged)
-        press(true)
-        XCTAssertGreaterThan(coordinator.containerView.alpha, 0)
-        XCTAssertLessThan(coordinator.containerView.alpha, 1)
-        XCTAssertEqual(coordinator.displayHeight, height)
-        XCTAssertTrue(coordinator.panelView.collectionView.isDescendant(of: coordinator.containerView))
-        press(false)
+        bar.textViewDidBeginEditing(bar.textView)
+        NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+        controller.handleKeyboardHeightChange(height: 300, animation: .init(duration: 1, options: []))
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertNotNil(controller.attachmentPanelKeyboardHandoff)
         XCTAssertEqual(coordinator.containerView.alpha, 1)
-        XCTAssertTrue(coordinator.avoidsInputBar)
+        XCTAssertFalse(coordinator.containerView.isHidden)
+        XCTAssertEqual(coordinator.displayHeight, height)
+        NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+        XCTAssertNil(controller.attachmentPanelKeyboardHandoff)
+        XCTAssertEqual(coordinator.containerView.alpha, 0)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(coordinator.containerView.isHidden)
+        XCTAssertEqual(coordinator.displayHeight, 0, accuracy: 0.5)
     }
 
-    func testKeyboardNotificationBeforeEditingStillFadesThenCollapsesAttachments() async throws {
+    func testKeyboardDidShowBeforeFocusStartsFadeOnEditing() {
         let controller = AppAgentViewController()
         controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         controller.view.layoutIfNeeded()
-        let bar = controller.inputBar
-        let coordinator = controller.attachmentPanelCoordinator
-        bar.showAttachmentPanel()
-        let originalHeight = coordinator.displayHeight
-        XCTAssertGreaterThan(originalHeight, 0)
-        controller.handleKeyboardHeightChange(height: 300, animation: .init(duration: 0.12, options: []))
-        bar.textViewDidBeginEditing(bar.textView)
+        controller.inputBar.showAttachmentPanel()
+        NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+        XCTAssertEqual(controller.attachmentPanelCoordinator.containerView.alpha, 1)
+        controller.inputBar.textViewDidBeginEditing(controller.inputBar.textView)
         XCTAssertNil(controller.attachmentPanelKeyboardHandoff)
-        XCTAssertFalse(coordinator.avoidsInputBar)
-        XCTAssertEqual(coordinator.containerView.alpha, 0)
-        try await Task.sleep(nanoseconds: 250_000_000)
-        XCTAssertTrue(coordinator.containerView.isHidden)
-        XCTAssertEqual(coordinator.displayHeight, 0, accuracy: 0.5)
+        XCTAssertEqual(controller.attachmentPanelCoordinator.containerView.alpha, 0)
     }
 
     func testReopeningAttachmentsDuringKeyboardFadeKeepsNewPanelVisible() async throws {
@@ -318,10 +316,9 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         coordinator.updateLayout(frame: bounds, safeAreaInsets: .zero, scale: 3)
         coordinator.present(animated: false, startHeight: 0)
-        coordinator.dismissAlongsideKeyboard(.init(duration: 0.1, options: [])) {
-        }
+        coordinator.dismissAfterKeyboardPresentation()
         coordinator.present(animated: false, startHeight: 0)
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(coordinator.avoidsInputBar)
         XCTAssertFalse(coordinator.containerView.isHidden)
         XCTAssertEqual(coordinator.containerView.alpha, 1)
