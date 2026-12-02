@@ -334,6 +334,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         guard !isBusy else { return }
 
         // 开始时仅把已选项置前；完成后再按本次实测耗时排序，避免逐条回包时列表跳动。
+        cancelRowReorderIfNeeded()
         sortModelRows(byLatency: false)
         setBusy(true)
         let generation = UUID()
@@ -345,6 +346,7 @@ public final class AppAgentSettingsViewController: UIViewController {
                 do {
                     let candidates = try await discover(settings)
                     guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
+                    self.cancelRowReorderIfNeeded()
                     self.mergeCandidates(candidates)
                     self.tableView.reloadData()
                 } catch {
@@ -359,6 +361,7 @@ public final class AppAgentSettingsViewController: UIViewController {
             guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
             await self.testAllRows(settings: settings, generation: generation)
             guard !Task.isCancelled, self.probeGeneration == generation else { return }
+            self.cancelRowReorderIfNeeded()
             self.sortModelRows(byLatency: true)
             self.probeTask = nil
             self.setBusy(false)
@@ -380,6 +383,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         generation: UUID
     ) async {
         guard !modelRows.isEmpty else { return }
+        cancelRowReorderIfNeeded()
         for index in modelRows.indices { modelRows[index].probe = .testing }
         tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
 
@@ -405,6 +409,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func applyAvailability(_ result: AppAgentModelAvailability) {
+        cancelRowReorderIfNeeded()
         guard let index = modelRows.firstIndex(where: { $0.candidate == result.candidate }) else { return }
         modelRows[index].probe = result.isAvailable
             ? .available(result.firstTokenLatency)
@@ -423,7 +428,18 @@ public final class AppAgentSettingsViewController: UIViewController {
         } else {
             apiKeyField.rightView = apiKeyControls
         }
+        cancelRowReorderIfNeeded()
         tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+    }
+
+    /// 探查结果异步回来时用户可能正拖着某行：先退出再进入编辑态结束这次拖拽，再刷新列表。
+    /// 拖拽未提交时刷新会让 UIKit 对同一行既保留拖拽动画又插入新行而崩溃。
+    private func cancelRowReorderIfNeeded() {
+        guard tableView.hasUncommittedUpdates else {
+            return
+        }
+        tableView.setEditing(false, animated: false)
+        tableView.setEditing(true, animated: false)
     }
 
     /// 已选项保持用户优先级；其余可用项按首 token 耗时升序，缺少耗时或失败项置后。

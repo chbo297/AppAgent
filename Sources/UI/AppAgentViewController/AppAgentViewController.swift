@@ -32,6 +32,39 @@ class AppAgentViewController: UIViewController {
         allowsUIUpdates && (uiOwner == nil || !inputBar.isCollapsed)
     }
 
+    /// App 处于 active。界面层四个绑定状态之一（见 `uiBinding`），由这里统一观察，工作区不再另记一份。
+    private(set) var isApplicationActive = UIApplication.shared.applicationState == .active
+
+    override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+        observeApplicationActivity()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        observeApplicationActivity()
+    }
+
+    private func observeApplicationActivity() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(applicationWillResignActive),
+                           name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(applicationDidBecomeActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func applicationWillResignActive() {
+        isApplicationActive = false
+        syncSessionUIBinding()
+        workspace?.applicationActivityDidChange()
+    }
+
+    @objc private func applicationDidBecomeActive() {
+        isApplicationActive = true
+        syncSessionUIBinding()
+        workspace?.applicationActivityDidChange()
+    }
+
     // MARK: - Public API
 
     /// 是否打印 inputBar delegate 调试日志；默认关闭，避免拖拽和语音手势 changed 阶段产生高频控制台 I/O。
@@ -45,6 +78,7 @@ class AppAgentViewController: UIViewController {
                     oldValue?.session(id: currentSessionId)?.uiState.onChange = nil
                 }
                 detachStreamConsumer()
+                releaseSessionUIBinding(boundSession)
                 boundSession = nil
                 // 旧 agent 的请求不结束、不替用户拍板：只是不再由这块面板展示，回到 presenter 挂着，
                 // 等能展示那个会话的面板（或换绑回来）再贴出来。
@@ -122,7 +156,10 @@ class AppAgentViewController: UIViewController {
             currentSession?.uiState.onChange = nil
         }
         currentSessionId = sessionId
+        releaseSessionUIBinding(boundSession)
         boundSession = selected
+        // 会话一绑定，它的对话面板和工作区就同时绑定在这套界面上，各自的展开状态随后由界面同步。
+        syncSessionUIBinding()
         _ = agent?.recordSelectedSession(selected)
         onSessionSelected?(selected)
         // 展开态是「这个会话里用户点开了哪些轮」，换会话就不再适用。
@@ -177,10 +214,12 @@ class AppAgentViewController: UIViewController {
 
     public let inputBar = AppAgentInputBar()
     let voiceInputOverlayView = AppAgentVoiceInputOverlayView()
-    /// 会话内容（对话面板 + 工作区）的容器，在 inputBar 之下；收起成小球时整体淡出。
+    /// 会话内容（对话面板 + 工作区）的容器，在 inputBar 之下；收起成小球时只有面板淡出，工作区不动。
     let sessionContainer = AppAgentSessionContainerView()
     let chatPanelContainer = AppAgentChatPanelContainerView()
     let chatPanelCoordinator = AppAgentChatPanelCoordinator()
+    /// 加号面板：和输入栏同级、盖在输入栏之上，自带 BODragScroll 拖拽容器。
+    let attachmentPanelCoordinator = AppAgentAttachmentPanelCoordinator()
 
     /// 决策请求的登记处。进程内一份（`.shared`），等待挂在它那里，面板只负责展示；
     /// 面板释放后请求继续等，下一个面板 attach 时接着展示。测试可注入独立实例。
@@ -210,6 +249,9 @@ class AppAgentViewController: UIViewController {
     /// 后面，不能覆盖掉前一个（那会把它的 continuation 永远挂住）。
     var pendingDecisions: [String: [AppAgentPendingDecision]] = [:]
     var currentStreamTask: Task<Void, Never>?
+    /// 过程区刷新节流：思考 token 每个都会发通知，整行重建与测高至多每 `runActivityRefreshInterval` 一次。
+    var lastRunActivityRefresh: TimeInterval = 0
+    var isRunActivityRefreshScheduled = false
     /// 当前消费者的身份。面板不再展示那一轮时只换掉它，旧消费者在下一个事件上自己退出。
     var streamConsumerToken: UUID?
     /// 用户已经按过停止的那一轮（会话 id + turnID）。
@@ -220,6 +262,10 @@ class AppAgentViewController: UIViewController {
     /// 当前归档 UI 操作的 generation；agent 换绑立即失效，不取消已进入存储的写入。
     var archiveOperationToken: UUID?
     var observedKeyboardHeight: CGFloat = 0
+    var observedKeyboardAnimation: AppAgentKeyboardObserver.Animation?
+    /// 从加号面板切到键盘：面板留在原位托着输入栏，等键盘升起再在键盘动画里撤掉。
+    /// 值是这次等待的身份，超时回调只认自己那一次。
+    var attachmentPanelKeyboardHandoff: UUID?
     var hasLaidOutInputBar = false
     var isDraggingExpandedInputBar = false
     var isDraggingCollapsedInputBar = false
@@ -307,6 +353,9 @@ class AppAgentViewController: UIViewController {
     /// 注册不加载图标；菜单打开后固定当次快照，修改数组仅影响下次展示。赋值 [] 清空。
     public var quickActions: [AppAgentQuickAction] = []
 
+    /// 是否在快捷操作最远端固定加入 AppAgent 设置入口；宿主关掉后由它自己决定设置入口放不放、放哪里。
+    var includesSettingsQuickAction = true
+
     /// inputBar 布局偏好的持久化存储；frame 策略本身在 AppAgentInputBarFramePolicy。
     let inputBarLayoutStore: AppAgentInputBarLayoutStoring = AppAgentUserDefaultsInputBarLayoutStore()
 
@@ -324,8 +373,19 @@ class AppAgentViewController: UIViewController {
     /// 打开选择器时所在的会话；异步读完回来时会话变了就丢弃，不放进别的会话。
     var attachmentPickSessionId: String?
 
+    /// 加号面板里勾选的照片 → 对应的附件 id，按勾选顺序。附件还在读图时值为 nil。
+    /// 面板的勾和编号都从这里来；附件被点叉移除或发送后清空时，对应的勾自动消失。
+    var recentPhotoSelections: [(photoID: String, attachmentID: String?)] = []
+
     var effectiveKeyboardHeight: CGFloat {
         shouldInputBarAvoidKeyboard ? observedKeyboardHeight : 0
+    }
+
+    /// 附件面板展示时，输入栏最多避让到面板默认高度。面板开始淡出时，输入栏改为跟随键盘。
+    var inputBarBottomAvoidanceHeight: CGFloat {
+        attachmentPanelCoordinator.avoidsInputBar
+            ? attachmentPanelCoordinator.inputBarAvoidanceHeight
+            : effectiveKeyboardHeight
     }
 
     var shouldInputBarAvoidKeyboard: Bool {
@@ -350,6 +410,7 @@ class AppAgentViewController: UIViewController {
         loadPersistedInputBarLayout()
         setupInputBar()
         setupChatPanel()
+        setupAttachmentPanel()
         setupSessionSidebar()
         setupVoiceInputOverlay()
         setupKeyboardObservers()
@@ -498,6 +559,7 @@ class AppAgentViewController: UIViewController {
 
     override public func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutAttachmentPanel()
         layoutInputBar(reason: .layout)
         layoutChatPanel()
         sessionSidebarView.bo_setFrame(view.bounds)

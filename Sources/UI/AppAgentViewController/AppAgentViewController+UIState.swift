@@ -22,10 +22,54 @@ extension AppAgentViewController {
         currentUIState(reason: .layout, animation: .immediate)
     }
 
+    /// 当前会话此刻和这套界面的绑定状态，按实况现算。四个状态的唯一来源：界面显示、对话面板展开、
+    /// 工作区展开、App active。`syncSessionUIBinding()` 把它写进绑定的会话（`AISession.uiBinding`）。
+    var uiBinding: SessionUIBinding {
+        SessionUIBinding(
+            isUIVisible: isUIVisible,
+            isChatPanelExpanded: !isChatPanelCollapsed,
+            isWorkspaceExpanded: workspace?.isExpanded ?? false,
+            isApplicationActive: isApplicationActive
+        )
+    }
+
+    /// 对话界面整体在显示（含收成小球）。不为读状态而加载视图。
+    private var isUIVisible: Bool {
+        uiOwner?.isVisible ?? (viewIfLoaded?.window.map { window in
+            !window.isHidden
+        } ?? false)
+    }
+
+    /// 输入栏收成了小球（对话面板随之收起）。界面隐藏时是下次显示的样子。
+    private var isChatPanelCollapsed: Bool {
+        uiOwner.map { owner in
+            owner.showMode == .collapsed
+        } ?? inputBar.isCollapsed
+    }
+
+    /// 把绑定状态写进当前会话。只有前台界面能接管别的界面已绑定的会话；后台界面只更新自己写的那份。
+    func syncSessionUIBinding() {
+        guard let session = currentSession else {
+            return
+        }
+        session.setUIBinding(uiBinding, owner: ObjectIdentifier(self), takesOver: allowsUIUpdates)
+    }
+
+    /// 会话不再绑定在这套界面上（切走、换 agent、界面卸载）。
+    func releaseSessionUIBinding(_ session: AISession?) {
+        session?.clearUIBinding(owner: ObjectIdentifier(self))
+    }
+
+    /// 工作区展开 / 收起，或当前会话的工作区内容变了：同步会话的绑定状态并报给宿主。
+    func workspaceExpansionDidChange() {
+        notifyUIStateChangeIfNeeded(reason: .workspace)
+    }
+
     func notifyUIStateChangeIfNeeded(
         reason: AppAgentUIChangeReason,
         animation: AppAgentUIAnimation = .immediate
     ) {
+        syncSessionUIBinding()
         guard uiDelegate != nil || workspace != nil, isViewLoaded else {
             return
         }
@@ -54,11 +98,10 @@ extension AppAgentViewController {
             // 键盘那条路把 `layoutInputBar` 包在键盘自己的动画块里跑，inputBar 侧拿到的是
             // `.immediate`；真正的时长和曲线只有 ambient 那份记得住，宿主要靠它才能同速。
             animation: ambientKeyboardAnimation ?? animation,
-            isWindowVisible: uiOwner?.isVisible ?? (view.window != nil && !isHidden),
-            isInputBarCollapsed: uiOwner.map { owner in
-                owner.showMode == .collapsed
-            } ?? inputBar.isCollapsed,
-            keyboardHeight: isHidden ? 0 : effectiveKeyboardHeight,
+            isWindowVisible: isUIVisible,
+            isInputBarCollapsed: isChatPanelCollapsed,
+            isWorkspaceExpanded: workspace?.isExpanded ?? false,
+            keyboardHeight: isHidden ? 0 : inputBarBottomAvoidanceHeight,
             areas: isHidden ? [] : currentOccludingAreas()
         )
     }
@@ -84,6 +127,15 @@ extension AppAgentViewController {
         appendOccludingArea(&areas, kind: .sessionSidebar, source: sessionSidebarView)
         appendOccludingArea(&areas, kind: .voiceInputOverlay, source: voiceInputOverlayView)
         appendOccludingArea(&areas, kind: .decisionCard, source: chatPanelView.decisionCard)
+        if let frame = attachmentPanelCoordinator.visibleFrame {
+            areas.append(
+                AppAgentOccludingArea(
+                    kind: .attachmentPanel,
+                    frame: uiCoordinateSpace.convert(frame, from: view),
+                    opacity: 1
+                )
+            )
+        }
         return areas
     }
 
@@ -128,6 +180,7 @@ extension AppAgentUIState {
     func hasSameGeometry(as other: AppAgentUIState) -> Bool {
         isWindowVisible == other.isWindowVisible
             && isInputBarCollapsed == other.isInputBarCollapsed
+            && isWorkspaceExpanded == other.isWorkspaceExpanded
             && abs(keyboardHeight - other.keyboardHeight) < 0.5
             && areas == other.areas
     }

@@ -24,8 +24,35 @@ final class AppAgentChatPanelCoordinator: NSObject {
     /// 当前 displayHeight 映射出的业务档位，用于尺寸变化时保持语义位置。
     private var displayDetent: AppAgentChatPanelDetent = .half
 
+    private struct LayoutInputs: Equatable {
+        let hostSize: CGSize
+        let safeAreaInsets: UIEdgeInsets
+        let expandedInputBarWidth: CGFloat?
+        let inputBarHeight: CGFloat
+        let hostReservedBottomHeight: CGFloat
+
+        func geometry(for viewportSize: CGSize) -> AppAgentChatPanelGeometry? {
+            let size = viewportSize.width > 0 && viewportSize.height > 0 ? viewportSize : hostSize
+            return AppAgentChatPanelGeometry(
+                bounds: CGRect(origin: .zero, size: size),
+                safeAreaInsets: safeAreaInsets,
+                expandedInputBarWidth: expandedInputBarWidth,
+                inputBarHeight: inputBarHeight,
+                hostReservedBottomHeight: hostReservedBottomHeight
+            )
+        }
+    }
+
+    private var layoutInputs: LayoutInputs?
     private var geometry: AppAgentChatPanelGeometry?
+    private var sizedViewport: CGSize?
+    private var alignedDetent: AppAgentChatPanelDetent?
     private var pendingLayoutDetent: AppAgentChatPanelDetent?
+    private var isInputActive = false
+
+    // BODragScroll 同时用末档计算 UIScrollView 的滚动边界。高于半屏时先保留这段行程，
+    // 松手目标已经限制为半屏，实际滑到半屏后才缩短滚动边界。
+    private var preservesUpperScrollRange = false
     private var wasFullyCollapsed = false
     private var automaticRevealID: UUID?
 
@@ -48,6 +75,13 @@ final class AppAgentChatPanelCoordinator: NSObject {
     override init() {
         super.init()
 
+        panelView.onPanelSizeChanged = { [weak self] in
+            guard let self else {
+                return
+            }
+            // 旋转后展示高度可能相同，此时控件不会发 didChangeDisplayHeight。
+            self.applyDisplayHeightState(self.dragScrollView.displayHeight)
+        }
         panelView.listView.scrollTrace.panelContext = { [weak self] in
             guard let self else { return "released" }
             let drag = self.dragScrollView
@@ -80,7 +114,7 @@ final class AppAgentChatPanelCoordinator: NSObject {
 
     /// 根据 ViewController 最新环境更新 host、固定面板尺寸和 detent。
     ///
-    /// 键盘不参与：键盘只让宿主把整个 ChatPanel 容器上移，面板几何与展示高度全程不变。
+    /// 键盘高度只用于容器上移。输入态决定哪些档位可用，各档高度仍由窗口几何计算。
     ///
     /// **不在这里写 `dragScrollView.frame`**：画布 frame 的唯一 writer 是
     /// `AppAgentChatPanelContainerView`（目标值见 `AppAgentChatPanelContainerLayout.dragScrollFrame`）。
@@ -88,64 +122,80 @@ final class AppAgentChatPanelCoordinator: NSObject {
     func updateLayout(
         bounds: CGRect,
         safeAreaInsets: UIEdgeInsets,
+        expandedInputBarWidth: CGFloat? = nil,
         inputBarHeight: CGFloat = AppAgentInputBarMetrics.barHeight,
         hostReservedBottomHeight: CGFloat = 0
     ) {
-        guard let newGeometry = AppAgentChatPanelGeometry(
-            bounds: bounds,
+        guard bounds.width > 0, bounds.height > 0 else {
+            return
+        }
+        let inputs = LayoutInputs(
+            hostSize: bounds.size,
             safeAreaInsets: safeAreaInsets,
+            expandedInputBarWidth: expandedInputBarWidth,
             inputBarHeight: inputBarHeight,
             hostReservedBottomHeight: hostReservedBottomHeight
-        ) else { return }
-
-        guard geometry != newGeometry else {
+        )
+        guard inputs != layoutInputs else {
             applyDisplayHeightState(dragScrollView.displayHeight)
             return
         }
-
-        let isFirstGeometry = geometry == nil
-        // 静止停在 peek 时 peek 高度变了（宿主底部预留高度、输入栏高度）要跟着落到新的 peek，
-        // 否则 BODragScroll 保留旧展示高度，面板比输入栏高出一截。拖拽、减速中不打断。
-        let restsAtPeek = geometry.map { oldGeometry in
-            abs(oldGeometry.peekHeight - newGeometry.peekHeight) > 0.5
-                && abs(dragScrollView.displayHeight - oldGeometry.peekHeight) <= 0.5
-                && !dragScrollView.isDragging
-                && !dragScrollView.isDecelerating
-        } ?? false
-        geometry = newGeometry
-        updateLatestReplyInitialHeight(for: newGeometry)
-        if isFirstGeometry {
-            // 首次布局前若业务已经调用 move(to:)，保留该请求；否则默认停在 half。
-            pendingLayoutDetent = pendingLayoutDetent ?? displayDetent
-        }
-        // 后续旋转/分屏不写 pending detent；provider 保留 BODragScroll 提供的实时高度，
-        // 避免把进行中的拖拽或动画量化到最近档位。
-        dragScrollView.minimumDisplayHeight = newGeometry.peekHeight
-        dragScrollView.detentHeights = newGeometry.detentHeights
+        pendingLayoutDetent = pendingLayoutDetent ?? restingDetent
+        layoutInputs = inputs
 
         if dragScrollView.panelView == nil {
-            // provider、configuration 和 detent 必须先就绪，最后赋 panelView 才能得到正确首次布局。
+            // 首次挂载也经过 sizeFor，在同一轮设置档位和面板尺寸。
             dragScrollView.panelView = panelView
         } else {
             dragScrollView.invalidatePanelLayout()
         }
 
         dragScrollView.setNeedsLayout()
-        dragScrollView.layoutIfNeeded()
-        if restsAtPeek {
-            // 不用 BODragScroll 自带动画：调用方若在 UIView 动画块里，这次写入与输入栏共用同一条曲线。
-            dragScrollView.scroll(toDisplayHeight: newGeometry.peekHeight, animated: false)
+        // 容器随后会设置新画布。旧画布上的滚动边界可能夹掉新档位，等画布到位再消费它。
+        if dragScrollView.bounds.size == bounds.size || dragScrollView.bounds.size == .zero {
+            dragScrollView.layoutIfNeeded()
+            applyDisplayHeightState(dragScrollView.displayHeight)
         }
-        applyDisplayHeightState(dragScrollView.displayHeight)
+    }
+
+    /// 只认实际停靠的档位。拖动途中或停在两档之间时，尺寸回调沿用控件给出的实时高度。
+    private var restingDetent: AppAgentChatPanelDetent? {
+        guard moveTarget == nil, !dragScrollView.isTracking, !dragScrollView.isDragging,
+              !dragScrollView.isDecelerating, !dragScrollView.isAnimatingDisplayHeight else {
+            return nil
+        }
+        return alignedDetent
+    }
+
+    private func updateAvailableDetents(_ geometry: AppAgentChatPanelGeometry) {
+        let maximumHeight = isInputActive && !preservesUpperScrollRange ? geometry.halfHeight : geometry.maximumDisplayHeight
+        let heights = geometry.detentHeights.filter { height in
+            height <= maximumHeight
+        }
+        if dragScrollView.detentHeights != heights {
+            dragScrollView.detentHeights = heights
+        }
+    }
+
+    func setInputActive(_ active: Bool) {
+        guard active != isInputActive else {
+            return
+        }
+        isInputActive = active
+        if let geometry {
+            preservesUpperScrollRange = active && dragScrollView.displayHeight > geometry.halfHeight + 0.5
+            updateAvailableDetents(geometry)
+        }
     }
 
     /// 由业务主动移动到指定档位；运动细节和中途打断全部交给 BODragScroll。
     func move(
-        to detent: AppAgentChatPanelDetent,
+        to requestedDetent: AppAgentChatPanelDetent,
         animated: Bool,
         preservingReplyHeight: Bool = false,
         source: String = #function
     ) {
+        let detent: AppAgentChatPanelDetent = isInputActive && requestedDetent == .full ? .half : requestedDetent
         // 新消息自动展开不是重新浏览；标记跨越滚动动画，直到第一帧真正离开 peek。
         let revealID = preservingReplyHeight && detent != .peek ? UUID() : nil
         automaticRevealID = revealID
@@ -157,6 +207,9 @@ final class AppAgentChatPanelCoordinator: NSObject {
             return
         }
 
+        if pendingLayoutDetent != nil {
+            pendingLayoutDetent = detent
+        }
         let moveID = UUID()
         moveTarget = (moveID, detent)
         dragScrollView.scroll(
@@ -198,7 +251,15 @@ final class AppAgentChatPanelCoordinator: NSObject {
         syncMode: AppAgentChatMessageListView.VisibleAreaSyncMode = .normal,
         source: String = #function
     ) {
-        guard let geometry, displayHeight > 0 else { return }
+        guard pendingLayoutDetent == nil, sizedViewport == dragScrollView.bounds.size,
+              let geometry, panelView.bounds.size == geometry.panelSize, displayHeight > 0 else {
+            return
+        }
+
+        if preservesUpperScrollRange && displayHeight <= geometry.halfHeight + 0.5 {
+            preservesUpperScrollRange = false
+            updateAvailableDetents(geometry)
+        }
 
         let isFullyCollapsed = displayHeight <= geometry.peekHeight + 0.5
         let isRevealing = wasFullyCollapsed && !isFullyCollapsed
@@ -228,8 +289,9 @@ final class AppAgentChatPanelCoordinator: NSObject {
         let clampedDisplayHeight = geometry.clampedDisplayHeight(displayHeight)
         displayDetent = geometry.nearestDetent(
             to: clampedDisplayHeight,
-            preferredDetent: displayDetent
+            preferredDetent: moveTarget?.detent ?? displayDetent
         )
+        alignedDetent = abs(displayHeight - geometry.height(for: displayDetent)) <= 0.5 ? displayDetent : nil
         if dragScrollView.isDragging {
             // 用户接手，程序化移动的目标作废。
             moveTarget = nil
@@ -311,21 +373,43 @@ final class AppAgentChatPanelCoordinator: NSObject {
 extension AppAgentChatPanelCoordinator: BODragScrollBehaviorProvider {
     func dragScrollView(
         _ dragScrollView: BODragScrollView,
+        adjustTargetContentOffset targetContentOffset: inout CGPoint,
+        velocity: CGPoint
+    ) {
+        guard preservesUpperScrollRange, let geometry else {
+            return
+        }
+        let halfOffset = dragScrollView.contentOffset.y + geometry.halfHeight - dragScrollView.displayHeight
+        targetContentOffset.y = min(targetContentOffset.y, halfOffset)
+    }
+
+    func dragScrollView(
+        _ dragScrollView: BODragScrollView,
         sizeFor panelView: UIView,
         firstLayout: Bool,
         proposedDisplayHeight: inout CGFloat
     ) -> CGSize? {
-        guard panelView === self.panelView, let geometry else { return nil }
-
-        if let pendingLayoutDetent {
-            proposedDisplayHeight = geometry.height(for: pendingLayoutDetent)
-            self.pendingLayoutDetent = nil
-        } else if firstLayout {
-            proposedDisplayHeight = geometry.halfHeight
-        } else {
-            proposedDisplayHeight = geometry.clampedDisplayHeight(proposedDisplayHeight)
+        guard panelView === self.panelView,
+              let newGeometry = layoutInputs?.geometry(for: dragScrollView.bounds.size) else {
+            return nil
         }
-        return geometry.panelSize
+
+        // 先按上次已应用的几何识别停靠档，再按本次画布尺寸计算它的新高度。
+        let detent = pendingLayoutDetent ?? (firstLayout ? .half : restingDetent)
+        sizedViewport = dragScrollView.bounds.size
+        pendingLayoutDetent = nil
+        if geometry != newGeometry {
+            geometry = newGeometry
+            dragScrollView.minimumDisplayHeight = newGeometry.peekHeight
+            updateAvailableDetents(newGeometry)
+            updateLatestReplyInitialHeight(for: newGeometry)
+        }
+        if let detent {
+            proposedDisplayHeight = newGeometry.height(for: detent)
+        } else {
+            proposedDisplayHeight = newGeometry.clampedDisplayHeight(proposedDisplayHeight)
+        }
+        return newGeometry.panelSize
     }
 }
 

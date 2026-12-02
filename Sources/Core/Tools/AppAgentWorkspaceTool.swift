@@ -17,9 +17,14 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     /// 这个插槽放的是什么、内容用哪个工具操作，一两句话。
     public let summary: String
 
-    public init(name: String, summary: String) {
+    /// 这个插槽显示时，盖在上面的 H5 该怎么设计（布局、交互、与插槽视图的配合）。
+    /// 随 workspace 使用手册一起交给模型；nil 表示没有额外要求。
+    public let designGuide: String?
+
+    public init(name: String, summary: String, designGuide: String? = nil) {
         self.name = name
         self.summary = summary
+        self.designGuide = designGuide
     }
 }
 
@@ -59,9 +64,16 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         }
         self.description = description
         slotNames = slots.map(\.name)
-        usageGuide = hostGuide.map { guide in
-            Self.guide + "\n\n" + guide
-        } ?? Self.guide
+        var guide = Self.guide
+        for slot in slots {
+            if let design = slot.designGuide, !design.isEmpty {
+                guide += "\n\nH5 OVER SLOT \(slot.name) (follow when that slot is shown)\n" + design
+            }
+        }
+        if let hostGuide {
+            guide += "\n\n" + hostGuide
+        }
+        usageGuide = guide
         parameters = Tool.Schema(properties: [
             "op": .string(description: "read / write / edit / delete / set_state / clear change the H5 page; "
                           + "show / hide change what is visible.", enumValues: Self.operations),
@@ -284,6 +296,9 @@ extension AppAgentWorkspaceTool {
           show its own workspace; it appears when that conversation is on screen. onScreen in a result says
           whether the page is on screen now; live then reports touch, loadFailure and scriptErrors.
         - To let the user look at the page, collapse the chat panel with session op chat_panel state collapsed.
+        - The workspace sits above the App's windows and below the chat panel. To check it, call screenshot with
+          target workspace once after show (it includes the slot view); target app never shows the workspace.
+          When it looks right, reply to the user.
 
         FILES
         - index.html is the entry (at most 1 MiB); other css, js, json or svg files by relative path (each at

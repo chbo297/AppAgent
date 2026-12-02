@@ -9,6 +9,10 @@ iOS/macOS AIAgent SDK，为应用提供嵌入式 AI AIAgent 能力。Core 零第
 > `Sources/Core/HostCapability/` 放的是宿主能力的**协议 + 默认实现 + 装配**（运行时内省 / 热修复 / 网页内省），
 > 通用；`Sources/Core/Model/EndpointProviderFactory.swift` 按端点参数造 Provider，也不绑定任何宿主配置类型。
 
+## 开发与同步
+
+日常开发和修复直接在 GitHub 主库完成，再将同一提交的源码、测试和文档同步到发布镜像。镜像中发现的改进先合入主库。校验同步结果时，单独保留发布渠道所需的打包清单和依赖配置。
+
 ## 构建 & 测试
 
 ```bash
@@ -209,6 +213,9 @@ AGENTS.md 只留**跨模块、违反就出事**的约定和导航。下面每份
   → `docs/TurnLifecycle.md`
 - **Session 是数据，UI 是 UI**：数据随时写入所属 Session，不受前后台或显隐影响；共享 UI 只绑定展示，
   Bridge 不维护第二份业务真源，前台门禁只保护实际 UI 操作。→ `docs/Workspace.md`
+- **对话面板和工作区各自展开 / 收起**：会话绑定在界面上时两者同时绑定，但收成小球只收对话面板，工作区可单独留在前台。
+  绑定 / 界面显示 / 面板展开 / 工作区展开 / App active 只记在 `AISession.uiBinding`（由 `AppAgentViewController` 唯一写入），
+  别处不另存副本。→ `docs/Workspace.md`「会话与界面的状态」
 - **会话创建归 Core**：启动准备与默认选中归 Core，UI 不提供 newSession；`ui.session` 只读，`setSession` 必须是同 Agent 的精确 active 顶层实例。
   `hide` 不停 run / 删数据，隐藏时改 ShowMode 不唤起；工作区开关只管 UI。→ `docs/UICustomization.md`
 - **wire 层（`AIAgentMessage`）≠ 展示层（`ChatMessage`）**，归属只认 Core 打的 `turnID`，不靠位置猜；

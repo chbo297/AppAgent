@@ -5,7 +5,7 @@
 //  工作区数据属于会话（`AISession.workspace`），这里只负责把**当前会话**的那份显示出来：
 //  每个 AgentUI 延迟创建并保留一个容器、一个页面，每个插槽名一个视图；切会话只换数据。
 //  容器放在对话界面的会话容器里（`AppAgentSessionContainerView`，对话面板之下），不进宿主的界面层级；
-//  输入栏收成小球时随会话内容一起收起。
+//  输入栏收成小球时只有对话面板收起，工作区按会话数据继续显示，用户点它的收起按钮才收起。
 //  后台会话改自己的数据不触发任何界面变化，等它成为当前会话时才按数据刷新。
 //
 //  纯 H5 零配置可用。可选宿主扩展经 `AgentUI.workspace.configure(host:)` 提供。
@@ -104,10 +104,10 @@ public final class AgentWorkspaceUI: NSObject {
     /// 每个插槽名一个视图，第一次需要时向宿主要，切会话只 bind 新数据。
     private var slotViews: [String: any AppAgentWorkspaceSlotView] = [:]
 
-    /// 会话内容（对话面板 + 工作区）可见：对话界面在显示，且输入栏不是收起的小球。
-    private var sessionContentVisible = false
-    private var applicationIsActive = UIApplication.shared.applicationState == .active
     private var isObserving = false
+
+    /// 上一次报给对话界面的工作区展开状态；变了才让对话界面同步会话的绑定状态。
+    private var reportedExpanded = false
 
     /// 底部输入栏在系统底部安全区之上占的高度，由对话界面每次布局时给出；页面延迟创建时补上。
     private var inputBarInset: CGFloat = 0
@@ -120,6 +120,10 @@ public final class AgentWorkspaceUI: NSObject {
         // Core 的 workspace 工具只经这个 hook 拿前台实况（Core 不引用 UI，唯一回接点）。
         AppAgentWorkspaceTool.liveReporter = { session in
             AgentWorkspaceUI.active?.liveReport(session: session)
+        }
+        // screenshot target=workspace 同理：只截正在前台的那个会话的工作区。
+        ScreenshotTool.workspaceCapturer = { session, maxPixelWidth in
+            await AgentWorkspaceUI.active?.captureImage(session: session, maxPixelWidth: maxPixelWidth)
         }
         chatViewController.workspace = self
         chatViewController.onWorkspaceTapped = { [weak self] in
@@ -209,16 +213,24 @@ public final class AgentWorkspaceUI: NSObject {
 
     // MARK: - 给宿主和工具用的前台信息
 
-    /// 同步门禁：该会话是当前会话，会话内容可见（输入栏未收成小球），且 App 在前台。
-    /// 检查与界面写入须在同一 MainActor 执行段内，中间不能 await。不看工作区开关，宿主改界面的工具也用它。
-    public func canAffectHostUI(sessionId: String) -> Bool {
-        guard Self.active === self, chatViewController?.allowsUIUpdates == true, applicationIsActive,
-              UIApplication.shared.applicationState == .active,
-              !sessionId.isEmpty,
-              currentSession()?.id == sessionId else {
+    /// 当前会话的工作区处于展开状态：会话要显示工作区、有可显示的内容、工作区功能开着。
+    /// 只看会话数据和开关，不看对话面板是否收成小球；界面隐藏时表示下次显示时的样子。
+    /// 用户点收起按钮、顶栏开关或模型 `workspace hide` 才会变成 false。
+    var isExpanded: Bool {
+        guard !isTornDown, isEnabled, let session = currentSession() else {
             return false
         }
-        return sessionContentVisible
+        return session.workspace.isShown && hasDisplayableContent(session.workspace)
+    }
+
+    /// 同步门禁：该会话是当前会话且在前台（`SessionUIBinding.isForeground`）——对话面板展开，
+    /// 或对话面板收成小球但工作区正在显示。检查与界面写入须在同一 MainActor 执行段内，中间不能 await。
+    /// 不看工作区开关，宿主改界面的工具也用它。
+    public func canAffectHostUI(sessionId: String) -> Bool {
+        guard let binding = foregroundBinding(sessionId: sessionId) else {
+            return false
+        }
+        return binding.isChatPanelVisible || (binding.isWorkspaceVisible && isWorkspaceOnScreen)
     }
 
     /// SDK 文档桥使用实例归属，不让同 id 的旧 agent 页面获得新会话的 UI 权限。
@@ -262,9 +274,37 @@ public final class AgentWorkspaceUI: NSObject {
         return liveReport(sessionId: session.id)
     }
 
+    /// 该会话的工作区正在前台时，返回合成后的画面（插槽 + H5 + 收起按钮）；否则 nil。
+    func captureImage(session: AISession, maxPixelWidth: CGFloat) async -> UIImage? {
+        guard canAffectHostUI(session: session), isShowing(pageId: session.id),
+              let page, page.isBound(to: session) else {
+            return nil
+        }
+        return await page.captureImage(maxPixelWidth: maxPixelWidth)
+    }
+
     private func isShowing(pageId: String) -> Bool {
-        Self.active === self && sessionContentVisible && container?.currentChild != nil && page?.pageId == pageId
-            && container?.viewIfLoaded?.isHidden == false
+        Self.active === self && chatViewController?.uiBinding.isWorkspaceVisible == true
+            && isWorkspaceOnScreen && page?.pageId == pageId
+    }
+
+    /// 该会话是这套前台界面绑定的当前会话、界面在显示、App active 时，返回它的绑定状态；否则 nil。
+    /// 状态由对话界面统一给出（`AppAgentViewController.uiBinding`），这里不另记一份。
+    private func foregroundBinding(sessionId: String) -> SessionUIBinding? {
+        guard Self.active === self, let controller = chatViewController, controller.allowsUIUpdates,
+              UIApplication.shared.applicationState == .active,
+              !sessionId.isEmpty, currentSession()?.id == sessionId else {
+            return nil
+        }
+        let binding = controller.uiBinding
+        guard binding.isUIVisible, binding.isApplicationActive else {
+            return nil
+        }
+        return binding
+    }
+
+    private var isWorkspaceOnScreen: Bool {
+        container?.currentChild != nil && container?.viewIfLoaded?.isHidden == false
     }
 
     // MARK: - 对话面板事件（SDK 内部由 AppAgentViewController 直接调用）
@@ -280,19 +320,20 @@ public final class AgentWorkspaceUI: NSObject {
         guard sender === chatViewController else {
             return
         }
-        let wasVisible = sessionContentVisible
-        sessionContentVisible = state.isWindowVisible && !state.isInputBarCollapsed
-        if wasVisible != sessionContentVisible || sessionContentVisible {
-            render()
-        }
+        // 对话面板收成小球不影响工作区；界面显隐、旋转等变化统一按当前状态重新对齐。
+        render()
     }
 
     func chatViewControllerDidHidePanel(_ sender: AppAgentViewController) {
         guard sender === chatViewController else {
             return
         }
-        sessionContentVisible = false
         container?.hidePage()
+    }
+
+    /// App active 状态变了（对话界面统一观察后转过来）：退到非 active 先撤下页面，回来再按状态显示。
+    func applicationActivityDidChange() {
+        render()
     }
 
     /// 对话界面布局时给出底部输入栏占的高度（旋转、分屏、输入栏长高、宿主预留变化都会重新给）。
@@ -342,19 +383,25 @@ public final class AgentWorkspaceUI: NSObject {
         isRendering = true
         defer {
             updateAccessory()
+            reportExpansionIfChanged()
             isRendering = false
         }
-        guard Self.active === self, chatViewController?.allowsUIUpdates == true,
-              sessionContentVisible, applicationIsActive,
-              UIApplication.shared.applicationState == .active, isEnabled else {
-            container?.hidePage()
-            return false
-        }
-        guard let session = currentSession(), session.workspace.isShown, hasDisplayableContent(session.workspace) else {
+        // 工作区自己的展开状态决定显不显示，对话面板是否收成小球不参与。
+        guard isExpanded, let session = currentSession(), foregroundBinding(sessionId: session.id) != nil else {
             container?.hidePage()
             return false
         }
         return show(session: session)
+    }
+
+    /// 展开状态变了就让对话界面同步会话的绑定状态（`AISession.uiBinding`）并报给宿主。
+    private func reportExpansionIfChanged() {
+        let expanded = isExpanded
+        guard expanded != reportedExpanded else {
+            return
+        }
+        reportedExpanded = expanded
+        chatViewController?.workspaceExpansionDidChange()
     }
 
     private func show(session: AISession) -> Bool {
@@ -372,7 +419,7 @@ public final class AgentWorkspaceUI: NSObject {
             container.hidePage()
             return false
         }
-        guard canAffectHostUI(session: session), isEnabled, session.workspace.isShown else {
+        guard currentSession() === session, foregroundBinding(sessionId: session.id) != nil, isExpanded else {
             page.deactivate()
             container.hidePage()
             return false
@@ -427,6 +474,7 @@ public final class AgentWorkspaceUI: NSObject {
         disposeSlotViews()
         container?.detach()
         updateAccessory()
+        reportExpansionIfChanged()
     }
 
     /// AgentUI 永久卸载时在 MainActor 调用；普通 hide 保留懒创建的页面与插槽缓存。
@@ -435,7 +483,6 @@ public final class AgentWorkspaceUI: NSObject {
             return
         }
         isTornDown = true
-        sessionContentVisible = false
         if Self.active === self {
             Self.active = nil
         }
@@ -496,10 +543,6 @@ public final class AgentWorkspaceUI: NSObject {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(handleMemoryWarning),
                            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        center.addObserver(self, selector: #selector(applicationWillResignActive),
-                           name: UIApplication.willResignActiveNotification, object: nil)
-        center.addObserver(self, selector: #selector(applicationDidBecomeActive),
-                           name: UIApplication.didBecomeActiveNotification, object: nil)
         let token = center.addObserver(forName: AISession.workspaceDidChangeNotification, object: nil, queue: nil) { [weak self] note in
             guard let session = note.object as? AISession else {
                 return
@@ -528,16 +571,6 @@ public final class AgentWorkspaceUI: NSObject {
         }
         page?.releaseResources()
         disposeSlotViews()
-    }
-
-    @objc private func applicationWillResignActive() {
-        applicationIsActive = false
-        container?.hidePage()
-    }
-
-    @objc private func applicationDidBecomeActive() {
-        applicationIsActive = true
-        render()
     }
 
     deinit {

@@ -24,14 +24,44 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 宿主窗口（.normal）
 ```
 
-- **一起收起、各自显隐**：输入栏收成小球时会话容器按收起进度整体淡出，并退出命中和无障碍树；展开时一起回来。
-  会话内容可见时，对话面板走自己的三档，工作区按会话数据显示或隐藏，互不影响。
+- **各自显隐**：输入栏收成小球时只有对话面板按收起进度淡出（并退出命中和无障碍树），会话容器本身不动；
+  工作区不随小球收起，按会话数据继续显示，直到用户点它左上角的收起按钮（或顶栏开关、`workspace hide`）。
+  对话面板走自己的三档，工作区按会话数据显示或隐藏，互不影响。状态的完整定义见下一节。
 - 面板跟随输入栏宽度、随键盘上移只作用在对话面板容器上；工作区全屏，不随键盘移动。
 - 没有页面时工作区容器隐藏，触摸穿透到宿主窗口。功能关闭时容器从会话容器移除。
 - 归属按窗口判定（`HostInspectionUIKit.isAppAgentOwned`），工作区页面和插槽视图都算 AppAgent 的界面，
   `app_ui` 等内省工具不会把它们当成宿主页面。插槽内容由宿主自己注册的工具操作。
 - 宿主窗口里的弹窗、toast 会被显示中的工作区盖住；会改宿主界面的页面动作默认先收起工作区
   （`workspacePageActionHidesWorkspace`）。
+
+## 会话与界面的状态
+
+会话绑定在对话界面上时，它的对话面板和工作区**同时绑定**在这套界面上，但各自展开 / 收起。下面几个状态彼此独立，
+代码里各自如实记录，前台与否由它们推出来，不另存：
+
+| 状态 | 含义 | 记在哪 |
+|------|------|--------|
+| 会话是否绑定在界面上 | 是这套界面的当前会话。界面暂时隐藏时仍然绑定着 | `AISession.uiBinding != nil` |
+| 界面是否显示 | 整套对话界面（含小球）在不在屏幕上；`AgentUI.show/hide` | `uiBinding.isUIVisible`、`AppAgentUIState.isWindowVisible` |
+| 对话面板展开 / 收起 | 收起 = 输入栏收成小球；`AgentUI.setShowMode` | `uiBinding.isChatPanelExpanded`、`AppAgentUIState.isInputBarCollapsed` |
+| 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；收起按钮 / 顶栏开关 / `workspace hide` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
+| App 是否 active | 系统 active / 非 active | `uiBinding.isApplicationActive` |
+
+推出来的结论（`SessionUIBinding`）：
+
+- 对话面板可见 = 界面显示 ∧ App active ∧ 对话面板展开。
+- 工作区可见 = 界面显示 ∧ App active ∧ 工作区展开。**对话面板收成小球不影响工作区。**
+- 会话在前台 = 对话面板可见 ∨ 工作区可见。只剩工作区展开、对话面板收成小球也算前台，可以操作当前界面；
+  两者都收起、界面隐藏或 App 不 active 都不算。
+
+与数据的关系：
+
+- 这些都是界面状态，只在内存里，不落盘；会话数据（对话、H5、插槽内容）随时照常更新，不看这些状态。
+- 对话面板的**档位**（collapsed / half / full，`AISession.chatPanel`）是会话数据，指展开时停在哪一档，和「展开 / 收起」不是一回事。
+  工作区「要不要显示」（`SessionWorkspace.isShown`）也是会话数据，工作区展开状态由它和内容、功能开关推出。
+- 写入方唯一：`AppAgentViewController.uiBinding` 按实况现算四个状态，绑定、切会话、显隐、收起展开、工作区变化、
+  App active 变化时写进当前会话；切走或界面卸载时清掉。工作区 UI 不另存副本，门禁直接读这一份。
+  别的界面已绑定该会话时，只有前台界面能接管。
 
 ## 安全区
 
@@ -47,6 +77,13 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
   视图自身 `safeAreaInsets` 也一致。背景类插槽（底图）照常铺满，可交互控件、视野适配与居中留在安全区内。
 - 左上角收起按钮在安全区左上角内 10 pt。
 
+## 截图
+
+`screenshot target=workspace` 截当前会话正在前台的工作区：插槽在下、H5（WKWebView 快照）在上、再画收起按钮。
+插槽默认按普通视图渲染；内容由 OpenGL / Metal 引擎绘制时，宿主实现 `AppAgentWorkspaceSlotView.snapshotImage()`
+返回引擎截图（百度地图子图区返回 `BMMapViewAPI.snapshot`）。`target=screen` 按窗口层级合成整屏。两者都是用户眼前的画面，
+不走宿主检查边界、不需要授权、不落盘。`target=app`（默认）截图时若工作区正在前台，结果说明会提示换 target。
+
 ## 数据
 
 `AISession.workspace: SessionWorkspace`（`Core/Session/SessionWorkspace.swift`），随会话落盘、归档、恢复：
@@ -59,7 +96,8 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 - 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发
   `AISession.workspaceDidChangeNotification`，随后延迟保存；保存失败有限重试并记录最终错误。恢复同样校验当前格式的工作区。
 
-对话面板档位 `AISession.chatPanel`（collapsed / half / full）同样属于会话；输入栏是小球还是展开是 `AgentUI.showMode`，不属于会话。
+对话面板档位 `AISession.chatPanel`（collapsed / half / full）同样属于会话；对话面板展开 / 收起（小球）、工作区展开 / 收起
+是界面状态，见「会话与界面的状态」。
 
 ## 谁负责什么
 
@@ -140,7 +178,8 @@ v2（相对 v1）：页面铺满整屏，安全区经 `env(safe-area-inset-*)` �
 ## 规则
 
 - **界面只跟当前会话**：渲染器只观察当前会话的数据变化；后台会话的数据变化不碰界面。
-- **门禁**：`ui.workspace.canAffectHostUI(sessionId:)`——所属 `AgentUI` 是显示中的前台 UI，该会话是当前会话，会话内容可见（输入栏未收成小球），App active。
+- **门禁**：`ui.workspace.canAffectHostUI(sessionId:)`——所属 `AgentUI` 是显示中的前台 UI，该会话是它的当前会话，
+  且会话在前台（见「会话与界面的状态」：对话面板可见，或工作区可见且页面已挂上）。
   插槽视图写操作和宿主改界面的工具都用这条；`workspace` 工具本身只改会话数据，不过这条门禁。
 - **只显示会话的工作区**：不属于任何会话的页面（例如宿主保存的需求页）由宿主自己的页面展示，SDK 不提供借用容器的接口。
 - **每个 AgentUI 的每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(session:content:state:)`

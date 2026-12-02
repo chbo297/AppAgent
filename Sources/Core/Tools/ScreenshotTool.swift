@@ -17,18 +17,24 @@ import UIKit
 public struct ScreenshotTool: ToolProtocol {
     public let name = "screenshot"
     public let description = """
-        Capture one window/view; inline captures are JPEG, saved files are PNG. Never composites windows. Defaults to host scope and \
-        the session scene's scoped window. Use app_ui paths for a subtree. \
-        appagent/all require approval. Limited scopes reject mixed ownership and backdrop effects. \
-        save_as_file returns a saved path instead of an inline image; SDK/all captures go to SDK diagnostics.
+        Capture what is on screen. Layers from bottom to top: the App's own windows; this conversation's \
+        workspace (H5 page over an optional native slot such as a map); the chat panel and input bar. \
+        target app (default) captures one App window or view and never includes the workspace or chat UI; \
+        target workspace composes this conversation's workspace as shown, including slot content drawn by a \
+        map or GPU engine; target screen captures everything the user sees. scope, path and save_as_file \
+        apply to target app only. Inline captures are JPEG, saved files are PNG. \
+        appagent/all scopes require approval. Limited scopes reject mixed ownership and backdrop effects.
         """
     public let parameters = Tool.Schema(
         properties: [
+            "target": .string(description: "app (default): an App window or view. workspace: this conversation's "
+                              + "workspace as shown. screen: the whole screen as the user sees it.",
+                              enumValues: Target.allCases.map(\.rawValue), defaultValue: .string(Target.app.rawValue)),
             "scope": HostInspectionScope.parameter,
-            "path": .string(description: "View path to capture. Omit for the scoped default window. W<n> are stable window handles."),
+            "path": .string(description: "target app: view path to capture. Omit for the scoped default window. W<n> are stable window handles."),
             "maxWidth": .integer(description: "Downscale so the image is at most this many PIXELS wide (default 1024). Keeps files small on 3x screens.",
                                  minimum: 64, maximum: 4096, defaultValue: .number(1024)),
-            "save_as_file": .boolean(description: "Save the PNG and return its path instead of attaching it.",
+            "save_as_file": .boolean(description: "target app: save the PNG and return its path instead of attaching it.",
                                      defaultValue: .bool(false)),
             "name": .string(description: "Optional file stem: letters, digits, '-' or '_'. Defaults to a timestamp.")
         ],
@@ -36,6 +42,13 @@ public struct ScreenshotTool: ToolProtocol {
     )
     public let group = "host-runtime"
     public let safetyLevel: Tool.SafetyLevel = .safe
+
+    /// 截哪一层。app 走宿主检查边界（scope / path）；workspace 和 screen 是用户眼前的画面，不需要授权。
+    enum Target: String, CaseIterable {
+        case app
+        case workspace
+        case screen
+    }
 
     /// Host-only 截图目录，相对沙箱 Documents；SDK/all 产物不得写入这里。
     public static let directoryName = "AppAgentScreenshots"
@@ -48,6 +61,24 @@ public struct ScreenshotTool: ToolProtocol {
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let savesFile = arguments["save_as_file"]?.boolValue == true
+        var target = Target.app
+        if let raw = arguments["target"] {
+            guard let value = raw.stringValue, let parsed = Target(rawValue: value) else {
+                return .error("target must be app, workspace or screen.")
+            }
+            target = parsed
+        }
+        if target != .app {
+            guard !savesFile else {
+                return .error("save_as_file only works with target app.")
+            }
+            #if canImport(UIKit)
+            let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
+            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth)
+            #else
+            return .error("screenshot is only available on UIKit platforms.")
+            #endif
+        }
         let context: HostInspectionContext
         do {
             // Enforce readOnly here too: callers can invoke tools without LLMExecutor.
@@ -96,10 +127,18 @@ public struct ScreenshotTool: ToolProtocol {
                 return .error("Capture is \(data.count) bytes, over the \(Self.maxAttachmentBytes)-byte "
                               + "inline limit. Lower 'maxWidth' or pass save_as_file=true.")
             }
+            // 工作区盖在 App 窗口上面时，这张图看不到它；直接告诉模型换 target，不让它反复截同一层。
+            let workspaceShown = await MainActor.run {
+                AppAgentWorkspaceTool.liveReporter?(session) != nil
+            }
+            let note = workspaceShown
+                ? ". This conversation's workspace is on screen above the App and is NOT in this image; "
+                    + "use target workspace to see it"
+                : ""
             return .image(Tool.ImageOutput(
                 data: data,
                 mediaType: "image/jpeg",
-                caption: "Screenshot of \(capture.source), scope=\(context.scope.rawValue), \(pixels) px"
+                caption: "Screenshot of \(capture.source), scope=\(context.scope.rawValue), \(pixels) px\(note)"
             ))
         }
 
@@ -166,6 +205,80 @@ public struct ScreenshotTool: ToolProtocol {
             throw NSError(domain: "ScreenshotTool", code: 2, userInfo: [NSLocalizedDescriptionKey: rejection])
         }
         return image
+    }
+
+    /// 工作区截图由 UI 层装上（`AgentWorkspaceUI`）：该会话的工作区正在前台时返回合成好的画面，否则 nil。
+    /// Core 不引用 UI，和 `AppAgentWorkspaceTool.liveReporter` 一样只经这一个 hook 回接。
+    @MainActor static var workspaceCapturer: ((AISession, CGFloat) async -> UIImage?)?
+
+    /// workspace / screen：用户眼前的画面，不走宿主检查边界，也不需要授权。
+    @MainActor
+    static func captureComposite(_ target: Target, session: AISession, maxPixelWidth: CGFloat) async -> Tool.Output {
+        let image: UIImage
+        let source: String
+        switch target {
+        case .workspace:
+            guard let capturer = workspaceCapturer, let captured = await capturer(session, maxPixelWidth) else {
+                return .error("This conversation's workspace is not on screen. Show it with workspace op show, "
+                              + "or use target screen for what the user sees now.")
+            }
+            image = captured
+            source = "this conversation's workspace"
+        case .screen, .app:
+            do {
+                let scene = try HostInspectionUIKit.activeScene(
+                    context: HostInspectionContext(sceneIdentifier: session.inspectionSceneIdentifier)
+                )
+                image = try renderScreen(scene, maxPixelWidth: maxPixelWidth)
+            } catch {
+                return .error(error.localizedDescription)
+            }
+            source = "the whole screen"
+        }
+        return inlineImage(image, caption: "Screenshot of \(source)")
+    }
+
+    /// 场景里所有可见窗口按层级从下到上画到一张图上。
+    @MainActor
+    private static func renderScreen(_ scene: UIWindowScene, maxPixelWidth: CGFloat) throws -> UIImage {
+        let bounds = scene.coordinateSpace.bounds
+        guard bounds.width > 0, bounds.height > 0, maxPixelWidth.isFinite, maxPixelWidth > 0 else {
+            throw NSError(domain: "ScreenshotTool", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "Screen has invalid size or maxWidth."])
+        }
+        let windows = scene.windows.filter { window in
+            !window.isHidden && window.alpha > 0
+        }.sorted { left, right in
+            left.windowLevel.rawValue < right.windowLevel.rawValue
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = renderScale(width: bounds.width, native: scene.screen.scale, maxPixelWidth: maxPixelWidth)
+        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+            UIColor.black.setFill()
+            UIRectFill(CGRect(origin: .zero, size: bounds.size))
+            for window in windows {
+                window.drawHierarchy(in: window.frame, afterScreenUpdates: false)
+            }
+        }
+    }
+
+    /// 按 maxPixelWidth 缩小后的绘制倍率；不放大。
+    static func renderScale(width: CGFloat, native: CGFloat, maxPixelWidth: CGFloat) -> CGFloat {
+        let nativePixels = width * native
+        return nativePixels > maxPixelWidth ? native * maxPixelWidth / nativePixels : native
+    }
+
+    @MainActor
+    private static func inlineImage(_ image: UIImage, caption: String) -> Tool.Output {
+        guard let data = image.jpegData(compressionQuality: inlineJPEGQuality) else {
+            return .error("Failed to encode the capture.")
+        }
+        guard data.count <= maxAttachmentBytes else {
+            return .error("Capture is \(data.count) bytes, over the \(maxAttachmentBytes)-byte inline limit. Lower 'maxWidth'.")
+        }
+        let pixels = String(format: "%.0f×%.0f", image.size.width * image.scale, image.size.height * image.scale)
+        return .image(Tool.ImageOutput(data: data, mediaType: "image/jpeg", caption: "\(caption), \(pixels) px"))
     }
     #endif
 

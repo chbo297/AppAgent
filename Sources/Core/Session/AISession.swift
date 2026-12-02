@@ -126,13 +126,18 @@ public final class AISession: @unchecked Sendable {
     @TrackedLocked
     public internal(set) var permissionGrants: Set<String> = []
 
-    /// 对话面板在输入框展开时停的档位，**随快照落盘**。输入框本身的展开 / 小球是全局的，不在会话里。
+    /// 对话面板展开时停的档位，**随快照落盘**。面板展开 / 收成小球是界面状态，见 `uiBinding`。
     @TrackedLocked
     public internal(set) var chatPanel: SessionChatPanel = .half
 
     /// 本会话的工作区数据，**随快照落盘**。后台会话也能改；界面只在它是当前会话时按它刷新。
     @TrackedLocked
     public internal(set) var workspace = SessionWorkspace()
+
+    /// 本会话和对话界面的绑定状态（连同写入方）。只在内存里，由 AppAgent 界面层写入，
+    /// 不影响任何数据写入。公开读取见 `uiBinding`。
+    @Locked
+    var uiBindingRecord: SessionUIBindingRecord? = nil
 
     /// 界面数据（面板档位、工作区）已有一次合并保存在排队。只在内存里，见 `AISession+Workspace`。
     @Locked

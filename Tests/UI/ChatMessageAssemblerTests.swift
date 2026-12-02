@@ -106,6 +106,27 @@ final class ChatMessageAssemblerTests: XCTestCase {
         })
     }
 
+    /// 运行时事实帧排在本轮用户消息之前，不能落进上一轮被当成 agent 正文
+    /// （真机：上一轮被打断没有回复，CONTEXT BEGIN/END 整段显示在面板里）。
+    func testRuntimeContextFrameNeverShows() {
+        let frame = "--- CONTEXT BEGIN ---\n{}\n--- CONTEXT END ---"
+        let messages: [AIAgentMessage] = [
+            user("打开主页", turn: 1),
+            AIAgentMessage(role: .user, content: [.text(frame)], turnID: 2,
+                           messageType: .context, source: .app, displayPolicy: .hidden),
+            user("几点啦", turn: 2),
+            assistant(text: "17:30", turn: 2)
+        ]
+
+        let bubbles = ChatMessageAssembler.assemble(messages)
+
+        XCTAssertEqual(bubbles.last?.turnID, 2)
+        XCTAssertEqual(bubbles.last?.text, "17:30")
+        XCTAssertFalse(bubbles.contains { bubble in
+            bubble.text.contains("CONTEXT")
+        })
+    }
+
     /// 工具往返（含中间过程）落在 agent 气泡的过程区里，且失败步骤被标出来。
     func testToolRoundTripsLandInAgentActivity() {
         let messages: [AIAgentMessage] = [

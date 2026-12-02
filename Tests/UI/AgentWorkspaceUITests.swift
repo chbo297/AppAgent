@@ -396,6 +396,74 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(hostTaps, 1)
     }
 
+    func testCollapsingToBallKeepsWorkspaceUntilItsCollapseButton() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Foreground workspace requires an active UIKit application")
+        }
+        let agent = agent()
+        let session = await agent.createSession()
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = "<main>stays while collapsed</main>"
+        }
+        let ui = AgentUI(agent: agent, session: session,
+                         window: AgentUITestWindow())
+        ui.viewController.decisionPresenter = AppAgentDecisionPresenter()
+        let controller = ui.viewController
+        let workspace = ui.workspace
+        defer {
+            ui.hide()
+            workspace.tearDown()
+        }
+        ui.show()
+        let container = try XCTUnwrap(controller.children.first { child in
+            child is AppAgentWorkspaceContainerVC
+        } as? AppAgentWorkspaceContainerVC)
+        let page = try XCTUnwrap(container.currentChild)
+        XCTAssertEqual(session.uiBinding, SessionUIBinding(isUIVisible: true, isChatPanelExpanded: true,
+                                                           isWorkspaceExpanded: true, isApplicationActive: true))
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+
+        ui.setShowMode(.collapsed, animated: false)
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+        XCTAssertEqual(controller.chatPanelContainer.alpha, 0, accuracy: 0.001)
+        XCTAssertEqual(controller.sessionContainer.alpha, 1, accuracy: 0.001)
+        XCTAssertTrue(container.currentChild === page, "Collapsing to the ball must not hide the workspace")
+        XCTAssertFalse(container.view.isHidden)
+        XCTAssertNotNil(workspace.liveReport(session: session))
+        XCTAssertTrue(workspace.canAffectHostUI(session: session))
+        let ballBinding = try XCTUnwrap(session.uiBinding)
+        XCTAssertFalse(ballBinding.isChatPanelExpanded)
+        XCTAssertTrue(ballBinding.isWorkspaceVisible)
+        XCTAssertTrue(ballBinding.isForeground, "Workspace alone keeps the session in the foreground")
+
+        // 界面暂时隐藏：会话仍绑定着，各自的展开状态原样保留，只是不在前台。
+        ui.hide()
+        let hiddenBinding = try XCTUnwrap(session.uiBinding)
+        XCTAssertFalse(hiddenBinding.isUIVisible)
+        XCTAssertTrue(hiddenBinding.isWorkspaceExpanded)
+        XCTAssertFalse(hiddenBinding.isForeground)
+        XCTAssertFalse(workspace.canAffectHostUI(session: session))
+        ui.show()
+        XCTAssertTrue(container.currentChild === page)
+
+        page.onCollapse?()
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertNil(container.currentChild)
+        XCTAssertFalse(ui.state.isWorkspaceExpanded)
+        XCTAssertEqual(session.uiBinding?.isWorkspaceExpanded, false)
+        XCTAssertEqual(session.uiBinding?.isForeground, false)
+        XCTAssertFalse(workspace.canAffectHostUI(session: session), "Ball with no workspace shows no session content")
+
+        // 切到别的会话：旧会话解除绑定，新会话带着同一套界面状态绑定上来。
+        let other = await agent.createSession()
+        try ui.setSession(other)
+        XCTAssertNil(session.uiBinding)
+        XCTAssertEqual(other.uiBinding?.isUIVisible, true)
+        XCTAssertEqual(other.uiBinding?.isChatPanelExpanded, false)
+    }
+
     func testConfigurationUpdatesExistingAndFutureToolsWithoutCrossAgentSlots() async throws {
         let agent = agent(toolCentral: .default)
         let unrelated = self.agent(toolCentral: .default)

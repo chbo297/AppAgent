@@ -742,6 +742,7 @@ extension AppAgentChatMessageListView: UITableViewDelegate {
 }
 
 /// 临时真机诊断：只读几何，不触发布局、不改 offset、不记录消息内容。
+/// 默认关闭，`Logger.logsChatScroll` 打开后才记录（流式期间每次刷新都在主线程写一行）。
 /// 与列表放在同一个编译单元，避免宿主 Xcode 工程尚未刷新新增 Swift 文件时类型不可见。
 @MainActor
 final class AppAgentChatScrollTrace {
@@ -796,7 +797,9 @@ final class AppAgentChatScrollTrace {
     /// coordinator 以弱引用提供实时外层状态；列表主动滚底也能看到当时的 displayHeight。
     var panelContext: (() -> String)?
 
-    var isEnabled: Bool { Logger.isEnabled && Logger.minimumLevel <= .info }
+    var isEnabled: Bool {
+        Logger.logsChatScroll && Logger.isEnabled && Logger.minimumLevel <= .info
+    }
 
     func capture(_ scrollView: UIScrollView) -> Snapshot? {
         guard isEnabled else { return nil }

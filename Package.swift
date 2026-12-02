@@ -12,6 +12,12 @@ let package = Package(
             name: "AppAgent",
             targets: ["AppAgent"]
         ),
+        // 生活类系统工具（日历、提醒事项）。单独成 product：链接 EventKit 的宿主必须在 Info.plist
+        // 写对应的权限说明，不用这些工具的宿主不该被牵连。
+        .library(
+            name: "AppAgentLifeTools",
+            targets: ["AppAgentLifeTools"]
+        ),
     ],
     dependencies: [
         .package(
@@ -42,9 +48,14 @@ let package = Package(
             ],
             path: "Sources"
         ),
+        .target(
+            name: "AppAgentLifeTools",
+            dependencies: ["AppAgent"],
+            path: "LifeTools"
+        ),
         .testTarget(
             name: "AppAgentTests",
-            dependencies: ["AppAgent"],
+            dependencies: ["AppAgent", "AppAgentLifeTools"],
             path: "Tests",
             // 独立可执行的工作区 H5 测试，由 Scripts/workspace-h5-tests.py 编译运行。
             exclude: ["WorkspaceH5"]

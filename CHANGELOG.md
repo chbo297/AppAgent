@@ -8,11 +8,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Changed
+- 对话面板旋转时同步更新嵌入面板尺寸、消息列表视口和当前档位的展示高度。键盘与附件输入期间只保留收起和半屏两档，进入输入态时保留当前展示高度。附件切到文字输入时随键盘淡出，动画完成后再收起。附件面板默认最多占可用高度的一半，横屏上拉时功能行渐隐并露出相册标题栏。
+- 附件选择面板与对话面板共用宽屏限宽布局，旋转和分屏时照片网格随面板宽度重排。
+- 输入栏收成小球时只有对话面板淡出，工作区不再跟着淡出消失：它按会话数据继续显示，用户点工作区左上角的收起按钮才收起。
+  对话面板收起、只剩工作区展开时会话仍在前台，`canAffectHostUI` 随之成立。
+- 新增 `SessionUIBinding` / `AISession.uiBinding`：会话是否绑定在界面上（nil = 未绑定）、界面是否显示、对话面板展开、
+  工作区展开、App 是否 active 各自记录，`isChatPanelVisible` / `isWorkspaceVisible` / `isForeground` 由它们推出。
+  只在内存里，由界面层唯一写入，不影响数据写入。`AppAgentUIState` 新增 `isWorkspaceExpanded`（构造参数新增，破坏性），
+  `AppAgentUIChangeReason` 新增 `.workspace`。App active 改由对话界面统一观察，工作区 UI 不再自存显隐和前后台副本。
+- 工作区插槽新增 `AppAgentWorkspaceSlot.designGuide`：宿主说明该插槽显示时上层 H5 该怎么设计（布局、交互、与插槽配合），
+  以 `H5 OVER SLOT <name>` 小节拼进 workspace 使用手册，位于通用说明之后、宿主补充说明之前。
+- 发给模型的历史只保留最近 1 个带图工具结果（原为 2），更早的截图换成占位文字并提示「已保留更新的截图，屏幕没变就不必重截」。
+- `screenshot` 新增 `target`：`app`（默认，原行为）、`workspace`（当前会话前台工作区，插槽 + H5 合成）、`screen`（整屏所有窗口）。
+  后两者不需要授权、不支持落盘。插槽协议新增 `AppAgentWorkspaceSlotView.snapshotImage()`（默认 nil = 按普通视图渲染），
+  引擎绘制的插槽返回自己的截图。`target=app` 时若工作区在前台，结果说明提示改用 `target=workspace`。
+  工具描述、Profile 截图规则和 workspace 手册同步写明三层关系与「看一次就回复」。
+- 加号面板改成 4 列正方形格子网格，格子之间有间距、都有圆角。「图片」「文件」两个功能格是整格浅灰底，图标和文字都在格子里。
+  App 已有相册权限时，后面接最近的照片（aspect fill，1 像素浅色描边），点一下直接加入附件，面板不收起；
+  SDK 不申请相册权限。
+- 加号面板不再作为输入框的 `inputView` 顶替键盘，改为和输入栏同级、盖在输入栏之上的 `BODragScrollView` 面板：
+  默认最多展示 3 行格子，按可用高度的一半封顶，可上拉到全屏、下拉收起（三档：收起 / 默认 / 全屏；收起档高度为 0，不露出底部安全区那一截）。输入栏只避让到默认高度，
+  面板拉高时不再上移，下拉时跟着下移。展开、点叉、下拉收起都是面板滚到目标档位，输入栏逐帧同步；
+  接近收起档的最后 60pt 面板里的内容渐隐（面板底色不透明，不露出后面），停在收起档才移除并退出附件输入态。最近照片不再限 120 张，可以翻完整个相册。
+  面板从上到下是固定行（拍照 / 图片 / 文件；新增 `AppAgentInputBarAttachmentSource.camera`，需宿主配置
+  `NSCameraUsageDescription`）和只放相册照片的列表，整块一起拖动；上拉时列表与标题栏上移、固定行原地淡出。点照片是勾选 / 取消勾选（只在选中时显示右上角编号），
+  点固定行也不收面板；上拉时露出带叉的标题栏，点叉回到默认高度。标题栏中间是相册下拉，可切换「所有照片」、系统相册与用户相册；
+  相册列表后台读取、点开立即展开（0.2 秒从上往下），本次面板展示期间缓存相册摘要。
+  面板顶边和输入栏底边之间留 8pt 空隙（默认高度减掉这 8pt，输入栏位置不变）。输入栏去掉 1pt 边框，只保留外阴影。
+  点输入框切回键盘时，整块面板按键盘的时长和曲线从不透明淡到全透明（键盘是半透明的，垫在后面等升完再移除会看到它突然消失），
+  顶边同步移到键盘顶边，键盘时长走完才移除。
+  `AppAgentInputBarDelegate` 新增 `inputBar(_:didToggleRecentPhoto:selected:)`、`inputBarDidChangeAttachments(_:)`、
+  `inputBar(_:didChangeAttachmentPanelVisibility:)`（均有默认空实现）；
+  `AppAgentOccludingArea.Kind` 新增 `.attachmentPanel`、`AppAgentUIChangeReason` 新增 `.attachmentPanel`；
+  `AppAgentUIState.keyboardHeight` 在附件输入态下报面板的避让高度。
+- 对话面板宽度跟随输入栏：等于输入栏静止展开宽度加两侧 12pt，最多到窗口宽。横屏 / 宽屏输入栏有最大宽度时，
+  面板收到最窄与输入栏等宽、展开时只多出两侧间距，不再从输入栏两侧露出内容；旋转、分屏后重新对齐。
 - 工作区安全区（页面 JS 约定升 v2）：工作区页面铺满整屏（此前顶部按安全区留白、底部没有），H5 背景与插槽都画到边缘；
   底部输入栏（含 peek 拖拽条与宿主预留）计入页面安全区。H5 用 `env(safe-area-inset-*)`（WebView 不再设
   `contentInsetAdjustmentBehavior = .never`），`appagent:layout` 增加 `insets`；插槽新增
   `AppAgentWorkspaceSlotView.safeAreaDidChange(_:)`（默认空实现）。旋转、分屏、横屏左右安全区都会重新下发。
   workspace 工具的布局说明同步：可交互内容留在安全区内、宽窄屏用流式布局。
+- 性能：模型请求体与逐行响应的完整日志改由 `Logger.logsProviderPayloads` 开启（默认关闭，关闭时只记请求大小与状态）；
+  对话列表滚动诊断 `ChatScrollTrace` 改由 `Logger.logsChatScroll` 开启（默认关闭）。
+  过程区刷新只走 `runActivity` 通知一条路径，并按 100 ms 合并，思考 token 不再逐个重建整行、重测行高。
 - **Breaking**：宿主入口统一使用名为 `main` 的 `AIAgent.default`。`AIAgentCentral` 保留在 SDK 内部管理未来的多 Agent 注册、创建、查找和删除，当前不向宿主模块开放多 Agent 创建。宿主在首个会话前配置默认实例；Agent 定义和宿主定义共同生效，会话仍可独立创建。
 - Skills 支持首轮摘要和用户显式选择。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
 - **Breaking（0.1.0，未发布）**：原生公开 UI 从 `AppAgentOverlay` / `AppAgentViewController` / `AppAgentWorkspace`
@@ -42,6 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quick actions 支持 App 经 `ui.quickActions` 注入有序的 `AppAgentQuickAction`（标题、
   懒加载 imageProvider、带选中时间的 handler），最近优先、AppAgent设置在最远端；松手关闭菜单后回调，取消不执行。
   图标仅在对应行首次可见时创建，当次菜单缓存/关闭释放；列表超高时原按钮行固定，边缘停留滚动操作区。
+  `ui.includesSettingsQuickAction`（默认 true）控制是否固定加入设置行；`ui.presentSettings()` 在 AppAgent 窗口内打开设置页。
 - `AIAgent.context.hostStateProvider`（默认 nil）作为所有会话的默认状态来源；会话 install 覆盖、remove 回默认。
   支持值类型的赋值绑定身份，保留每会话基线 / 事件，切换清旧缓存并全量重发，迟到读取与提交不可污染新来源。
 - 工作区插槽拆成 `content`（业务展示数据）与 `state`（交互配置），各 2 MiB；H5 仍为 files + state。
@@ -50,8 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   其余操作紧挨着排在上方，松手展开/收起或打开原设置页，滑远/取消不执行。触发当帧可见，仅保留短回弹；
   所有菜单行统一56pt，原圆形按钮真实边界统一56×56pt，圆环位置和大小不变；收窄时新增留白不抢其他按钮命中。
   按下圆形图标放大 25%，结束恢复。
-  `AppAgentInputBarDelegate` 新增 `inputBar(_:didReceiveQuickActionsGesture:)`，时长常量
-  `AppAgentInputBar.quickActionsPressDuration`。Demo 用 `-show-quick-actions` 截图验观感。
+  `AppAgentInputBarDelegate` 新增 `inputBar(_:didReceiveQuickActionsGesture:)`，默认时长
+  `AppAgentInputBar.defaultQuickActionsPressDuration`，仅宿主 App 可经 `ui.quickActionsPressDuration` 修改。
+  Demo 用 `-show-quick-actions` 截图验观感。
 - 热修复 JS 桥新增方法拦截与反射调用：`appagent.hook / hookClass(className, selector, 'before'|'after'|'instead', fn)`、
   `call / callClass / newObject`，ObjC 侧引擎是 `AppAgentMethodHook`（ObjCSupport，消息转发实现，按类型编码装拆箱
   数字 / BOOL / SEL / CGRect 等结构体）。拦截归槽位所有：eval 失败、`setEnabled(false)`、`remove`、同名重新 `apply`
@@ -202,6 +242,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   保留宿主自行注册的其他 Provider。
 
 ### Added
+- 新 product `AppAgentLifeTools`：系统日历与提醒事项工具 `calendar` / `reminders`（EventKit），可读可写。
+  日历支持查日程、找空闲时间、新建 / 修改 / 删除（含重复日程的「只这一次 / 这一次及以后」）；提醒事项支持
+  查询、新建、修改、勾选完成、删除，可带到期时间、优先级、重复规则和到达 / 离开某地提醒。
+  `LifeTools.register(in:domains:)` 只注册 Info.plist 有权限说明的领域；两个工具在按需加载组 `life`；
+  第一次用到才申请系统完全访问。读操作经 `LifeToolsPermissionPolicy` 弹一次权限卡，新建 / 修改为 moderate，
+  删除为 sensitive。单独成 product，不用这些工具的宿主不链接 EventKit。
 - 诊断包新增宿主补充时机 `AppAgentDiagnostics.registerHostContributor(name:contribute:)`：导出时在后台队列调用，
   宿主把导出时刻的关键信息（开关、计数、状态摘要）写进自己的 `host/<name>/`，返回值作为清单说明；
   补充方抛错只在清单记失败，不中断导出。可与同名的 `registerHostDirectory` 共用目录。
@@ -272,6 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- 对话面板不再显示运行时事实帧（`--- CONTEXT BEGIN/END ---`）：它排在本轮用户消息之前，
+  组装时曾落进上一轮（尤其是被打断、没有回复的那一轮）被当成 agent 正文。现按 `messageType == .context` 跳过。
+- 设置页探查 / 实测结果回来刷新模型列表时，若用户正在拖拽排序，先结束这次拖拽再刷新，
+  不再因同一行同时处于拖拽动画和刷新插入而崩溃（`Cannot animate inserted cell because it already has an animation`）。
 - 轮次记录加 `runID` 归属：运行中 clearHistory 归零编号后，旧 run 迟到的阶段推进/说明/终局
   与复用同号的新记录 runID 对不上即丢弃，不再把新一轮错误盖成「已停止/失败」并冻结阶段条
   （消息面此前已用消息 ID 锚定，记录面补齐同一防护）。回归见 `Tests/Core/TurnRecordOwnershipTests.swift`。

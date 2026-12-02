@@ -112,7 +112,7 @@ public struct AppAgentInputBarVoiceGestureEvent {
 /// 手指上下滑动选中面板里的一项，松手触发。
 public struct AppAgentInputBarQuickActionsGestureEvent {
     public enum Phase {
-        /// 从 touchesBegan 按满 `AppAgentInputBar.quickActionsPressDuration`，当帧展示面板。
+        /// 从 touchesBegan 按满长按时长（默认 `AppAgentInputBar.defaultQuickActionsPressDuration`），当帧展示面板。
         case began
         case moved
         /// 松手：触发当前选中的那一项。
@@ -128,7 +128,7 @@ public struct AppAgentInputBarQuickActionsGestureEvent {
 }
 
 /// 被动触摸探针：永不进入 `.began` / `.recognized`，因此不参与手势竞争、不吞触点，
-/// 只把 touchDown / touchUp(或 cancel) 透传给回调，用于语音输入的「预热 / 取消预热」。
+/// 只把 touchDown / touchUp（或 cancel）透传给回调。
 /// 必须配 `cancelsTouchesInView = false`、`delaysTouchesBegan/Ended = false` 保持透明。
 final class AppAgentTouchProbeGestureRecognizer: UIGestureRecognizer {
     var onTouchDown: ((UITouch) -> Void)?
@@ -202,6 +202,13 @@ public protocol AppAgentInputBarDelegate: AnyObject {
     /// 在加号面板里点了一项能力（图片 / 文件）。面板已收起，宿主负责弹出对应的系统选择器，
     /// 选完用 `addAttachments(_:)` 放回输入栏。
     func inputBar(_ bar: AppAgentInputBar, didSelectAttachmentSource source: AppAgentInputBarAttachmentSource)
+    /// 在加号面板里勾选 / 取消勾选一张最近照片（App 已有相册权限时才会出现），参数是 `PHAsset.localIdentifier`
+    /// 与新的选中状态。面板不收起；宿主勾选时读图压缩后用 `addAttachments(_:)` 放回输入栏，取消时移除对应附件。
+    func inputBar(_ bar: AppAgentInputBar, didToggleRecentPhoto localIdentifier: String, selected: Bool)
+    /// 待发送附件变了（添加、点叉移除、发送后清空）。宿主据此同步加号面板里照片的勾选状态。
+    func inputBarDidChangeAttachments(_ bar: AppAgentInputBar)
+    /// 进入 / 退出附件输入态（加号面板展开 / 收起）。宿主负责摆放面板并让输入栏避让。
+    func inputBar(_ bar: AppAgentInputBar, didChangeAttachmentPanelVisibility isShowing: Bool)
     /// 用户在发送前移除了附件（点 ×、或再选一个文件把旧的替换掉）。发送后的清空不走这里。
     /// 宿主据此删掉已经拷进工作区的文件。
     func inputBar(_ bar: AppAgentInputBar, didDiscardAttachments attachments: [AIAgentMessage.Attachment])
@@ -233,6 +240,9 @@ public extension AppAgentInputBarDelegate {
     func inputBarDidTapVoice(_ bar: AppAgentInputBar) {}
     func inputBarDidTapPlus(_ bar: AppAgentInputBar) {}
     func inputBar(_ bar: AppAgentInputBar, didSelectAttachmentSource source: AppAgentInputBarAttachmentSource) {}
+    func inputBar(_ bar: AppAgentInputBar, didToggleRecentPhoto localIdentifier: String, selected: Bool) {}
+    func inputBarDidChangeAttachments(_ bar: AppAgentInputBar) {}
+    func inputBar(_ bar: AppAgentInputBar, didChangeAttachmentPanelVisibility isShowing: Bool) {}
     func inputBar(_ bar: AppAgentInputBar, didDiscardAttachments attachments: [AIAgentMessage.Attachment]) {}
     func inputBarDidTapStop(_ bar: AppAgentInputBar) {}
     func inputBar(_ bar: AppAgentInputBar, didChangeInputSource source: AppAgentInputBarInputSource) {}
@@ -314,8 +324,9 @@ public final class AppAgentInputBar: UIView {
     private static let collapsedHoldSlowVelocityThreshold: CGFloat = 50
     private static let resizeToCollapsedMoveHoldDuration: TimeInterval = 0.1
 
-    /// 按住小球多久呼出快捷操作（0.7 秒）。期间手指移动超过系统默认的 10pt 就算拖动，长按作废。
-    public static let quickActionsPressDuration: TimeInterval = 0.7
+    /// 按住小球多久呼出快捷操作的默认值（0.7 秒）。期间手指移动超过系统默认的 10pt 就算拖动，长按作废。
+    /// 宿主 App 经 `AgentUI.quickActionsPressDuration` 修改，SDK 内其他入口不改它。
+    public static let defaultQuickActionsPressDuration: TimeInterval = 0.7
 
     // MARK: - State
 
@@ -365,6 +376,13 @@ public final class AppAgentInputBar: UIView {
     private var frameAnimator: UIViewPropertyAnimator?
     private var isQuickActionsVisible = false
 
+    /// 当前生效的长按时长，只由 `AgentUI.quickActionsPressDuration` 写入。
+    var quickActionsPressDuration: TimeInterval = AppAgentInputBar.defaultQuickActionsPressDuration {
+        didSet {
+            quickActionsPressGesture.minimumPressDuration = quickActionsPressDuration
+        }
+    }
+
     /// 最近一次测量的文字区宽度与对应的文字高度；草稿变化时作废。
     /// 宿主每次布局都会问一遍展开高度，缓存让文字排版测量只在宽度或草稿真正变化时发生。
     private var textHeightCache: (width: CGFloat, height: CGFloat)?
@@ -372,6 +390,9 @@ public final class AppAgentInputBar: UIView {
     // MARK: - Delegate
 
     public weak var delegate: AppAgentInputBarDelegate?
+
+    /// 附件面板打开时，按下文字输入区就开始淡出；未进入编辑的触摸结束后恢复。
+    var onAttachmentKeyboardPressChanged: ((Bool) -> Void)?
 
     // MARK: - Subviews
 
@@ -393,16 +414,8 @@ public final class AppAgentInputBar: UIView {
     private let trailingActionIcon = UIImageView()
     /// 选好的图片 / 文件，排在输入栏最上面一行。
     let attachmentStrip = AppAgentAttachmentStripView()
-    /// 加号面板，第一次展开时才创建；展开时挂在 `textView.inputView` 上顶替键盘。
-    private var attachmentPanel: AppAgentAttachmentPanelView?
-
-    /// 面板展开时点输入框切回键盘（同微信）：已是第一响应者时点文字区不会再走 begin editing。
-    private lazy var attachmentPanelDismissTap: UITapGestureRecognizer = {
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleAttachmentPanelDismissTap))
-        tap.cancelsTouchesInView = false
-        tap.delegate = self
-        return tap
-    }()
+    /// 是否处于附件输入态（加号面板展开）。面板视图本身由控制器摆在输入栏之上，这里只记状态。
+    public private(set) var isShowingAttachmentPanel = false
 
     private lazy var inputBarPan: UIPanGestureRecognizer = {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleInputBarPan(_:)))
@@ -431,7 +444,7 @@ public final class AppAgentInputBar: UIView {
     /// 成立的一方让另一方失败；成立时取消 menuButton 的触摸，松手不会再走点按展开 / 收起。
     private lazy var quickActionsPressGesture: AppAgentQuickActionsPressGestureRecognizer = {
         let press = AppAgentQuickActionsPressGestureRecognizer(target: self, action: #selector(handleQuickActionsPress(_:)))
-        press.minimumPressDuration = Self.quickActionsPressDuration
+        press.minimumPressDuration = quickActionsPressDuration
         press.numberOfTouchesRequired = 1
         press.allowableMovement = 10
         press.delaysTouchesBegan = false
@@ -443,15 +456,31 @@ public final class AppAgentInputBar: UIView {
         return press
     }()
 
-    /// 触摸预热探针：touchDown 就通知宿主提前预热语音（面板不展示），短按未成立时通知取消预热。
-    private lazy var voiceInputTouchProbe: AppAgentTouchProbeGestureRecognizer = {
+    /// 观察输入栏触摸的开始与结束，驱动语音预热和附件面板切到键盘前的淡出。
+    private lazy var inputTouchProbe: AppAgentTouchProbeGestureRecognizer = {
         let probe = AppAgentTouchProbeGestureRecognizer()
         probe.cancelsTouchesInView = false
         probe.delaysTouchesBegan = false
         probe.delaysTouchesEnded = false
         probe.delegate = self
-        probe.onTouchDown = { [weak self] touch in self?.handleVoiceProbeTouchDown(touch) }
-        probe.onTouchUp = { [weak self] in self?.handleVoiceProbeTouchUp() }
+        probe.onTouchDown = { [weak self] touch in
+            guard let self else {
+                return
+            }
+            if self.isShowingAttachmentPanel, self.isTouch(touch, insideViewHierarchyOf: self.textView) {
+                self.onAttachmentKeyboardPressChanged?(true)
+            }
+            self.handleVoiceProbeTouchDown(touch)
+        }
+        probe.onTouchUp = { [weak self] in
+            guard let self else {
+                return
+            }
+            if self.isShowingAttachmentPanel, !self.textView.isFirstResponder {
+                self.onAttachmentKeyboardPressChanged?(false)
+            }
+            self.handleVoiceProbeTouchUp()
+        }
         return probe
     }()
 
@@ -497,11 +526,6 @@ public final class AppAgentInputBar: UIView {
             attachment.kind == .image
         }.count
         return max(0, Self.maximumImageAttachmentCount - imageCount)
-    }
-
-    /// 加号面板当前是否顶替键盘显示着。
-    public var isShowingAttachmentPanel: Bool {
-        attachmentPanel != nil && textView.inputView === attachmentPanel
     }
 
     /// 输入框里是否有可发送的内容（纯空白不算）。
@@ -583,6 +607,7 @@ public final class AppAgentInputBar: UIView {
         attachmentStrip.showsAddButton = remainingImageAttachmentSlots > 0
         attachmentStrip.setAttachments(value)
         updateTrailingAction()
+        delegate?.inputBarDidChangeAttachments(self)
         // 附件条出现 / 消失时 bar 高度变了，先按当前尺寸摆一遍，再让宿主按新高度重排整条 bar。
         if bounds.width > 0, bounds.height > 0 {
             layoutContent(for: bounds.size)
@@ -720,7 +745,6 @@ public final class AppAgentInputBar: UIView {
         layer.masksToBounds = false
         layer.shadowRadius = 8
         layer.shadowOffset = CGSize(width: 0, height: -2)
-        layer.borderWidth = 1
 
         updatePlusButtonIcon()
         #if targetEnvironment(macCatalyst)
@@ -765,7 +789,6 @@ public final class AppAgentInputBar: UIView {
         textView.returnKeyType = .send
         // 草稿变化走 `textViewDidChange`（用户输入）与 `text` / `clearText`（程序化）两条路。
         textView.delegate = self
-        textView.addGestureRecognizer(attachmentPanelDismissTap)
 
         voiceInputHoldButton.setTitle("按住说话", for: .normal)
         voiceInputHoldButton.titleLabel?.font = .boldSystemFont(ofSize: 16)
@@ -790,7 +813,7 @@ public final class AppAgentInputBar: UIView {
         // 键盘模式长按需要同时覆盖输入区域和输入源按钮，因此由 inputBar 统一接收，再由代理过滤起点。
         addGestureRecognizer(keyboardModeLongPressGesture)
         addGestureRecognizer(quickActionsPressGesture)
-        addGestureRecognizer(voiceInputTouchProbe)
+        addGestureRecognizer(inputTouchProbe)
 
         applyAppearance()
         updateInputSourceAppearance(animated: false, notifyDelegate: false)
@@ -806,8 +829,7 @@ public final class AppAgentInputBar: UIView {
     private func applyAppearance() {
         let mergesCollapsedBall = isQuickActionsVisible && isCollapsed
         backgroundColor = mergesCollapsedBall ? .clear : AppAgentAppearance.inputBarBackground
-        layer.borderWidth = mergesCollapsedBall ? 0 : 1
-        layer.borderColor = AppAgentAppearance.inputBarBorder.resolvedColor(with: traitCollection).cgColor
+        // 不画边框，轮廓只靠外阴影。
         layer.shadowColor = AppAgentAppearance.inputBarShadow.resolvedColor(with: traitCollection).cgColor
         layer.shadowOpacity = mergesCollapsedBall ? 0 : AppAgentAppearance.inputBarShadowOpacity(for: traitCollection)
 
@@ -1123,6 +1145,7 @@ public final class AppAgentInputBar: UIView {
 
         inputSource = source
         if source == .voice {
+            hideAttachmentPanel(showKeyboard: false)
             textView.resignFirstResponder()
         }
         updateInputSourceAppearance(animated: animated, notifyDelegate: true)
@@ -1215,6 +1238,7 @@ public final class AppAgentInputBar: UIView {
         isQuickActionsVisible = visible
         // 仅调整绘制层次，不移走正在跟踪触摸的原按钮。附件不会盖住菜单或圆环。
         menuButton.layer.zPosition = visible ? 2 : 0
+        menuButton.showsFill = !visible
         applyAppearance()
     }
 
@@ -1248,7 +1272,7 @@ public final class AppAgentInputBar: UIView {
 
     // MARK: - Attachment panel
 
-    /// 加号：面板没展开就展开（顶替键盘），图标随之变成叉；点叉收起面板，键盘也不弹。
+    /// 加号：面板没展开就展开（收起键盘、进入附件输入态），图标随之变成叉；点叉收起面板，键盘也不弹。
     public func toggleAttachmentPanel() {
         if isShowingAttachmentPanel {
             hideAttachmentPanel(showKeyboard: false)
@@ -1258,7 +1282,7 @@ public final class AppAgentInputBar: UIView {
         }
     }
 
-    /// 加号 / 叉两种形态只看面板是否展开；`inputView` 每次变化后都要同步一次。
+    /// 加号 / 叉两种形态只看面板是否展开；状态每次变化后都要同步一次。
     private func updatePlusButtonIcon() {
         let showsClose = isShowingAttachmentPanel
         plusButton.setImage(
@@ -1270,46 +1294,40 @@ public final class AppAgentInputBar: UIView {
         plusButton.accessibilityLabel = showsClose ? "收起" : "更多"
     }
 
+    /// 进入附件输入态：收起键盘（面板顶替键盘的位置），由控制器展开面板并让输入栏避让。
     public func showAttachmentPanel() {
-        guard textView.isEditable else {
+        guard textView.isEditable, !isShowingAttachmentPanel else {
             return
         }
         if inputSource == .voice {
             setInputSource(.keyboard, animated: true, focusKeyboard: false)
         }
-        let panel = attachmentPanel ?? makeAttachmentPanel()
-        attachmentPanel = panel
-        textView.inputView = panel
+        isShowingAttachmentPanel = true
         updatePlusButtonIcon()
-        if textView.isFirstResponder {
-            textView.reloadInputViews()
-        } else {
+        // 先让控制器把面板升起来、输入栏避让到面板高度，再收键盘：失焦那次重排已经按面板高度算，不会先掉到底。
+        delegate?.inputBar(self, didChangeAttachmentPanelVisibility: true)
+        textView.resignFirstResponder()
+    }
+
+    /// 退出附件输入态。切回键盘时，开始编辑的回调先通知控制器随键盘淡出面板。
+    public func hideAttachmentPanel(showKeyboard: Bool) {
+        if showKeyboard, !textView.isFirstResponder {
             textView.becomeFirstResponder()
         }
-    }
-
-    /// 收起面板。`showKeyboard` 为真且输入框仍在编辑时换回系统键盘，否则只是摘掉面板。
-    public func hideAttachmentPanel(showKeyboard: Bool) {
-        guard textView.inputView != nil else {
+        guard isShowingAttachmentPanel else {
             return
         }
-        textView.inputView = nil
+        isShowingAttachmentPanel = false
         updatePlusButtonIcon()
-        if showKeyboard, textView.isFirstResponder {
-            textView.reloadInputViews()
-        }
-    }
-
-    private func makeAttachmentPanel() -> AppAgentAttachmentPanelView {
-        let panel = AppAgentAttachmentPanelView(sources: AppAgentInputBarAttachmentSource.allCases)
-        panel.onSelect = { [weak self] source in
-            self?.selectAttachmentSource(source)
-        }
-        return panel
+        delegate?.inputBar(self, didChangeAttachmentPanelVisibility: false)
     }
 
     private func makeAttachmentMenu() -> UIMenu {
-        let actions = AppAgentInputBarAttachmentSource.allCases.map { source in
+        // Mac 的系统菜单里不放拍照：Mac 上没有 UIImagePickerController 的相机来源。
+        let sources = AppAgentInputBarAttachmentSource.allCases.filter { source in
+            source != .camera
+        }
+        let actions = sources.map { source in
             UIAction(title: source.title, image: UIImage(systemName: source.symbolName)) { [weak self] _ in
                 self?.selectAttachmentSource(source)
             }
@@ -1317,18 +1335,16 @@ public final class AppAgentInputBar: UIView {
         return UIMenu(children: actions)
     }
 
-    /// 选了面板里的一项：先收起面板和输入焦点，系统选择器才能干净地盖上来。
-    private func selectAttachmentSource(_ source: AppAgentInputBarAttachmentSource) {
-        hideAttachmentPanel(showKeyboard: false)
+    /// 选了「图片」「文件」：面板留着（选完回来接着挑），只让出输入焦点，系统选择器盖在上面。
+    /// 面板由控制器持有，点格子经这里回到同一条代理通路。
+    func selectAttachmentSource(_ source: AppAgentInputBarAttachmentSource) {
         textView.resignFirstResponder()
         delegate?.inputBar(self, didSelectAttachmentSource: source)
     }
 
-    @objc private func handleAttachmentPanelDismissTap() {
-        guard isShowingAttachmentPanel else {
-            return
-        }
-        hideAttachmentPanel(showKeyboard: true)
+    /// 勾选 / 取消勾选面板里的一张最近照片：面板留着，方便连续挑几张。
+    func toggleRecentPhoto(localIdentifier: String, selected: Bool) {
+        delegate?.inputBar(self, didToggleRecentPhoto: localIdentifier, selected: selected)
     }
 
     /// 右侧圆形按钮：形态决定语义，别在外部再判一遍草稿。
@@ -1571,16 +1587,32 @@ public final class AppAgentInputBar: UIView {
     private func updateTextInputFocusPanIfNeeded(delta: CGPoint) {
         guard inputBarPanMode == .textInputFocus else { return }
 
-        if delta.y > 0, textView.isFirstResponder {
-            textView.resignFirstResponder()
+        // 下滑：结束当前的输入态。附件面板也是一种输入态（输入附件），和键盘走同一个手势。
+        if delta.y > 0, isInInputState {
+            endInputState()
             return
         }
 
         if delta.y < 0,
            inputBarPanStartRegion == .inputArea,
            inputSource == .keyboard,
-           !textView.isFirstResponder {
+           !isInInputState {
             textView.becomeFirstResponder()
+        }
+    }
+
+    /// 是否处于输入态：键盘弹着（输入文字），或加号面板展开着（输入附件）。
+    /// 下滑收起、上滑唤起键盘都按它判断，两种输入态共用同一套手势。
+    var isInInputState: Bool {
+        textView.isFirstResponder || isShowingAttachmentPanel
+    }
+
+    /// 结束输入态：收起附件面板，或收起键盘。面板展开时输入框不是第一响应者，两者不会同时发生，
+    /// 但面板交还键盘的过渡里可能都在，所以两个都处理。
+    func endInputState() {
+        hideAttachmentPanel(showKeyboard: false)
+        if textView.isFirstResponder {
+            textView.resignFirstResponder()
         }
     }
 
@@ -1685,7 +1717,7 @@ public final class AppAgentInputBar: UIView {
         case .menuButton:
             if direction == .horizontal {
                 inputBarPanMode = .expandedMenuResize
-            } else if delta.y > 0, textView.isFirstResponder {
+            } else if delta.y > 0, isInInputState {
                 inputBarPanMode = .textInputFocus
             } else {
                 inputBarPanMode = .ignored
@@ -1701,15 +1733,15 @@ public final class AppAgentInputBar: UIView {
                 return
             }
 
-            if delta.y > 0, textView.isFirstResponder {
+            if delta.y > 0, isInInputState {
                 inputBarPanMode = .textInputFocus
-            } else if delta.y < 0, !textView.isFirstResponder {
+            } else if delta.y < 0, !isInInputState {
                 inputBarPanMode = .textInputFocus
             } else {
                 inputBarPanMode = .ignored
             }
         case .bar:
-            if direction == .vertical, delta.y > 0, textView.isFirstResponder {
+            if direction == .vertical, delta.y > 0, isInInputState {
                 inputBarPanMode = .textInputFocus
             } else {
                 inputBarPanMode = .ignored
@@ -1802,14 +1834,13 @@ public final class AppAgentInputBar: UIView {
 /// 处理输入框的输入状态变化和键盘发送行为。
 extension AppAgentInputBar: UITextViewDelegate {
     public func textViewDidBeginEditing(_ textView: UITextView) {
+        // 附件输入态下点输入框：键盘已经在弹，面板让位（同微信）。
         updatePlaceholder()
         delegate?.inputBar(self, didChangeTextInputFocus: true)
+        hideAttachmentPanel(showKeyboard: false)
     }
 
     public func textViewDidEndEditing(_ textView: UITextView) {
-        // 面板只在这一次编辑里顶替键盘；下次点输入框还是先出键盘。
-        textView.inputView = nil
-        updatePlusButtonIcon()
         updatePlaceholder()
         delegate?.inputBar(self, didChangeTextInputFocus: false)
     }
@@ -1840,12 +1871,9 @@ extension AppAgentInputBar: UITextViewDelegate {
 /// 处理 inputBar 内部 pan、长按语音输入等手势是否允许开始，以及手势起点区域判定。
 extension AppAgentInputBar: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === voiceInputTouchProbe {
+        if gestureRecognizer === inputTouchProbe {
             // 被动探针：接收所有触点，预热 / 取消预热的判定在 onTouchDown / onTouchUp 里做。
             return true
-        }
-        if gestureRecognizer === attachmentPanelDismissTap {
-            return isShowingAttachmentPanel
         }
         if gestureRecognizer === keyboardModeLongPressGesture {
             // 手指刚按下：只允许键盘模式、键盘未激活且无草稿时，
@@ -1904,7 +1932,7 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
 
             switch inputBarPanStartRegion {
             case .bar:
-                return isVertical && velocity.y > 0 && textView.isFirstResponder
+                return isVertical && velocity.y > 0 && isInInputState
             case .inputArea:
                 guard inputSource == .keyboard else { return false }
                 if !isVertical { return false }
@@ -1912,10 +1940,10 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
                 if textView.isContentScrollable {
                     return false
                 }
-                if velocity.y > 0, textView.isFirstResponder {
+                if velocity.y > 0, isInInputState {
                     return true
                 }
-                if velocity.y < 0, !textView.isFirstResponder {
+                if velocity.y < 0, !isInInputState {
                     return true
                 }
                 return false
@@ -1937,6 +1965,16 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
         startRegion(for: point)
     }
 
+    /// 供测试模拟一次竖向拖动：走和真实手势相同的「定模式 → 执行」路径，不构造 UITouch。
+    func simulateInputBarPanForTesting(from region: InputBarPanStartRegion, delta: CGPoint) {
+        inputBarPanStartRegion = region
+        inputBarPanStartedCollapsed = isCollapsed
+        inputBarPanMode = .undecided
+        resolveInputBarPanModeIfNeeded(delta: delta)
+        updateTextInputFocusPanIfNeeded(delta: delta)
+        resetInputBarPanState()
+    }
+
     private func startRegion(for point: CGPoint) -> InputBarPanStartRegion {
         if menuButton.point(inside: convert(point, to: menuButton), with: nil) {
             return .menuButton
@@ -1956,11 +1994,7 @@ extension AppAgentInputBar: UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         // 被动探针不参与竞争，但需与真实手势并存，否则会被系统判为互斥而收不到触点。
-        if gestureRecognizer === voiceInputTouchProbe || otherGestureRecognizer === voiceInputTouchProbe {
-            return true
-        }
-        // 切回键盘的轻点不能吃掉文字区自己的点按（移动光标）。
-        if gestureRecognizer === attachmentPanelDismissTap || otherGestureRecognizer === attachmentPanelDismissTap {
+        if gestureRecognizer === inputTouchProbe || otherGestureRecognizer === inputTouchProbe {
             return true
         }
         return false

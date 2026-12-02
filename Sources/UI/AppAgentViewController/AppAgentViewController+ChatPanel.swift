@@ -114,12 +114,14 @@ extension AppAgentViewController {
     ) {
         let keyboardLift = chatPanelKeyboardLift(for: inputBarExpandedFrame)
 
-        // 面板几何与键盘、inputBar 宽度都无关：键盘只把整个容器上移（下面的 `shiftedBounds`），
-        // inputBar 的可变展开宽只驱动容器横向平移。宿主底部预留高度只抬高 peek 档（紧凑框对齐抬高后的
-        // 输入栏）；面板仍铺到屏幕底部，展开时底部延伸、输入栏同步回到安全区位置。
+        // 面板几何与键盘、inputBar 实时宽度都无关：键盘只把整个容器上移（下面的 `shiftedBounds`），
+        // inputBar 手势中的可变宽度只驱动容器横向平移；面板宽度只跟静止展开宽度走（宽屏有最大宽度）。
+        // 宿主底部预留高度只抬高 peek 档（紧凑框对齐抬高后的输入栏）；面板仍铺到屏幕底部，
+        // 展开时底部延伸、输入栏同步回到安全区位置。
         chatPanelCoordinator.updateLayout(
             bounds: view.bounds,
             safeAreaInsets: view.safeAreaInsets,
+            expandedInputBarWidth: inputBarExpandedFrame.width,
             inputBarHeight: inputBarExpandedFrame.height,
             hostReservedBottomHeight: effectiveHostReservedBottomHeight
         )
@@ -140,13 +142,12 @@ extension AppAgentViewController {
             inputBarExpandedFrame: inputBarExpandedFrame
         )
         // 横向完全收起后重新展开；用实际显隐边界，不能把每帧 resize 当成重新进入。
-        if sessionContainer.alpha <= 0.01, sessionContainer.isVisuallyHidden,
-           layout.contentAlpha > 0.01 {
+        if chatPanelContainer.alpha <= 0.01, chatPanelContainer.isVisuallyHidden,
+           layout.panelAlpha > 0.01 {
             prepareChatForPresentation()
         }
+        // 收起成小球时只有面板淡出；工作区留在会话容器里继续显示，等用户点它的收起按钮。
         chatPanelContainer.apply(layout, animation: animation)
-        // 收起成小球时面板和工作区一起淡出；面板的位置、宽度和键盘位移仍只作用在面板容器上。
-        sessionContainer.applyContentAlpha(layout.contentAlpha, animation: animation)
 
         // 决策卡片要停在 inputBar 上方：面板 viewport 会一直延伸到 inputBar 底下那一段。
         let panelBottomInView = chatPanelContainer.frame.maxY
@@ -236,6 +237,7 @@ extension AppAgentViewController {
     func finishInputBarAfterSend() {
         inputBar.clearText()
         inputBar.removeAllAttachments()
+        inputBar.hideAttachmentPanel(showKeyboard: false)
         inputBar.textView.resignFirstResponder()
     }
 

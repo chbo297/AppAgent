@@ -167,6 +167,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../../ObjCSupport/include";
 				"INFOPLIST_KEY_LSApplicationCategoryType[sdk=macosx*]" = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "AppAgentDemo uses the camera to take a photo and attach it to your message.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "AppAgentDemo needs microphone access to record voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "AppAgentDemo needs speech recognition access to transcribe voice input.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -203,6 +204,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../../ObjCSupport/include";
 				"INFOPLIST_KEY_LSApplicationCategoryType[sdk=macosx*]" = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "AppAgentDemo uses the camera to take a photo and attach it to your message.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "AppAgentDemo needs microphone access to record voice input.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "AppAgentDemo needs speech recognition access to transcribe voice input.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

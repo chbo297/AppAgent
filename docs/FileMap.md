@@ -55,6 +55,7 @@
 | `LLMExecutor.swift` | LLM ↔ tool 执行循环引擎：流式调用、工具执行、重试、上下文压缩 |
 | `SessionDecisionCenter.swift` | `DecisionRequest` / `DecisionOption` / `DecisionOutcome` / `DecisionResponder` + 进程级 `DecisionResponderCentral` 注册表 |
 | `SessionStorage.swift` | SessionStorage 协议 + InMemory/File 实现 + SessionSnapshot Codable |
+| `SessionUIBinding.swift` | 会话与对话界面的绑定状态（界面显示 / 对话面板展开 / 工作区展开 / App active），推出可见与前台；只在内存，由界面层唯一写入 |
 | `SessionUIState.swift` | 线程安全 UI 中间状态：流式文本、错误、`pendingDecision`（等用户决定的阻塞态）、自定义状态；通过 onChange 回调观察 |
 
 ### Core/Model/ — LLM Provider 抽象

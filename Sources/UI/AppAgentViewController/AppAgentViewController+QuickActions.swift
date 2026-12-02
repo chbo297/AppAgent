@@ -19,8 +19,8 @@ extension AppAgentViewController {
             quickActionsView?.highlightItem(at: event.locationInHost)
             let action = quickActionsView?.highlightedAction
             let selectedAt = Date()
-            // 先摘掉面板，再改变输入栏 frame，避免面板跟着输入栏收缩或移动。
-            dismissQuickActions()
+            // 先摘掉面板，再改变输入栏 frame，避免面板跟着输入栏收缩或移动；松手时面板淡出。
+            dismissQuickActions(animated: true)
             action?.handler(selectedAt)
         case .cancelled:
             dismissQuickActions()
@@ -29,8 +29,7 @@ extension AppAgentViewController {
 
     func makeQuickActionsSnapshot() -> [AppAgentQuickAction] {
         let collapsed = inputBar.isCollapsed
-        let entries = quickActions
-        return [
+        var snapshot = [
             AppAgentQuickAction(
                 title: collapsed ? "展开" : "收起",
                 imageProvider: {
@@ -44,7 +43,11 @@ extension AppAgentViewController {
                     }
                 }
             )
-        ] + entries + [
+        ] + quickActions
+        guard includesSettingsQuickAction else {
+            return snapshot
+        }
+        snapshot.append(
             AppAgentQuickAction(
                 title: "设置",
                 imageProvider: {
@@ -54,7 +57,8 @@ extension AppAgentViewController {
                     self?.presentSettings()
                 }
             )
-        ]
+        )
+        return snapshot
     }
 
     /// 两种状态均以原按钮的 56×56pt 真实边界为锚点。
@@ -65,6 +69,10 @@ extension AppAgentViewController {
     func showQuickActions(animated: Bool) {
         dismissQuickActions()
         let panel = AppAgentQuickActionsView(actions: makeQuickActionsSnapshot())
+        // 原按钮行选中时圆环保持按下的放大尺寸，选中其他行或移出菜单时缩回输入栏里的原尺寸。
+        panel.onHighlightChange = { [weak self] index in
+            self?.inputBar.menuButton.setPressFeedback(index == 0)
+        }
         inputBar.setQuickActionsVisible(true)
         panel.show(
             anchorFrame: quickActionsAnchorFrame,
@@ -75,10 +83,11 @@ extension AppAgentViewController {
         quickActionsView = panel
     }
 
-    func dismissQuickActions() {
-        quickActionsView?.dismiss()
+    func dismissQuickActions(animated: Bool = false) {
+        quickActionsView?.dismiss(animated: animated)
         quickActionsView = nil
         inputBar.setQuickActionsVisible(false)
+        inputBar.menuButton.setPressFeedback(false)
     }
 
     private func makeQuickActionsHapticGenerator() -> UIImpactFeedbackGenerator {

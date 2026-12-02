@@ -287,6 +287,51 @@ for await event in session.sendMessage("What is the weather in Tokyo?") {
 }
 ```
 
+## Life tools: Calendar and Reminders
+
+`AppAgentLifeTools` is a separate SwiftPM product. It adds the `calendar` and `reminders` tools backed by
+EventKit. It is separate because App Store review scans linked frameworks: linking EventKit requires the
+calendar / reminders purpose strings even if the app never asks. Hosts that do not need these tools are not
+affected.
+
+```swift
+.product(name: "AppAgentLifeTools", package: "AppAgent")
+```
+
+```swift
+import AppAgentLifeTools
+
+// Registers only domains whose Info.plist purpose string exists; returns what was registered.
+let enabled = await LifeTools.register(in: .default, domains: [.calendar, .reminders])
+
+// Ask once before the agent reads calendar / reminder content (it is sent to the model provider).
+let profile = AIAgentProfile(
+    identity: "...",
+    toolPermissionPolicy: LifeToolsPermissionPolicy()
+)
+```
+
+Info.plist keys (iOS 17+, plus the old ones for iOS 15–16):
+
+- Calendar: `NSCalendarsFullAccessUsageDescription`, `NSCalendarsUsageDescription`
+- Reminders: `NSRemindersFullAccessUsageDescription`, `NSRemindersUsageDescription`
+
+Behavior:
+
+- Both tools join the on-demand group `life`: one line in the system prompt until the model calls `load_tools`.
+- System permission is requested on first use, never at launch. Full access is required; write-only calendar
+  access cannot read back the app's own events, so it is not used. Denied access fails fast with a "go to
+  Settings" message and is not re-requested.
+- Safety per op: list / search / get / free_slots are `.safe`, create / update / complete are `.moderate`,
+  delete and a missing / unknown op are `.sensitive`. `toolMutationPolicy = .readOnly` blocks every write.
+- `LifeToolsPermissionPolicy` puts read ops behind the `appagent.life.read` permission card (once / session /
+  always). If the host already has a policy, call `LifeTools.requiredPermission(toolName:arguments:)` from it.
+- Recurring events: search returns each occurrence with `occurrence_start`; update / delete require
+  `span: this | future`, so a one-off change cannot silently rewrite the series.
+- Results start with the current time and time zone; times are ISO 8601 with offset, plus the weekday.
+  Search is capped at one year and 200 items. Delete results carry the old fields so the model can recreate.
+- Location reminders use WGS84 coordinates. Map hosts convert from their own coordinate system first.
+
 ## Built-In Tools
 
 The SDK includes tools for clarification, memory, todos, logical file resources, progressive skills, text-to-speech, delegation, unified session discovery, clipboard, haptics, screenshots, app actions/navigation/state, and web search.

@@ -353,7 +353,7 @@ extension AppAgentViewController {
             reloadFromSession(reason: .runningUpdate)
 
         case SessionUIState.runActivityKey:
-            refreshRunActivity()
+            scheduleRunActivityRefresh()
 
         case SessionUIState.runStageKey:
             if let record = session.turnRecord(turnID: session.currentTurnID), !record.isFinished,
@@ -560,8 +560,9 @@ extension AppAgentViewController {
                       self.streamConsumerToken == consumerToken,
                       self.currentSession === session else { return }
                 switch event {
-                case .reasoningContent, .toolCallStarted, .toolCallCompleted, .toolCallFailed, .notice:
-                    // 内容由 Core 累积，消费流只催刷新，重新绑定不需要重建消费者。
+                case .notice:
+                    // 提示只写进 turnRecord，不发 runActivity 通知，这里催一次刷新。
+                    // 思考与工具事件由 runActivityKey 通知节流刷新，不在这里重复刷。
                     self.refreshRunActivity()
 
                 case .completed, .error:
@@ -581,6 +582,33 @@ extension AppAgentViewController {
             // 流关闭发生在执行器摘掉任务之后：这是「已经不在跑了」最可靠的那一刻。
             self.refreshInputBarRunState()
             self.reloadFromSession(reason: .runningUpdate)
+        }
+    }
+
+    static let runActivityRefreshInterval: TimeInterval = 0.1
+
+    /// 首个通知立刻刷新，之后的合并到间隔末尾刷一次：工具开始仍即时可见，思考 token 不再逐个重建整行。
+    func scheduleRunActivityRefresh() {
+        guard !isRunActivityRefreshScheduled else {
+            return
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastRunActivityRefresh
+        guard elapsed < Self.runActivityRefreshInterval else {
+            lastRunActivityRefresh = ProcessInfo.processInfo.systemUptime
+            refreshRunActivity()
+            return
+        }
+        isRunActivityRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.runActivityRefreshInterval - elapsed) { [weak self] in
+            guard let self else {
+                return
+            }
+            self.isRunActivityRefreshScheduled = false
+            guard self.allowsUIUpdates else {
+                return
+            }
+            self.lastRunActivityRefresh = ProcessInfo.processInfo.systemUptime
+            self.refreshRunActivity()
         }
     }
 

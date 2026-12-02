@@ -229,6 +229,11 @@ public enum ChatMessageAssembler {
         var turns: [Turn] = []
 
         for message in messages {
+            // 运行时事实帧（CONTEXT BEGIN/END）只给模型看：它排在本轮用户消息之前，
+            // 若不跳过会落进上一轮，被当成 agent 正文显示出来。
+            if message.messageType == .context {
+                continue
+            }
             if message.isGenuineUserInput {
                 // 只有真的用户发言才开新的一轮。turnID 缺失（旧快照）时接着上一个编号。
                 let key = message.turnID ?? ((turns.last?.key ?? 0) + 1)

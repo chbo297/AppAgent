@@ -21,7 +21,8 @@ import Foundation
 public final class LLMExecutor: @unchecked Sendable {
 
     /// 发给模型的历史里最多保留几个带图的工具结果（截图等）的原图。
-    static let recentToolImageLimit = 2
+    /// 只留最近一张：真机一轮里连截 5 次，留两张时请求体在 500–830KB 之间来回，每轮首字慢 5–12 秒。
+    static let recentToolImageLimit = 1
 
     /// 单次回复撞到输出上限（max_tokens）后，每轮最多自动续写几次。
     static let maxOutputContinuations = 3

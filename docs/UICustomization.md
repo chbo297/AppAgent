@@ -70,6 +70,9 @@ ui.quickActions = [
 ```
 
 Array order is nearest-to-finger first. The complete menu is `[expand/collapse, your entries…, AppAgent settings]`.
+Only expand/collapse is fixed. Set `ui.includesSettingsQuickAction = false` (default `true`) to drop the built-in
+settings row and lay out the rest yourself; call `ui.presentSettings()` to open AppAgent settings inside AppAgent's
+own window (it shows hidden UI first), e.g. from a row in your own settings page.
 All rows are 56pt. Near the top edge, the menu opens downward while preserving nearest-first order. A long list
 has a height-limited viewport; hold near its top/bottom edge to scroll without releasing the original press.
 
@@ -84,6 +87,9 @@ if the owner also retains `ui`. Changing the array only affects the next opening
 These are UI configuration, not persisted agent/session state.
 The initializer is `AppAgentQuickAction(title:imageProvider:handler:)`: `imageProvider` is a lazy `@MainActor () -> UIImage?`,
 and `handler` is `@MainActor (Date) -> Void`.
+
+The press needed to open the menu defaults to `AppAgentInputBar.defaultQuickActionsPressDuration` (0.7s). Only the host
+app changes it, through `ui.quickActionsPressDuration` (seconds, negative values clamp to 0); it applies from the next press.
 
 ## Observing AppAgent UI State
 
@@ -114,6 +120,12 @@ func appAgentUIStateDidChange(_ state: AppAgentUIState) {
 ```
 
 All rects are in host **window** coordinates. State is de-duplicated by geometry, so the same picture is never reported twice. `ui.state` gives the same snapshot on demand.
+
+Three visibility flags are independent: `isWindowVisible` (whole UI incl. the ball), `isInputBarCollapsed` (chat panel collapsed
+into the ball) and `isWorkspaceExpanded` (the bound session's workspace). The workspace stays on screen while the chat panel is
+collapsed, until the user taps its collapse button. The bound session carries the same states plus app activity as
+`session.uiBinding: SessionUIBinding?` (nil = not bound); `isForeground` is true when either the chat panel or the workspace is
+actually visible. See [Workspace](Workspace.md) «会话与界面的状态».
 
 ## Host navigation accessory and bottom reservation
 

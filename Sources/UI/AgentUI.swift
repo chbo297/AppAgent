@@ -40,6 +40,26 @@ public final class AgentUI {
             viewController.quickActions = newValue
         }
     }
+    /// 是否在快捷操作最远端固定加入 AppAgent 设置入口，默认 true。
+    /// 宿主关掉后自己决定是否在 `quickActions` 里放设置入口，需要时调用 `presentSettings()`。
+    public var includesSettingsQuickAction: Bool {
+        get {
+            viewController.includesSettingsQuickAction
+        }
+        set {
+            viewController.includesSettingsQuickAction = newValue
+        }
+    }
+    /// 按住小球多久呼出快捷操作，默认 `AppAgentInputBar.defaultQuickActionsPressDuration`（0.7 秒）。
+    /// 只有宿主 App 经这里配置；负数按 0 处理。
+    public var quickActionsPressDuration: TimeInterval {
+        get {
+            viewController.inputBar.quickActionsPressDuration
+        }
+        set {
+            viewController.inputBar.quickActionsPressDuration = max(0, newValue)
+        }
+    }
     public var delegate: AppAgentUIDelegate? {
         get {
             viewController.uiDelegate
@@ -191,6 +211,17 @@ public final class AgentUI {
         viewController.invalidateHostReservedBottomHeight()
     }
 
+    /// 在 AppAgent 自己的窗口里打开 AppAgent 设置页；UI 隐藏时先显示，会话还在准备时不打开。
+    public func presentSettings() {
+        if !isVisible {
+            show()
+        }
+        guard isVisible else {
+            return
+        }
+        viewController.presentSettings()
+    }
+
     deinit {
         let resources = AgentUIRetiredResources(window: window, controller: viewController, workspace: workspace)
         Task { @MainActor in
@@ -242,6 +273,7 @@ private final class AgentUIRetiredResources: @unchecked Sendable {
     @MainActor func dispose() {
         window.isHidden = true
         controller.deactivateUIBinding()
+        controller.releaseSessionUIBinding(controller.currentSession)
         workspace.tearDown()
         window.rootViewController = nil
     }

@@ -48,6 +48,10 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区（状态栏、刘海、横屏左右、底部手势区）加底部输入栏。
     /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏、输入栏长高）时调用，调用时视图 frame 已是新尺寸。默认不处理。
     func safeAreaDidChange(_ insets: UIEdgeInsets)
+
+    /// 截工作区（`screenshot target=workspace`）时这个插槽的画面。默认 nil：SDK 直接截视图本身，普通 UIKit 内容足够。
+    /// 内容由 OpenGL / Metal 等引擎直接绘制、普通截图拿不到时，宿主返回引擎自己的截图，SDK 按插槽 frame 铺到 H5 下面。
+    func snapshotImage() -> UIImage?
 }
 
 /// 可选扩展接入点：`ui.workspace.configure(host: host)`；nil 移除扩展，纯 H5 不要求实现此协议。
@@ -78,10 +82,14 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output
 }
 
-/// 不关心安全区的插槽视图（纯背景）不必实现。
+/// 不关心安全区的插槽视图（纯背景）不必实现；普通 UIKit 内容的插槽不必提供截图。
 public extension AppAgentWorkspaceSlotView {
 
     func safeAreaDidChange(_ insets: UIEdgeInsets) {
+    }
+
+    func snapshotImage() -> UIImage? {
+        nil
     }
 }
 

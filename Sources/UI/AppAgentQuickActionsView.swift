@@ -10,6 +10,8 @@ final class AppAgentQuickActionsView: UIView {
     let actions: [AppAgentQuickAction]
     private(set) var layout: AppAgentQuickActionsLayout?
     private(set) var highlightedIndex: Int?
+    /// 选中行变化时回调（含移出菜单变为 nil），控制器据此切换原按钮圆环的大小。
+    var onHighlightChange: ((Int?) -> Void)?
     var highlightedAction: AppAgentQuickAction? {
         highlightedIndex.map { index in
             actions[index]
@@ -143,10 +145,31 @@ final class AppAgentQuickActionsView: UIView {
         }
     }
 
-    func dismiss() {
+    /// `animated` 时面板与背后的压暗层一起 0.14 秒淡出，结束后再移除；已不在窗口上时直接移除。
+    /// 淡出前把面板从输入栏挪到屏幕层（位置不变，夹在压暗层与输入栏之间），松手后的展开 / 收起改变输入栏 frame 时
+    /// 面板不跟着动，原按钮圆环仍在面板之上。
+    func dismiss(animated: Bool = false) {
         stopAutoScroll()
         lastTouchPoint = nil
         highlightedIndex = nil
+        onHighlightChange = nil
+        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled,
+              let host = superview, let screen = dimmingView.superview, host.superview === screen else {
+            tearDown()
+            return
+        }
+        let centerInScreen = host.convert(center, to: screen)
+        screen.insertSubview(self, belowSubview: host)
+        center = centerInScreen
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
+            self.alpha = 0
+            self.dimmingView.alpha = 0
+        }, completion: { _ in
+            self.tearDown()
+        })
+    }
+
+    private func tearDown() {
         for row in rowViews.values {
             row.releaseImage()
             row.removeFromSuperview()
@@ -213,6 +236,7 @@ final class AppAgentQuickActionsView: UIView {
     private func makeRow(at index: Int) -> AppAgentQuickActionRowView {
         let row = AppAgentQuickActionRowView(action: actions[index], showsTitle: index != 0)
         row.iconOnTrailingSide = layout?.opensLeft ?? false
+        row.scalesIconWithHighlight = index == 0
         row.layer.cornerRadius = AppAgentQuickActionsLayout.rowHeight / 2
         return row
     }
@@ -232,6 +256,7 @@ final class AppAgentQuickActionsView: UIView {
         for (rowIndex, row) in rowViews {
             row.isHighlighted = rowIndex == index
         }
+        onHighlightChange?(index)
         if feedback, index != nil {
             selectionFeedback.selectionChanged()
             selectionFeedback.prepare()
@@ -307,8 +332,18 @@ private final class AppAgentQuickActionRowView: UIView {
     var isHighlighted = false {
         didSet {
             backgroundColor = isHighlighted ? AppAgentAppearance.quickActionsHighlight : .clear
+            updateIconScale(animated: oldValue != isHighlighted)
         }
     }
+
+    /// 原按钮行的箭头随选中放大、未选中缩小，与圆环同步；其他行图标不缩放。
+    var scalesIconWithHighlight = false {
+        didSet {
+            updateIconScale(animated: false)
+        }
+    }
+    static let unhighlightedIconScale: CGFloat = 0.9
+    static let highlightedIconScale: CGFloat = 1.1
 
     init(action: AppAgentQuickAction, showsTitle: Bool) {
         super.init(frame: .zero)
@@ -338,8 +373,29 @@ private final class AppAgentQuickActionRowView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let center = iconCenter ?? CGPoint(x: iconOnTrailingSide ? bounds.width - 28 : 28, y: bounds.midY)
-        iconView.frame = CGRect(x: center.x - 12, y: center.y - 12, width: 24, height: 24)
+        // 图标可能带缩放 transform，只设 bounds/center，不碰 frame。
+        iconView.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+        iconView.center = center
         titleLabel.frame = CGRect(x: iconOnTrailingSide ? 16 : 52, y: 0, width: max(0, bounds.width - 68), height: bounds.height)
+    }
+
+    private func updateIconScale(animated: Bool) {
+        let scale: CGFloat
+        if scalesIconWithHighlight {
+            scale = isHighlighted ? Self.highlightedIconScale : Self.unhighlightedIconScale
+        } else {
+            scale = 1
+        }
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        guard animated, !UIAccessibility.isReduceMotionEnabled else {
+            iconView.transform = transform
+            return
+        }
+        // 时长与原按钮圆环的按下反馈一致：放大 0.10 秒、缩小 0.14 秒。
+        UIView.animate(withDuration: isHighlighted ? 0.10 : 0.14, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.iconView.transform = transform
+        }
     }
 }
 #endif

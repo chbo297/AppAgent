@@ -187,10 +187,17 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                             apiProtocol: configuration.apiProtocol,
                             secrets: [configuration.apiKey] + Array(configuration.customHeaders.values)
                         )
-                        trace.record(
-                            phase: "request",
-                            payload: String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-                        )
+                        if Logger.logsProviderPayloads {
+                            trace.record(
+                                phase: "request",
+                                payload: String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                            )
+                        } else {
+                            trace.record(
+                                phase: "request_size",
+                                payload: "bytes=\(request.httpBody?.count ?? 0) messages=\(messages.count) tools=\(tools.count)"
+                            )
+                        }
 
                         // 最低支持 iOS 15 / macOS 12，`URLSession.bytes` 一定可用——
                         // 原来的 iOS 13/14 delegate 降级路径已随最低版本上调删除。
@@ -514,13 +521,20 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 }
 
 /// 记录应用层报文；不记录认证头。完整 payload 分块后仍走既有日志轮转与导出。
+/// 请求体与逐行响应只在 `Logger.logsProviderPayloads` 打开时完整记录；其余阶段（状态、错误、结束路径）总是记录。
 struct ProviderWireTrace: Sendable {
     let requestID: String
     let apiProtocol: APIProtocol
     let secrets: [String]
 
+    /// 体积随对话增长或按 token 计数的阶段。
+    static let payloadPhases: Set<String> = ["request", "response_line", "sse"]
+
     func record(phase: String, sequence: Int = 0, payload: @autoclosure () -> String) {
         guard Logger.isEnabled, Logger.minimumLevel <= .debug else {
+            return
+        }
+        guard Logger.logsProviderPayloads || !Self.payloadPhases.contains(phase) else {
             return
         }
         Logger.diagnosticPayload(

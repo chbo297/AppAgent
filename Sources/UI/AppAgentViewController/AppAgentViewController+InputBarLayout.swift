@@ -75,7 +75,7 @@ extension AppAgentViewController {
         var context = AppAgentInputBarFramePolicy.Context(
             bounds: view.bounds,
             safeAreaInsets: view.safeAreaInsets,
-            keyboardHeight: effectiveKeyboardHeight,
+            keyboardHeight: inputBarBottomAvoidanceHeight,
             storedExpandedWidth: storedExpandedInputBarWidth,
             storedCollapsedPlacement: storedCollapsedInputBarPlacement,
             hostReservedBottomLift: hostReservedBottomLift
@@ -241,6 +241,8 @@ extension AppAgentViewController {
     }
 
     func collapseInputBar(animated: Bool) {
+        // 收成小球时附件输入态一并结束，面板不留在屏幕上。
+        inputBar.hideAttachmentPanel(showKeyboard: false)
         isDraggingExpandedInputBar = false
         isDraggingCollapsedInputBar = false
         resetExpandedResizeInteractionTracking()

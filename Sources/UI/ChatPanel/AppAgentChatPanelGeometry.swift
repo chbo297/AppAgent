@@ -30,7 +30,7 @@ struct AppAgentChatPanelGeometry: Equatable {
     /// BODragScroll 持有的固定面板尺寸。
     ///
     /// **只随窗口尺寸/安全区变化，键盘完全不参与**：键盘只把 ChatPanel 容器整体上移
-    /// （`AppAgentChatPanelContainerView` 的 frame），面板自身高度、展示高度和档位全程不变。
+    /// （`AppAgentChatPanelContainerView` 的 frame）。输入态切换可用档位，各档的高度仍以窗口为准。
     let panelSize: CGSize
 
     /// peek 档对应的实际展示高度。
@@ -53,9 +53,13 @@ struct AppAgentChatPanelGeometry: Equatable {
 
     /// 根据控制器与安全区生成合法几何；无有效空间时返回 nil。
     ///
-    /// **宽度只按 AppAgentViewController 的 view 算，不看 inputBar**：面板/列表是一个稳定区域，
-    /// inputBar 的可变展开宽只驱动外层容器（`AppAgentChatPanelContainerView`）的横向平移与淡出，
-    /// 不改面板尺寸——否则拖窄 inputBar 或其宽度抖动会连带触发列表宽度变化与整表行高重测。
+    /// **宽度 = inputBar 静止展开宽度 + 两侧 `horizontalOutset`，最多到 view 宽度**：peek 紧凑框左右各缩
+    /// `compactHorizontalInset`，正好与展开态 inputBar 等宽；宽屏 inputBar 有最大宽度时面板随之封顶，
+    /// 不会在收起时从 inputBar 两侧露出来。竖屏 inputBar 铺满可用区，面板即铺满安全区内宽度。
+    /// 只取「静止展开宽度」（`preferredExpandedFrame`），不取 inputBar 实时 frame：拖窄 / 收起手势中
+    /// inputBar 的可变宽度只驱动外层容器（`AppAgentChatPanelContainerView`）的横向平移与淡出，
+    /// 不改面板尺寸——否则手势每帧都会连带触发列表宽度变化与整表行高重测。旋转、分屏等让静止展开宽度
+    /// 变化时面板才跟着变。`expandedInputBarWidth` 为 nil 或无效时（inputBar 几何未就绪）按 view 宽度。
     /// 键盘同样不是参数：键盘只让宿主把整个 ChatPanel 容器上移，面板几何不跟着变。
     ///
     /// `hostReservedBottomHeight` 只抬高 peek 档：收起态输入栏停在宿主预留高度之上，peek 的紧凑框要和它对齐；
@@ -63,6 +67,7 @@ struct AppAgentChatPanelGeometry: Equatable {
     init?(
         bounds: CGRect,
         safeAreaInsets: UIEdgeInsets,
+        expandedInputBarWidth: CGFloat? = nil,
         inputBarHeight: CGFloat = AppAgentInputBarMetrics.barHeight,
         hostReservedBottomHeight: CGFloat = 0
     ) {
@@ -74,8 +79,15 @@ struct AppAgentChatPanelGeometry: Equatable {
         let maximumDisplayHeight = panelHeight
         guard maximumDisplayHeight > 0 else { return nil }
 
-        // 宽度直接取 view 宽度，与 inputBar 的可变展开宽完全解耦。
-        let panelWidth = bounds.width
+        let panelWidth: CGFloat
+        if let expandedInputBarWidth, expandedInputBarWidth > 0 {
+            panelWidth = min(
+                bounds.width,
+                expandedInputBarWidth + AppAgentChatPanelContainerLayout.horizontalOutset * 2
+            )
+        } else {
+            panelWidth = bounds.width
+        }
 
         let listBottomInset = min(
             maximumDisplayHeight,

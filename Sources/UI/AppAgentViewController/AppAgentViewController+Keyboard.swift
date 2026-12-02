@@ -21,9 +21,21 @@ extension AppAgentViewController {
         height: CGFloat,
         animation: AppAgentKeyboardObserver.Animation
     ) {
-        let oldEffectiveKeyboardHeight = effectiveKeyboardHeight
+        let oldEffectiveKeyboardHeight = inputBarBottomAvoidanceHeight
         observedKeyboardHeight = height
-        let newEffectiveKeyboardHeight = effectiveKeyboardHeight
+        observedKeyboardAnimation = height > 0 ? animation : nil
+        // iPad 可以保留输入焦点并收起软键盘；键盘与附件互切时仍属于同一次输入。
+        if shouldInputBarAvoidKeyboard {
+            chatPanelCoordinator.setInputActive(height > 0 || inputBar.isShowingAttachmentPanel)
+        }
+        if attachmentPanelKeyboardHandoff != nil, effectiveKeyboardHeight > 0 {
+            // 从加号面板切回键盘：键盘到了才撤面板，和输入栏一起走键盘的曲线。
+            ambientKeyboardAnimation = AppAgentUIAnimation(duration: animation.duration, options: animation.options)
+            finishAttachmentPanelKeyboardHandoff(animation: animation)
+            ambientKeyboardAnimation = nil
+            return
+        }
+        let newEffectiveKeyboardHeight = inputBarBottomAvoidanceHeight
 
         // 列表底部 inset 是固定几何量（展开态 inputBar 白色背景顶部到屏幕底部），键盘只让 inputBar 与
         // ChatPanel 容器整体上移，这里不再改列表 inset。
@@ -36,7 +48,7 @@ extension AppAgentViewController {
         }
 
         // 键盘顶起就一件事：在键盘自己的动画块里重算 inputBar 与 ChatPanel 容器的位置，整个容器
-        // 一起上移。面板自身高度、展示高度、档位都不变，块内的派生写入直接提交、继承这条动画上下文。
+        // 一起上移。块内的派生写入继承这条动画上下文。
         // 时长**和曲线**都用键盘给的那份，否则两者同时出发却不同速，中途会看出错位。
         //
         // 这条曲线也要带给宿主：块内的 `applyInputBarFrame` 拿到的是 `.immediate`，

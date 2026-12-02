@@ -26,6 +26,9 @@ public struct AppAgentOccludingArea: Equatable, Sendable {
 
         /// 等用户拍板的决策卡片。
         case decisionCard
+
+        /// 加号面板的露出部分（图片 / 文件 / 最近照片）。
+        case attachmentPanel
     }
 
     public let kind: Kind
@@ -91,6 +94,12 @@ public enum AppAgentUIChangeReason: Equatable, Sendable {
     /// 竖向拖拽改变对话面板展示高度，跟手逐帧。
     case chatPanelHeightPan
 
+    /// 加号面板展开 / 收起，或被拖动改变展示高度（输入栏随之避让）。
+    case attachmentPanel
+
+    /// 工作区展开 / 收起，或当前会话的工作区内容变得可显示 / 不可显示。
+    case workspace
+
     /// overlay window 显示/隐藏。
     case visibility
 }
@@ -98,15 +107,24 @@ public enum AppAgentUIChangeReason: Equatable, Sendable {
 /// AppAgent 当前的展示状态快照。
 ///
 /// `areas` 是唯一真相，具体某一块的位置靠 `frame(of:)` 取；不要另存一份拷贝。
+/// 三个显隐状态彼此独立：界面整体是否显示（`isWindowVisible`）、对话面板是否收成小球（`isInputBarCollapsed`）、
+/// 工作区是否展开（`isWorkspaceExpanded`）。对话面板收成小球时工作区可以仍然展开、单独留在前台。
+/// 绑定会话的同一份状态（再加上 App 是否 active）记在 `AISession.uiBinding`。
 public struct AppAgentUIState: Equatable, Sendable {
     public let reason: AppAgentUIChangeReason
     public let animation: AppAgentUIAnimation
 
     /// overlay window 是否可见。为 false 时 `areas` 必然为空。
     public let isWindowVisible: Bool
+
+    /// 输入栏收成了小球，对话面板随之收起。界面隐藏时是下次显示的样子。
     public let isInputBarCollapsed: Bool
 
-    /// 参与避让的键盘高度（只有 AppAgent 自己的输入框拉起的键盘才非 0）。
+    /// 当前会话的工作区展开（会话要显示、有可显示的内容、工作区功能开着）。不随对话面板收起；
+    /// 界面隐藏时记的是下次显示时的样子。工作区铺满整屏，展开且界面可见时盖住整个宿主窗口。
+    public let isWorkspaceExpanded: Bool
+
+    /// 输入栏底部的避让高度：AppAgent 自己的输入框拉起的键盘，或加号面板（最多到它的默认高度），取大的。
     public let keyboardHeight: CGFloat
     public let areas: [AppAgentOccludingArea]
 
@@ -114,12 +132,14 @@ public struct AppAgentUIState: Equatable, Sendable {
                 animation: AppAgentUIAnimation,
                 isWindowVisible: Bool,
                 isInputBarCollapsed: Bool,
+                isWorkspaceExpanded: Bool,
                 keyboardHeight: CGFloat,
                 areas: [AppAgentOccludingArea]) {
         self.reason = reason
         self.animation = animation
         self.isWindowVisible = isWindowVisible
         self.isInputBarCollapsed = isInputBarCollapsed
+        self.isWorkspaceExpanded = isWorkspaceExpanded
         self.keyboardHeight = keyboardHeight
         self.areas = areas
     }

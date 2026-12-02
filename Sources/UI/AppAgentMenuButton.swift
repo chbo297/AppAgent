@@ -14,6 +14,13 @@ public final class AppAgentMenuButton: UIButton {
     private let ringLayer = CAShapeLayer()
     private var isPressFeedbackActive = false
 
+    /// 圆环内是否填底色。快捷操作菜单显示时关掉，只留圆环叠在菜单材质上。
+    var showsFill = true {
+        didSet {
+            applyRingAppearance()
+        }
+    }
+
     public convenience init() {
         self.init(frame: .zero)
     }
@@ -88,7 +95,9 @@ public final class AppAgentMenuButton: UIButton {
     private func applyRingAppearance() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        ringLayer.fillColor = AppAgentAppearance.menuFill.resolvedColor(with: traitCollection).cgColor
+        ringLayer.fillColor = showsFill
+            ? AppAgentAppearance.menuFill.resolvedColor(with: traitCollection).cgColor
+            : UIColor.clear.cgColor
         ringLayer.strokeColor = AppAgentAppearance.menuStroke.resolvedColor(with: traitCollection).cgColor
         ringLayer.lineWidth = borderWidth
         ringLayer.opacity = isEnabled ? 1 : 0.35

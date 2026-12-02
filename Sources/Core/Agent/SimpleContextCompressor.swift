@@ -274,7 +274,8 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
                     AIAgentMessage.ToolCallResult(
                         toolCallId: toolResult.toolCallId,
                         content: toolResult.content
-                            + " [\(toolResult.images.count) image(s) omitted to save context; capture again if needed]",
+                            + " [\(toolResult.images.count) image(s) omitted to save context; a later capture is kept. "
+                            + "Capture again only if the screen changed since]",
                         isError: toolResult.isError
                     )
                 )

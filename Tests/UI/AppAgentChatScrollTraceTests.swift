@@ -180,7 +180,9 @@ final class AppAgentChatScrollTraceTests: XCTestCase {
         let savedEnabled = Logger.isEnabled
         let savedLevel = Logger.minimumLevel
         let savedHandler = Logger.handler
+        let savedScroll = Logger.logsChatScroll
         defer {
+            Logger.logsChatScroll = savedScroll
             Logger.isEnabled = savedEnabled
             Logger.minimumLevel = savedLevel
             Logger.handler = savedHandler
@@ -190,6 +192,7 @@ final class AppAgentChatScrollTraceTests: XCTestCase {
         let captured = Locked<[String]>(wrappedValue: [])
         Logger.isEnabled = true
         Logger.minimumLevel = .info
+        Logger.logsChatScroll = true
         Logger.handler = { _, line in
             if line.contains("[ChatScrollTrace]") {
                 captured.mutate { $0.append(line) }

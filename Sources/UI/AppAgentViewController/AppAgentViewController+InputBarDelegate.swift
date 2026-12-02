@@ -81,14 +81,14 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
     }
 
     // 场景：inputBar 的输入框激活或失焦时触发，用当前已观察到的键盘高度重新计算 inputBar 是否需要避让。
-    // 激活时面板若收在 peek，自动弹到半屏，让用户输入时能看到对话。
     public func inputBar(_ bar: AppAgentInputBar, didChangeTextInputFocus isFocused: Bool) {
         logInputBarDelegate("didChangeTextInputFocus isFocused=\(isFocused)")
+        if isFocused, bar.isShowingAttachmentPanel {
+            beginAttachmentPanelKeyboardHandoff()
+        }
+        chatPanelCoordinator.setInputActive(isFocused || bar.isShowingAttachmentPanel)
         layoutInputBar(reason: .keyboard)
         if isFocused {
-            if chatPanelCoordinator.isAtPeekDetent {
-                setChatPanelDetent(.half, animated: true)
-            }
             scrollToBottom(animated: true)
         }
     }
@@ -197,6 +197,27 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
         logInputBarDelegate("didSelectAttachmentSource source=\(source)")
         attachmentPickSessionId = currentSessionId
         attachmentPicker.present(source, remainingImageSlots: bar.remainingImageAttachmentSlots)
+    }
+
+    // 场景：加号面板里勾选 / 取消勾选一张最近照片（已有相册权限才显示）。
+    public func inputBar(_ bar: AppAgentInputBar, didToggleRecentPhoto localIdentifier: String, selected: Bool) {
+        logInputBarDelegate("didToggleRecentPhoto selected=\(selected)")
+        if selected {
+            selectRecentPhoto(localIdentifier)
+        } else {
+            deselectRecentPhoto(localIdentifier)
+        }
+    }
+
+    // 场景：附件被添加、点叉移除或发送后清空；面板里照片的勾跟着附件走。
+    public func inputBarDidChangeAttachments(_ bar: AppAgentInputBar) {
+        syncRecentPhotoSelections()
+    }
+
+    // 场景：点加号进入附件输入态、点叉 / 点输入框 / 选了一格退出；面板升起或沉下，输入栏跟着避让。
+    public func inputBar(_ bar: AppAgentInputBar, didChangeAttachmentPanelVisibility isShowing: Bool) {
+        logInputBarDelegate("didChangeAttachmentPanelVisibility isShowing=\(isShowing)")
+        setAttachmentPanelPresented(isShowing, animated: true)
     }
 
     // 场景：发送前点掉了附件，或再选一个文件替换了旧的；拷进工作区的那份没人会再用，删掉。

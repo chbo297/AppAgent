@@ -94,12 +94,15 @@ final class LLMStreamFailureTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("wire-log-test-\(UUID().uuidString)", isDirectory: true)
         let runLog = AppAgentRunLog(directory: dir)
+        let oldPayloads = Logger.logsProviderPayloads
         Logger.isEnabled = true
         Logger.minimumLevel = .debug
+        Logger.logsProviderPayloads = true
         Logger.handler = { _, message in
             runLog.append(message)
         }
         defer {
+            Logger.logsProviderPayloads = oldPayloads
             Logger.handler = oldHandler
             Logger.minimumLevel = oldLevel
             Logger.isEnabled = oldEnabled
@@ -132,6 +135,42 @@ final class LLMStreamFailureTests: XCTestCase {
         }
         XCTAssertGreaterThan(pieces.count, 1)
         XCTAssertEqual(pieces.joined(), "data: \(payload)")
+    }
+
+    /// 默认不逐行记录响应和请求体（真机上会拖慢对话），错误与结束路径照常记录。
+    func testPayloadPhasesAreSkippedUnlessPayloadLoggingIsOn() throws {
+        let oldEnabled = Logger.isEnabled
+        let oldLevel = Logger.minimumLevel
+        let oldHandler = Logger.handler
+        let oldPayloads = Logger.logsProviderPayloads
+        let lines = Locked<[String]>(wrappedValue: [])
+        Logger.isEnabled = true
+        Logger.minimumLevel = .debug
+        Logger.logsProviderPayloads = false
+        Logger.handler = { _, message in
+            lines.mutate {
+                $0.append(message)
+            }
+        }
+        defer {
+            Logger.logsProviderPayloads = oldPayloads
+            Logger.handler = oldHandler
+            Logger.minimumLevel = oldLevel
+            Logger.isEnabled = oldEnabled
+        }
+        let trace = ProviderWireTrace(requestID: "gate-test", apiProtocol: .openaiCompletions, secrets: [])
+        trace.record(phase: "request", payload: "{}")
+        trace.record(phase: "response_line", sequence: 1, payload: "data: {}")
+        trace.record(phase: "sse", sequence: 1, payload: "event=")
+        trace.record(phase: "http_error_body", sequence: 1, payload: "bad gateway")
+        trace.record(phase: "eof", payload: "lines=1")
+        XCTAssertEqual(lines.wrappedValue.count, 2)
+        XCTAssertTrue(lines.wrappedValue.contains { line in
+            line.contains("phase=http_error_body")
+        })
+        XCTAssertTrue(lines.wrappedValue.contains { line in
+            line.contains("phase=eof")
+        })
     }
 
     func testRetryOnlyPersistsFinalAttemptTextAndNeverUnexecutedCalls() async throws {

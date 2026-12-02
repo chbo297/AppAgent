@@ -520,6 +520,50 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
     }
 
+    // MARK: - 截图
+
+    /// 工作区截图：插槽在下（宿主给的引擎截图，没给就画视图本身），H5 快照在上，再画左上角收起按钮。
+    /// H5 用 WKWebView 自己的快照接口，普通图层渲染拿不到网页内容。
+    func captureImage(maxPixelWidth: CGFloat) async -> UIImage? {
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+        var webImage: UIImage?
+        if let webView, webView.superview != nil {
+            let configuration = WKSnapshotConfiguration()
+            configuration.afterScreenUpdates = false
+            webImage = try? await webView.takeSnapshot(configuration: configuration)
+        }
+        // 等快照期间页面可能已收起或换了内容；尺寸以截图开始时为准。
+        let slotImage = slotView.flatMap { slot in
+            slot.snapshotImage()
+        }
+        let slot = slotView?.view
+        let webFrame = webView?.frame ?? bounds
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = ScreenshotTool.renderScale(width: bounds.width, native: view.window?.screen.scale ?? UIScreen.main.scale,
+                                                  maxPixelWidth: maxPixelWidth)
+        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
+            (view.backgroundColor ?? .systemBackground).setFill()
+            UIRectFill(bounds)
+            if let slot {
+                let slotFrame = slot.convert(slot.bounds, to: view)
+                if let slotImage {
+                    slotImage.draw(in: slotFrame)
+                } else {
+                    renderer.cgContext.saveGState()
+                    renderer.cgContext.translateBy(x: slotFrame.minX, y: slotFrame.minY)
+                    slot.layer.render(in: renderer.cgContext)
+                    renderer.cgContext.restoreGState()
+                }
+            }
+            webImage?.draw(in: webFrame)
+            toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView, isDocumentURL(webView.url) else {
             return

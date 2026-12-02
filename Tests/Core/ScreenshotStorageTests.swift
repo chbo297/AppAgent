@@ -193,7 +193,30 @@ final class ScreenshotStorageTests: XCTestCase {
             XCTAssertTrue(LLMExecutor.isBlockedByMutationPolicy(.readOnly, level: level))
             XCTAssertFalse(LLMExecutor.isBlockedByMutationPolicy(.allowed, level: level))
         }
-        XCTAssertFalse(tool.description.lowercased().contains("workspace"))
+    }
+
+    func testCompositeTargetsNeverAskForApprovalAndRejectSaving() async throws {
+        let responder = ScreenshotStorageDecisionRecorder()
+        let session = AISession(id: UUID().uuidString)
+        session.decisionResponders = DecisionResponderCentral()
+        session.decisionResponders.register(responder)
+        for target in ["workspace", "screen"] {
+            let saved = try await ScreenshotTool().execute(
+                arguments: ["target": .string(target), "save_as_file": .bool(true)], session: session
+            )
+            guard case .error(let message) = saved else {
+                XCTFail("Composite targets must not save files")
+                continue
+            }
+            XCTAssertTrue(message.contains("target app"))
+        }
+        let invalid = try await ScreenshotTool().execute(arguments: ["target": .string("window")], session: session)
+        guard case .error = invalid else {
+            XCTFail("Unknown target must be an error output")
+            return
+        }
+        let requests = await responder.requests
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testDirectSaveExecutionHonorsOwnAndParentReadOnlyWithoutPrompting() async throws {

@@ -14,7 +14,7 @@
 输入栏、对话面板、会话切换列表。
 
 **长按小球的快捷操作（Quick actions）**：收起态整颗球、展开态左侧按钮从 `touchesBegan` 开始按满
-`AppAgentInputBar.quickActionsPressDuration`（0.7 秒），先触觉反馈，再当帧显示背景与文字，只有 0.16 秒轻微回弹。
+`AppAgentInputBar.defaultQuickActionsPressDuration`（默认 0.7 秒，宿主 App 经 `ui.quickActionsPressDuration` 修改），先触觉反馈，再当帧显示背景与文字，只有 0.16 秒轻微回弹。
 UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立则 pan 失败，松手不再重复点按。
 `AppAgentQuickActionsPressGestureRecognizer` 不另设计时器，只补按下/结束反馈与 DEBUG 实际耗时日志。
 第 0 项与原按钮融合为一行，只额外显示无尾箭头（chevron）；收起态靠行最左端，展开态靠行最右端，行为沿用展开/收起。
@@ -25,17 +25,23 @@ UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立�
 面板临时绘制在附件层之上、原按钮之下；仅调整 zPosition，不改正在跟踪触摸的按钮挂载。
 `ui.quickActions` 接收 App 注入的 `AppAgentQuickAction(title:imageProvider:handler:)` 有序数组，
 完整快照按近到远为「原按钮行 → App入口1、2、… → AppAgent设置」，靠顶部改朝下也不改变顺序。
+宿主设 `ui.includesSettingsQuickAction = false` 时不加设置行，可在别处调 `ui.presentSettings()` 在 AppAgent 窗口内打开设置。
 注册与测量不调图片工厂；每行首次可见才同步加载图标，当次展示缓存，关闭释放。菜单打开后改配置仅影响下次。
 先记录松手时间、关闭面板和恢复按钮状态，再调用选中项 handler；滑远或取消不执行。接口示例见 `UICustomization.md`。
 长列表只限制操作视口，不缩行高或丢入口；原按钮行固定，手指在操作区边缘停留通过CADisplayLink自动滚动，
 仅滚动期间启用，退出边缘/关闭立即停止。图片可见行与命中共用同一滚动偏移，不选中被裁切的行。
 菜单显示期间锚点 frame 改变会取消当前手势并收起面板，防止显示位置与命中位置分离。
 几何与命中在 `AppAgentQuickActionsLayout`（纯函数，独立文件），视图只负责材质、可见行与高亮，控制器只接线。
-按下圆形图标放大 25%，结束恢复；只缩放图标图层，不改变按钮 frame/命中区。遵循系统减少动态效果设置。
+按下圆形图标放大 25%；菜单出现后只在原按钮行被选中时保持放大，选中其他行或移出菜单即缩回原尺寸，松手恢复。
+原按钮行的箭头同步缩放：选中 1.1 倍、未选中 0.9 倍。松手时面板与压暗层一起 0.14 秒淡出（先挪到屏幕层，不随输入栏 frame 变化移动）；
+系统打断、布局取消和隐藏 UI 仍立即移除。
+输入栏不画边框，轮廓只靠外阴影；菜单显示期间圆环去掉底色只留描边。只缩放图标图层，不改变按钮 frame/命中区。遵循系统减少动态效果设置。
 
 对话面板和会话工作区都放在会话容器 `AppAgentSessionContainerView` 里（铺满，在输入栏之下，工作区在面板之下）。
-输入栏收成小球时会话容器整体按收起进度淡出（`AppAgentChatPanelContainerLayout.contentAlpha`）；
-面板跟随输入栏宽度和键盘位移只作用在 `AppAgentChatPanelContainerView` 上。见 `docs/Workspace.md`「界面层级」。
+输入栏收成小球时只有对话面板容器按收起进度淡出（`AppAgentChatPanelContainerLayout.panelAlpha`），工作区不随之收起；
+面板跟随输入栏宽度、透明度和键盘位移只作用在 `AppAgentChatPanelContainerView` 上。见 `docs/Workspace.md`「界面层级」。
+面板宽度 = 输入栏静止展开宽度 + 两侧 12pt（最多到窗口宽）：宽屏输入栏有最大宽度时面板随之封顶，peek 紧凑框与输入栏等宽；
+只跟静止展开宽度走，拖窄 / 收起手势不改面板尺寸（否则逐帧重测列表行高），旋转、分屏时才变。
 
 **不支持宿主把 `AppAgentViewController` 塞进自己的 VC 层级**（push/present/`addChild`/SwiftUI 包一层都不行），
 控制器和 window 都是 internal，宿主不经 `ui.viewController` / `ui.window` 访问，也不留子类 override 钩子。
@@ -88,6 +94,8 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **流消费 Task 必须认会话**：`sendMessage` 先 `currentStreamTask?.cancel()`，Task 内每个事件前 `guard !Task.isCancelled, currentSessionId == boundSessionId`，流断掉后的补收尾也过同一道闸——否则切走再切回来时旧 Task 会把上一个会话的时间线写到新列表上。
 - **工具失败只看 `ToolCallResult.isError`**，不嗅 `Error:` 前缀：那串文案是给模型看的，工具正常返回的正文（比如读出来的日志）也可能这么开头。
 - **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，但 UI 不再展示耗时和轮数。
+- **过程区刷新只走一条路径**：`runActivityKey` 通知经 `scheduleRunActivityRefresh` 合并，首个立即刷新、其后至多每 100 ms 一次；
+  事件流只为 `.notice`（不发 runActivity 通知）催刷新。不要在事件流里对思考 / 工具事件再刷一遍：每次刷新都会重建时间线并重测行高。
 - **过程内容属于 Session，不属于 UI 消费者**：Core 在 `SessionUIState.runActivities` 按 turnID 保存临时 reasoning/工具内容；新 run 不清旧轮，重试只丢当前尝试，清历史时清空。`reloadFromSession` 按 turnID + startedAt 合并，切会话/重绑从所属 Session 重建，不用 VC 缓存补数据。wire 最终结果和 turnRecord 仍决定阶段/终局；reasoning 不跨重启持久化。
 - **旧快照兼容**：`turnID` 是后加的键，Optional 的合成 Decodable 用 `decodeIfPresent`，缺键即 nil；nil 时按「真的用户发言开新一轮」回退。
 - **整体替换消息列表也要带上编号**：`AISession.updateMessages` 把 `currentTurnID` 抬到新列表里的最大号（只往前走）。否则恢复快照 / 压缩回写 / 灌样例对话之后，下一条提问会复用旧号并被并进历史里的某一轮。
@@ -203,16 +211,70 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 
 ## 加号面板与附件条
 
-参考微信「更多」面板：点加号，输入栏下方出现一块面板顶替键盘，图标 + 文字的方格 4 列排开（现在只有「图片」「文件」两格）。
+点加号进入**附件输入态**：键盘收起，屏幕底部升起一块面板托着输入栏。面板是一张 4 列正方形格子的网格
+（`UICollectionView`，格间距 8pt、圆角 12pt）。前两格是功能格「图片」「文件」：整格浅灰底，图标和文字都在格子里。
+App **已有**相册权限（含有限访问）时，后面接最近的照片：aspect fill、无底色、1 像素浅色描边。没有权限时只显示功能格，
+SDK 从不申请权限。
 
-- **面板就是输入框的 `inputView`**，不是另摆一块视图。键盘与面板互切由系统动画负责，控制器「随键盘顶起」的链路
-  （`keyboardWillChangeFrame` → `layoutInputBar(reason: .keyboard)`）原样生效，面板高度就是新的键盘高度。
-  面板展开时加号变成叉（`updatePlusButtonIcon`，跟着 `inputView` 每次变化同步），点叉收起面板且不弹键盘，再点加号又展开；
-  点输入框切回键盘。失焦时摘掉 `inputView`，下次聚焦还是先出键盘。面板与输入栏同底色，方格用浅灰块区分。
+- **面板和输入栏同级，不是 `inputView`**：`AppAgentAttachmentPanelCoordinator.containerView`（纵向铺满、自身不挡点击）
+  直接挂在 `AppAgentViewController.view` 下、排在输入栏之上，里面是一个 `BODragScrollView`，面板是它的 `panelView`。
+  面板与展开的对话面板左右对齐，四列格子按面板实际宽度等分。面板高度为窗口高减顶部安全区，拖动只改变**展示高度**。
+  三档：收起 = 0（整块收到屏幕底边以下，不露出底部安全区那一截）；默认 = 顶部留白 + 3 行格子 + 2 个行间距 + 底部安全区 − 8pt，最多占可用高度的一半；
+  全屏 = 顶边停在顶部安全区下沿。几何在 `AppAgentAttachmentPanelGeometry`（纯值，单测直接算），格子边长按像素向下取整。
+  最近照片读整个相册，不设张数上限（`PHFetchResult` 按需取对象，缩略图只在格子显示时请求）。
+- **输入栏只避让到默认高度**：`inputBarBottomAvoidanceHeight` 在附件输入态取 `min(展示高度, 默认高度) + 空隙`，
+  空隙 `inputBarGap` = 8pt，让面板顶边和输入栏底边之间留一条缝；输入栏停的位置和没有空隙时一样（默认高度已经减掉了这 8pt）。
+  空隙跟面板内容一起在收起档上方 60pt 内淡到 0。输入栏往下最多退到底部安全区（它的原位），面板再往下收到 0 时不跟着掉进安全区，
+  移除面板时也不跳。从键盘切过来时面板起点也减掉空隙，输入栏原地不动。
+  走输入栏原有的键盘避让参数（`Context.keyboardHeight`）。面板往上拉到全屏时输入栏不动、被面板盖住；往下拉时
+  输入栏跟着往下。展示高度每次变化都经 `onDisplayHeightChanged` → `layoutInputBar(reason: .attachmentPanel)` 重排，
+  遮挡区多一块 `.attachmentPanel`。附件输入态期间键盘高度不参与避让，收键盘的过渡不会让输入栏跳一下。
+- **展开 / 收起只有一条路**：都是面板滚到目标档位（`scroll(toDisplayHeight:)` + `.systemScroll`，逐帧发布展示高度），
+  输入栏和面板内容透明度都跟着展示高度走，离收起档 60pt 以内内容透明度线性降到 0。面板本身（`AppAgentAttachmentPanelView`）
+  是不透明底色的容器，透明度只改它里面的 `contentView`，收起途中不会露出面板后面的对话或宿主页面。展开从收起档滚到默认高度；点叉滚到收起档；
+  用户下拉到收起档也一样。停稳（`didBecomeIdleAtDisplayHeight`）在收起档才移除面板并回调 `onCollapsed`，
+  控制器再调 `inputBar.hideAttachmentPanel(showKeyboard:)` 退出附件输入态：叉变回加号是因为状态变了，不直接改按钮。
+  收起途中面板不接受触摸；再点加号直接滚回默认高度。进入附件输入态与开始文字输入共用对话面板的档位规则。
+  发送、收成小球、切到语音都会退出附件输入态。
+- **下拉收起在松手那一刻生效**：BODragScroll 在松手时经 `willMoveToDisplayHeight(reason: .dragRelease)` 给出最终落点，
+  落点是收起档就退出附件输入态（加号复原、控制器收尾），不等 `didBecomeIdle`——减速 / 回弹还要滑一段，等停稳再切会慢一拍。
+  面板留在屏幕上把剩下一段滑完、输入栏继续逐帧跟随，停稳后才移除；期间禁止手指再拖回。只认 `.dragRelease`：展开时
+  从收起档起步的那次滚动也以收起档为目标，不能当成收起。提交推到下一轮主线程，避免在回调里改状态打断刚开始的减速；
+  执行前按最近一次落点（`latestMoveTarget`）再确认。回归见 `testCollapseCommitsWhenReleaseTargetsCollapsedHeight`。
+- **下滑收起与键盘共用一个手势**：附件面板也是输入态。输入栏原有的「下滑收键盘 / 上滑弹键盘」统一按
+  `isInInputState`（键盘弹着或面板展开）判断，下滑走 `endInputState()`：面板展开就收起面板，键盘弹着就收键盘。
+  面板展开时上滑不会再去唤起键盘。回归见 `testSwipeDownOnInputBarEndsAttachmentInputState`。
+- **点输入框切回键盘**：按下输入框即开始淡化附件面板，取消触摸时恢复。进入编辑后输入栏随键盘移到新位置，面板留在原位继续淡出。动画完成后隐藏面板、把拖拽高度归零并释放相册缓存。
+  键盘通知先于编辑回调时复用已收到的动画参数；缺少通知或时长为零时使用 0.25 秒淡出。淡出期间再次打开，保留新面板。
   Mac Catalyst 没有软键盘，加号改成系统菜单。
 - **选了一格先收面板再弹选择器**：`inputBar(_:didSelectAttachmentSource:)` 之前 inputBar 已经收起面板并让出焦点。
   图片用 PHPicker（`selectionLimit` = 剩余张数，无需相册权限），文件用 `UIDocumentPickerViewController(asCopy:)`，
   都在 `AppAgentAttachmentPicker` 里，选完 `addAttachments(_:)` 放回输入栏。
+- **固定行和照片列表在同一个面板里**：拖拽容器的嵌入视图 `AppAgentAttachmentPanelView` 从上到下是固定行
+  （拍照 / 图片 / 文件，第四格空）和相册照片列表，展开、收起、下拉都是这一整块一起动，不存在两层动效对不齐的问题。
+  默认档按三行内容计算，短窗口按半高封顶，为上拉和固定行淡出留出行程。固定行不随照片列表单独滚动。曾经把固定行放在拖拽容器外、靠逐帧对齐几何去拼，展开收起时两层节奏不一致，已改掉。
+  拍照要宿主 Info.plist 有 `NSCameraUsageDescription`，没有就提示不可用；Mac 菜单里不放拍照。
+- **高于默认高度时面板内部换布局**（`setHeaderReveal`，进度到默认与全屏正中间为 1）：层级从下到上是固定行、标题栏、列表。
+  默认时标题栏顶边与列表顶边对齐、藏在列表下面；进度增加时列表顶边从固定行底边移到标题栏底边，标题栏从列表顶边移到面板顶部
+  （比列表多走一个标题栏高度，于是逐渐露出）。标题栏不改透明度，默认时只是被不透明的列表盖住；
+  固定行位置不变，透明度 1→0，开始淡出就不接收点击。默认高度及以下布局不变。
+- **点格子不收面板**：拍照 / 图片 / 文件只让出输入焦点再弹系统选择器，选完回来面板还在。照片是勾选：未选中什么都不画，
+  点一下右上角出现主题色编号圈（第几张），再点取消。`inputBar(_:didToggleRecentPhoto:selected:)` 传 `PHAsset.localIdentifier`；
+  控制器在 `recentPhotoSelections` 里记「照片 → 附件 id」，先打勾再读图，读完 `addAttachments(_:)`，取消勾选移除对应附件。
+  附件被点叉移除或发送清空时经 `inputBarDidChangeAttachments` 同步去掉勾。勾选数（含还在读图的）不超过图片上限。
+  格子里的缩略图不联网，只在读原图时允许从 iCloud 下载。
+- **标题栏**：左上角叉，点了回到默认高度；没完全露出时不接收点击。
+  中间是相册下拉（标题 + 箭头，默认「所有照片」）：点开在标题栏下面铺一层相册列表盖住照片（封面、名字、张数，当前相册打勾），
+  顺序是所有照片、系统相册（个人收藏、最近添加、截屏、自拍、人像、实况、全景、连拍）、用户相册，空相册不列。
+  选一个就换照片列表并回到顶部，已勾选的照片不受影响。没有相册权限点了不展开。
+  相册列表从上往下展开、从下往上收回（0.2 秒，帘子式裁切，列表本身不挤压）。展开不等数据：读相册要逐个相册查张数，
+  相册多时几百毫秒，所以放后台读（`AppAgentRecentPhotos.loadAlbums`），先展开空白底，读完再填。读到的名字、张数、封面
+  缓存在面板上（`cachedAlbums`），收起相册列表不清、再展开直接用；面板关闭时清掉（`discardAlbumCache`），晚到的读取结果按代号丢弃。
+  只缓存相册摘要，不缓存照片。标题栏开始收回（往下拉）就收起相册列表；每次重新展开面板回到「所有照片」。
+  数据在 `AppAgentRecentPhotos.fetchAlbums()` / `fetchPhotos(in:)`。
+- **外层只写 bounds 和 center，不写 frame**：切回键盘时外层带着下沉的 transform 在做动画，键盘升起又会触发控制器布局。
+  这时给带 transform 的视图写 frame，UIKit 会把 center 反向挪掉整段下沉距离，表现是面板先跳上去、再随键盘动画往下走。
+  回归见 `testLayoutDuringDismissDoesNotShiftPanelContainer`。
 - **附件条在 bar 最上面一行**：`expandedHeight(forWidth:)` 在原高度上加一行缩略图（含叉的外伸），单行草稿也因此长高；
   输入区与按钮排在它下面，按钮仍贴底。附件条左边与最左侧圆形按钮对齐、横跨整条 bar。resize 收窄时附件区和多行一样线性让出。缩略图 72pt；
   图片不满 4 张时最后一张右边有个加号格，点它直接弹相册，选满后隐藏。
@@ -295,9 +357,10 @@ inset / safeArea。
 - **变化时 0.2 秒过渡**：生效值变了（上面两种情况）就走 `relayoutForHostReservedBottomChange`，在一个
   `UIView.animate(0.2, .curveEaseInOut)` 块里重排。输入栏 frame、面板容器、peek 展示高度都在块内写入，一起移动；
   首帧前或没有 window 时只标记布局。
-- **停在 peek 就跟到新 peek**：`AppAgentChatPanelCoordinator.updateLayout` 发现静止在旧 peek、且 peek 高度变了，
-  用非动画 `scroll(toDisplayHeight:)` 落到新 peek（继承外层动画块）。BODragScroll 改档位时会保留原展示高度，
-  不补这一步面板会比下沉后的输入栏高出一截。拖拽、减速中不打断。
+- **旋转时保持停靠档位**：旋转、安全区和宿主预留高度变化时，BODragScroll 在尺寸回调中提出要保留的展示高度。
+  静止在 peek、half 或 full 时，SDK 返回该档位在新几何下的高度；两档之间继续使用实时高度。
+  每次 `sizeFor` 都按当前画布尺寸和宿主布局参数计算吸附点、展示高度及嵌入面板的 `CGSize`；旋转时 `firstLayout` 为 false。
+  嵌入面板尺寸改变后，消息列表也按新视口布局，即使收起档的展示高度恰好没有变化。
 
 - **peek**：展开态输入栏按此抬高；面板几何把这段加进 `peekHeight`，紧凑框与抬高后的输入栏对齐。
 - **peek → half 过渡**：输入栏实际让出量 = 预留高度 × 面板 `compactProgress`（`hostReservedBottomLift`），
@@ -315,7 +378,7 @@ inset / safeArea。
 `testHostReservedBottomHeightLiftsInputBarOnlyAtPeekAndNotKeyboardOrCollapsedFrame`、
 `testHostReservedBottomHeightOnlyRaisesPeekAndKeepsHalfDetent`。
 
-输入框获得焦点时，面板若停在 peek 档，自动弹到 half 档（`didChangeTextInputFocus`）。
+文字或附件输入期间，对话面板只保留 peek 和 half 两个吸附点。进入输入态时保留当前展示高度。BODragScroll 用最后一档设置物理滚动上界，如果面板高于半屏，先限制松手目标，到达半屏时再移除全屏档，避免 UIKit 立即压低面板。键盘和附件互切继续使用两档，结束输入恢复三档。
 
 ### 键盘顶起：只把容器整体上移，面板几何一概不动
 
@@ -324,9 +387,8 @@ inset / safeArea。
 而系统键盘用的是私有曲线（`UIView.AnimationCurve` 常量 7）—— 同时长不同速，看起来就是 inputBar 与
 键盘「一起出发、中途分开、最后又汇合」。曲线原始值要左移 16 位才是 `AnimationOptions`。
 
-**键盘只做一件事：把整个 ChatPanel 容器上移。** `AppAgentChatPanelGeometry` 不接受键盘参数，面板自身高度、
-展示高度（`dragScrollView.displayHeight`）、档位在键盘抬起到收起的全过程里都不变；唯一变化的是
-`AppAgentChatPanelContainerView` 的 frame（`applyChatPanelContainerLayout` 把 `view.bounds` 按 `keyboardLift`
+**键盘逐帧避让通过移动整个 ChatPanel 容器完成。** 各档高度由窗口几何计算。输入态切换时更新可用档位，
+键盘高度变化时更新 `AppAgentChatPanelContainerView` 的 frame（`applyChatPanelContainerLayout` 把 `view.bounds` 按 `keyboardLift`
 偏移后交给 `AppAgentChatPanelContainerLayout`）。宿主接线只剩一句（`handleKeyboardHeightChange`）：在键盘自己的
 `UIView.animate(withDuration: duration)` 块里调 `layoutInputBar(reason: .keyboard)`，inputBar 与容器在同一条
 动画上下文里一起上移。

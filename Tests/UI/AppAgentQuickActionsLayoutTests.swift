@@ -75,7 +75,10 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         let press = try XCTUnwrap(bar.gestureRecognizers?.compactMap { recognizer in
             recognizer as? AppAgentQuickActionsPressGestureRecognizer
         }.first)
-        XCTAssertEqual(press.minimumPressDuration, 0.7)
+        XCTAssertEqual(press.minimumPressDuration, AppAgentInputBar.defaultQuickActionsPressDuration)
+        XCTAssertEqual(AppAgentInputBar.defaultQuickActionsPressDuration, 0.7)
+        bar.quickActionsPressDuration = 0.05
+        XCTAssertEqual(press.minimumPressDuration, 0.05)
         XCTAssertFalse(press.delaysTouchesBegan)
         let frame = bar.menuButton.frame
         XCTAssertEqual(frame, bar.bounds)
@@ -112,14 +115,37 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         XCTAssertNil(controller.quickActionsView)
         XCTAssertNil(panel.superview)
         XCTAssertTrue(controller.inputBar.menuButton === original)
-        XCTAssertEqual(controller.inputBar.layer.borderWidth, 1)
+        XCTAssertEqual(controller.inputBar.layer.borderWidth, 0, "输入栏不画边框，菜单收起后也不加回来")
         controller.inputBar.setInputBarFrame(CGRect(x: 20, y: 740, width: 360, height: 56), animation: .immediate)
         XCTAssertEqual(controller.makeQuickActionsSnapshot().first?.title, "收起")
         XCTAssertEqual(controller.quickActionsAnchorFrame.size, CGSize(width: 56, height: 56))
         controller.showQuickActions(animated: false)
         let expandedLayout = try XCTUnwrap(controller.quickActionsView?.layout)
         XCTAssertEqual(expandedLayout.cardFrame.height, panel.layout?.cardFrame.height)
+        // 展开态菜单出现时原按钮只剩圆环，不填底色。
+        XCTAssertEqual(controller.inputBar.layer.borderWidth, 0)
+        let ring = try XCTUnwrap(original.layer.sublayers?.compactMap { layer in
+            layer as? CAShapeLayer
+        }.first)
+        XCTAssertEqual(ring.fillColor, UIColor.clear.cgColor)
+        // 原按钮行选中时圆环放大，选中其他行时缩回输入栏里的原尺寸。
+        XCTAssertEqual(controller.quickActionsView?.highlightedIndex, 0)
+        XCTAssertEqual(ring.transform.m11, 1.25)
+        let arrow = try XCTUnwrap(controller.quickActionsView?.subviews.first?.subviews.first?.subviews.compactMap { view in
+            view.subviews.first as? UIImageView
+        }.first)
+        XCTAssertEqual(arrow.transform.a, 1.1, accuracy: 0.001)
+        let settingsPoint = CGPoint(
+            x: expandedLayout.cardFrame.midX,
+            y: expandedLayout.cardFrame.minY + expandedLayout.rowFrame(at: 1).midY
+        )
+        controller.quickActionsView?.highlightItem(at: settingsPoint)
+        XCTAssertEqual(controller.quickActionsView?.highlightedIndex, 1)
+        XCTAssertEqual(ring.transform.m11, 1)
+        XCTAssertEqual(arrow.transform.a, 0.9, accuracy: 0.001)
         controller.dismissQuickActions()
+        XCTAssertEqual(controller.inputBar.layer.borderWidth, 0)
+        XCTAssertNotEqual(ring.fillColor, UIColor.clear.cgColor)
         XCTAssertEqual(original.layer.zPosition, 0)
         controller.inputBar.addAttachments([.image(jpegData: Data([0xFF, 0xD8]), id: "menu-layer")])
         let height = controller.inputBar.expandedHeight(forWidth: 360)
@@ -129,6 +155,21 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         XCTAssertGreaterThan(attachmentPanel.layer.zPosition, controller.inputBar.attachmentStrip.layer.zPosition)
         XCTAssertGreaterThan(original.layer.zPosition, attachmentPanel.layer.zPosition)
         controller.dismissQuickActions()
+    }
+
+    @MainActor
+    func testSettingsRowFollowsHostSwitch() {
+        let controller = AppAgentViewController()
+        controller.registersDecisionPresenter = false
+        controller.quickActions = [
+            AppAgentQuickAction(title: "宿主设置", imageProvider: {
+                nil
+            }, handler: { _ in
+            })
+        ]
+        XCTAssertEqual(controller.makeQuickActionsSnapshot().map(\.title).suffix(2), ["宿主设置", "设置"])
+        controller.includesSettingsQuickAction = false
+        XCTAssertEqual(controller.makeQuickActionsSnapshot().map(\.title).dropFirst(), ["宿主设置"])
     }
 
     @MainActor

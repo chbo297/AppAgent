@@ -203,6 +203,42 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         XCTAssertEqual(session.chatPanel, .collapsed)
     }
+
+    /// 四个绑定状态各自独立：对话面板收成小球、只剩工作区展开也算前台；App 不 active 或界面隐藏都不算。
+    /// 别的界面绑定着时，只有前台界面能接管；解除只清自己写的那份。
+    func testUIBindingStatesStayIndependentAndOwnedByWriter() {
+        let session = AISession(id: "binding")
+        XCTAssertNil(session.uiBinding)
+
+        let ballWithWorkspace = SessionUIBinding(isUIVisible: true, isChatPanelExpanded: false,
+                                                 isWorkspaceExpanded: true, isApplicationActive: true)
+        XCTAssertFalse(ballWithWorkspace.isChatPanelVisible)
+        XCTAssertTrue(ballWithWorkspace.isWorkspaceVisible)
+        XCTAssertTrue(ballWithWorkspace.isForeground)
+
+        var inactive = ballWithWorkspace
+        inactive.isApplicationActive = false
+        XCTAssertFalse(inactive.isForeground)
+        var hidden = ballWithWorkspace
+        hidden.isUIVisible = false
+        XCTAssertFalse(hidden.isForeground, "Hidden UI keeps the binding but nothing is on screen")
+        var ballOnly = ballWithWorkspace
+        ballOnly.isWorkspaceExpanded = false
+        XCTAssertFalse(ballOnly.isForeground)
+
+        let first = ObjectIdentifier(SessionWorkspaceTests.self)
+        let second = ObjectIdentifier(AISession.self)
+        session.setUIBinding(ballWithWorkspace, owner: first, takesOver: false)
+        XCTAssertEqual(session.uiBinding, ballWithWorkspace)
+        session.setUIBinding(hidden, owner: second, takesOver: false)
+        XCTAssertEqual(session.uiBinding, ballWithWorkspace, "A background UI cannot overwrite another UI's binding")
+        session.clearUIBinding(owner: second)
+        XCTAssertEqual(session.uiBinding, ballWithWorkspace)
+        session.setUIBinding(hidden, owner: second, takesOver: true)
+        XCTAssertEqual(session.uiBinding, hidden)
+        session.clearUIBinding(owner: second)
+        XCTAssertNil(session.uiBinding)
+    }
 }
 
 private actor WorkspaceRetryStorage: SessionStorage {

@@ -104,6 +104,8 @@ try agent.configure(
 - session-level tool policy
 - `SessionUIState`
 - `workspace: SessionWorkspace`: durable H5 files/state and native-slot content/state; independent of UI existence or visibility
+- `uiBinding: SessionUIBinding?`: in-memory UI binding written by the UI layer (UI visible, chat panel expanded, workspace expanded,
+  app active); never gates data writes
 - mounted `LLMExecutor`
 
 `sendMessage(_:)` returns `AsyncStream<AIAgentEvent>` and starts the executor.
@@ -182,7 +184,8 @@ Native UI entry points:
 - `AgentWorkspaceUI`: read-only `ui.workspace`, enabled by default with pure H5; optional `configure(host:)` adds lazy native slots and approved page actions. Its `isEnabled` controls UI, not Session data
 
 The passthrough `AppAgentWindow` (`.normal + 1`) and `AppAgentViewController` are internal. The session container holds workspace
-below chat; the collapsed input bar is the ball. `show/hide` control the entire UI non-destructively, while `setShowMode` changes
+below chat; the collapsed input bar is the ball. Collapsing to the ball fades only the chat panel; the workspace expands and
+collapses on its own, so it can stay in the foreground alone. `show/hide` control the entire UI non-destructively, while `setShowMode` changes
 collapsed/expanded mode without revealing a hidden UI. Workspace and host navigation accessories have separate state and callbacks.
 Nothing enters the host's view hierarchy. Integration details live in [UI Customization](UICustomization.md) and [Workspace](Workspace.md).
 

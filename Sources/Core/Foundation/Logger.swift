@@ -51,6 +51,8 @@ public enum Logger {
             var minimumLevel: AppAgentLogLevel
             var handler: (@Sendable (AppAgentLogLevel, String) -> Void)?
             var redactSensitive: Bool
+            var logsProviderPayloads: Bool
+            var logsChatScroll: Bool
         }
 
         private let lock = UnfairLock()
@@ -58,7 +60,9 @@ public enum Logger {
             isEnabled: false,
             minimumLevel: .debug,
             handler: nil,
-            redactSensitive: true
+            redactSensitive: true,
+            logsProviderPayloads: false,
+            logsChatScroll: false
         )
 
         var snapshot: Snapshot { lock.withLock { value } }
@@ -99,6 +103,35 @@ public enum Logger {
     public static var redactSensitive: Bool {
         get { configuration.snapshot.redactSensitive }
         set { configuration.mutate { $0.redactSensitive = newValue } }
+    }
+
+    /// 是否完整记录模型请求体与逐行响应（DEBUG 级别下才生效）。默认关闭。
+    ///
+    /// 请求体带全部历史与 base64 截图，单次可达 1 MB 以上，每次都要整段脱敏再分块写盘；
+    /// 响应按 token 每行记两条。真机上这会明显拖慢对话，只在排查协议问题时打开。
+    /// 关闭时仍记录请求大小、HTTP 状态、错误正文与结束路径。
+    public static var logsProviderPayloads: Bool {
+        get {
+            configuration.snapshot.logsProviderPayloads
+        }
+        set {
+            configuration.mutate { value in
+                value.logsProviderPayloads = newValue
+            }
+        }
+    }
+
+    /// 是否记录对话列表的滚动几何（`ChatScrollTrace`，INFO 级别下才生效）。默认关闭。
+    /// 流式输出期间每次刷新都会在主线程写一行，只在排查滚动问题时打开。
+    public static var logsChatScroll: Bool {
+        get {
+            configuration.snapshot.logsChatScroll
+        }
+        set {
+            configuration.mutate { value in
+                value.logsChatScroll = newValue
+            }
+        }
     }
 
     /// Log a message.

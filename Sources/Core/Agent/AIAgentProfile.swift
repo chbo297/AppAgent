@@ -199,10 +199,11 @@ public struct AIAgentProfile: Sendable {
             """,
         "screenshot": """
             Look before you report a visible change. After drawing, editing a page or changing the UI, \
-            capture the result and check it before telling the user it is done: a successful tool call \
-            only means the change was submitted. Use screenshot for UIKit content; for content rendered \
-            by a map or GPU layer that screenshots cannot capture, use the host's own snapshot operation. \
-            If the result is wrong, fix it, or tell the user exactly what did not work.
+            capture the result once and check it before telling the user it is done: a successful tool call \
+            only means the change was submitted. Pick the layer you changed: screenshot target workspace for \
+            this conversation's workspace page and its slot, target app for the App's own pages, target screen \
+            for everything the user sees. If the result is wrong, fix it, or tell the user exactly what did not work; \
+            if it is right, reply instead of capturing again.
             """
     ]
 

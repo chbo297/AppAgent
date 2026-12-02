@@ -10,7 +10,12 @@
 - 诊断包同时带上 `host/<name>/`（宿主用 `AppAgentDiagnostics.registerHostDirectory(name:url:maxBytes:)` 登记的排查目录，例如宿主自己的网络请求记录；各自限额，新的优先，单个文件超限也至少拷最新一个）。宿主还可以用 `AppAgentDiagnostics.registerHostContributor(name:contribute:)` 在导出时机往自己的 `host/<name>/` 写入当时的关键信息（例如开关和计数），补充失败只记在清单里。`summary.txt` 的清单里写明每个目录拷了几个、共有几个。
 - zip 不引三方库：`NSFileCoordinator` 的 `.forUploading` 读意图会给出目录的临时 zip 副本，拷出来即可。**这一步阻塞**，所以 `export` 在后台队列跑、回调切主线程，UI 期间显示「正在打包…」。
 - 导出前必须 `runLog.flush()`：写入是异步排队的，不 flush 最后几行还在队列里——恰恰是卡住之前那几行。
-- **模型报文完整记录（需 Logger 启用且 minimumLevel 为 DEBUG）**：内置 provider 的三种协议统一记录实际发送的 JSON body、HTTP 状态与请求标识，以及解析前收到的每条响应文本。`phase=request/response_line/http_error_body` 保留完整正文，末帧、未知格式和解码失败不会因解析分支而漏记；`sse_flush/eof/stream_error` 标明结束路径。记录的是应用层文本，不是 HTTP 抓包：不包含认证头、Cookie、URL query，也不保留网络换行字节的差异。
+- **模型报文完整记录（需 Logger 启用、minimumLevel 为 DEBUG，且 `Logger.logsProviderPayloads = true`，默认关闭）**：
+  关闭时只记 `phase=request_size`（请求字节数、消息数、工具数），HTTP 状态、错误正文与结束路径照常记录。
+  默认关闭的原因：请求体带全部历史与 base64 截图，真机实测单次 1.1 MB，每次整段脱敏、分 534 块写盘，
+  响应按 token 每行记两条，叠加起来明显拖慢对话。只在排查协议问题时打开。
+  对话列表滚动诊断 `ChatScrollTrace` 同理，由 `Logger.logsChatScroll` 单独开启，默认关闭。
+  打开后：内置 provider 的三种协议统一记录实际发送的 JSON body、HTTP 状态与请求标识，以及解析前收到的每条响应文本。`phase=request/response_line/http_error_body` 保留完整正文，末帧、未知格式和解码失败不会因解析分支而漏记；`sse_flush/eof/stream_error` 标明结束路径。记录的是应用层文本，不是 HTTP 抓包：不包含认证头、Cookie、URL query，也不保留网络换行字节的差异。
 - 每次请求都有 `request=<UUID>`，可从 `debug-log` 的 `requestId` 对应到原始报文；长正文按 `part=i/N` 分块，`payload=` 后是 JSON 字符串，逐块 JSON 解码后按序拼接即可还原脱敏后的全文。响应另按 `seq` 区分各文本行；`bytes` 是分块前原文的 UTF-8 字节数。**没有 800 字裁剪，但磁盘仍只保留最近 2MB × 3 个文件**，旧请求可能被轮转淘汰。
 - 报文日志强制遮盖 API Key、配置中的自定义请求头值及常见凭据字段，即使关闭普通日志脱敏也不放行凭据。其余业务正文会进入诊断包。协议终止缺失或 `unknown` 记为 failure，不再先记 SUCCESS；错误恢复策略不由日志层改变。
 - **OpenAI 兼容端点的三个坑**（都是排查的产物）：① 有的端点在流式分片里用 `message` 而不是 `delta`，`OpenAIChoice.delta` 必须是 Optional 并 `delta ?? message` 兜住——非 Optional 时这类分片整块解码失败被静默丢掉，工具调用就这么没了；② 老式 `function_call` 也要收，并到 0 号槽走同一套收尾。`finish_reason=tool_calls` 却 flush 出 0 个调用时会打 warning 并带上原始 chunk；③ **续传分片里 `id` / `name` 是空字符串而不是缺键**（GLM 系 OpenAI 兼容网关实测如此：首片给全名，后续每片都带 `"id":"","name":""`）。`if let` 挡不住空串，覆盖上去就把首片的工具名擦掉，`flushToolCalls` 再按「名字为空」整条丢掉 —— 现象正是 ② 那句 warning + 界面 loading 转一圈没结果。所以 `OpenAIChatCompletionsMapper` 合并分片一律走 `nonEmpty(_:)`：**空值只补不覆盖**；`OpenAIResponsesMapper` 的 `call_id` / `id` 同理。`Tests/Core/AppAgentCoreTests.swift` 用真实分片序列锁住这条。

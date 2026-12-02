@@ -51,6 +51,10 @@ final class AppAgentChatPanelView: UIView {
     /// 可见区（`viewportView`）几何变化后的通知。控制器用它把面板的展示位置和高度报给宿主。
     var onViewportChanged: (() -> Void)?
 
+    /// BODragScroll 已将 sizeFor 返回的尺寸应用到面板，列表可以按新坐标系同步视口。
+    var onPanelSizeChanged: (() -> Void)?
+    private var lastLayoutSize: CGSize = .zero
+
     private let backgroundView = AppAgentChatPanelBackgroundView()
     private let grabberView = UIView()
 
@@ -96,6 +100,10 @@ final class AppAgentChatPanelView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         applyContentLayoutIfNeeded()
+        if lastLayoutSize != bounds.size {
+            lastLayoutSize = bounds.size
+            onPanelSizeChanged?()
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
