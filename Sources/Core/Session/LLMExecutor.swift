@@ -879,11 +879,13 @@ public final class LLMExecutor: @unchecked Sendable {
                     isFirstIteration: true
                 )
             }
-            // 旧截图每轮都整批重发会把请求撑到几 MB；只给模型留最近两张，用户附图只留当前轮的。
+            // 历史用户附图只传引用；本轮主动重读的图片从完整会话取回。
             state.providerMessages = SimpleContextCompressor.retainingRecentImages(
                 state.providerMessages,
                 keep: Self.recentToolImageLimit,
-                currentTurnID: turnID
+                currentTurnID: turnID,
+                allowsImages: state.provider.modelSpec(for: state.modelId)?.allowsImageInput ?? true,
+                sourceMessages: state.currentMessages
             )
             if let compressor = self.compressor,
                let contextWindow = state.provider.modelSpec(for: state.modelId)?.contextWindow,
@@ -1561,6 +1563,7 @@ public final class LLMExecutor: @unchecked Sendable {
         let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
             toolCallId: result.toolCallId,
             content: result.content + Self.toolGuideSuffix(name: call.name, guide: guide),
+            sourceAttachmentID: result.sourceAttachmentID,
             images: result.images,
             isError: result.isError
         ))
@@ -1727,8 +1730,11 @@ public final class LLMExecutor: @unchecked Sendable {
             let budget = tool.outputMaxBytes ?? session.executionPolicy.toolOutputMaxBytes
             // 预算只管文本；图片走多模态通道，截断它只会得到一张坏图。
             let payload = Self.clampToolOutput(result.stringValue, maxBytes: budget, toolName: call.name)
-            let attachments = result.images.map {
-                AIAgentMessage.ImageAttachment(data: $0.data, mediaType: $0.mediaType)
+            let attachments = result.images.compactMap { image -> AIAgentMessage.ImageAttachment? in
+                guard image.sourceAttachmentID == nil else {
+                    return nil
+                }
+                return AIAgentMessage.ImageAttachment(data: image.data, mediaType: image.mediaType)
             }
             let resultPreview = payload.prefix(500)
             Logger.info("LLMExecutor", "toolResult: name=\(call.name), id=\(call.id), duration=\(String(format: "%.2f", duration))s, images=\(attachments.count), result=\"\(resultPreview)\(payload.count > 500 ? "...(\(payload.count) chars)" : "")\"")
@@ -1738,6 +1744,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
                 toolCallId: call.id,
                 content: payload,
+                sourceAttachmentID: result.images.first?.sourceAttachmentID,
                 images: attachments,
                 isError: isError
             ))

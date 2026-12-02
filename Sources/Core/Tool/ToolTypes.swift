@@ -75,6 +75,9 @@ public enum Tool {
         /// 给纯文本通道的说明：尺寸、来源。模型即使看不到图也知道发生了什么。
         public let caption: String
 
+        /// For a reread, the session already owns these bytes in the original user message.
+        var sourceAttachmentID: String?
+
         public init(data: Data, mediaType: String = "image/png", caption: String) {
             self.data = data
             self.mediaType = mediaType
@@ -104,6 +107,9 @@ public enum Tool {
                 return "\(v)"
             case .error(let s): return "Error: \(s)"
             case .image(let image):
+                if image.sourceAttachmentID != nil {
+                    return image.caption
+                }
                 return "\(image.caption) [\(image.mediaType), \(image.data.count) bytes attached]"
             }
         }

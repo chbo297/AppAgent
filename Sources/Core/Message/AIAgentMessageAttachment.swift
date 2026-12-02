@@ -339,3 +339,17 @@ public enum AttachmentFileStaging {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/")
     }
 }
+
+extension Array where Element == AIAgentMessage {
+
+    func userImage(id: String) -> AIAgentMessage.Attachment? {
+        for message in self where message.isGenuineUserInput {
+            if let image = message.attachments.first(where: { attachment in
+                attachment.kind == .image && attachment.id == id
+            }) {
+                return image
+            }
+        }
+        return nil
+    }
+}

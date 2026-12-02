@@ -45,6 +45,13 @@ Storage must succeed before the UI removes a session or switches away from it.
 Failures leave the history available and show an error. Dismissed dialogs,
 duplicate confirmations and stale callbacks cannot authorize another deletion.
 
+## Revisit an uploaded image
+
+Use `session(op: "read_image")` to list the current conversation’s image IDs, names and turns.
+Pass `attachment_id` to see a saved image. The original message owns the bytes across model
+switches and session restoration. Rereads store only the ID in history. The executor sends the
+requested image to the current turn using the selected provider’s image format.
+
 ## Merge without a model call
 
 ```json

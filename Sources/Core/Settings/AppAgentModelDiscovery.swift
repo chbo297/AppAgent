@@ -173,7 +173,6 @@ public enum AppAgentModelDiscovery {
         let spec = ModelSpec(
             id: modelId,
             reasoning: false,
-            inputModalities: ["text"],
             contextWindow: contextWindow,
             maxTokens: maxTokens
         )

@@ -531,6 +531,8 @@ extension AIAgentMessage {
     public struct ToolCallResult: Sendable, Codable {
         public let toolCallId: String
         public let content: String
+        /// A reread stores its source ID. The executor resolves it for the requesting turn.
+        public let sourceAttachmentID: String?
         /// 工具随结果附带的图片（截图等）。走 provider 的多模态通道，不占文本预算。
         public let images: [ImageAttachment]
         /// 这一步是不是失败了。展示层据此把过程区里的步骤标红。
@@ -539,11 +541,13 @@ extension AIAgentMessage {
         public init(
             toolCallId: String,
             content: String,
+            sourceAttachmentID: String? = nil,
             images: [ImageAttachment] = [],
             isError: Bool = false
         ) {
             self.toolCallId = toolCallId
             self.content = content
+            self.sourceAttachmentID = sourceAttachmentID
             self.images = images
             self.isError = isError
         }
@@ -552,6 +556,7 @@ extension AIAgentMessage {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.toolCallId = try container.decode(String.self, forKey: .toolCallId)
             self.content = try container.decode(String.self, forKey: .content)
+            self.sourceAttachmentID = try container.decodeIfPresent(String.self, forKey: .sourceAttachmentID)
             self.images = try container.decodeIfPresent(
                 [ImageAttachment].self,
                 forKey: .images

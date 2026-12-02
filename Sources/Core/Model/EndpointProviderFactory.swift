@@ -28,7 +28,6 @@ public enum EndpointProviderFactory {
         let spec = ModelSpec(
             id: model,
             reasoning: false,
-            inputModalities: ["text"],
             contextWindow: contextWindow,
             maxTokens: maxTokens,
             supportsExplicitPromptCaching: supportsExplicitPromptCaching

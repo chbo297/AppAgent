@@ -235,8 +235,10 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
         }
     }
 
+    private static let textModelImageNotice = "图片已保存在本会话。当前模型不支持图片输入，请切换到支持图片的模型查看。"
+
     /// 只保留最近 `keep` 个带图的工具结果的图片，更早的换成占位文字。
-    /// 传了 `currentTurnID` 时，用户附图只保留当前轮的，更早轮次的附图同样换成占位文字。
+    /// 较早轮次的用户附图在请求中只带可重读的 ID；本轮请求重读的图片从原始会话消息解析。
     ///
     /// 不等压缩阈值：真机一次「看图画马」留了 7 张截图，请求体 4.7MB，单轮从 ~15s 涨到 ~75s，
     /// 而按 1.6k tokens/张估算远没到压缩线。旧截图模型已经看过，需要时让它重新截。
@@ -244,7 +246,9 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
     public static func retainingRecentImages(
         _ messages: [AIAgentMessage],
         keep: Int,
-        currentTurnID: Int? = nil
+        currentTurnID: Int? = nil,
+        allowsImages: Bool = true,
+        sourceMessages: [AIAgentMessage]? = nil
     ) -> [AIAgentMessage] {
         var remaining = max(0, keep)
         var result = messages
@@ -255,12 +259,31 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
                 message.role == .user && message.turnID != turnID
             } ?? false
             let content = message.content.map { part -> AIAgentMessage.Content in
-                if dropsUserImages, case .attachment(let attachment) = part, attachment.image != nil {
+                if case .attachment(let attachment) = part, attachment.image != nil, dropsUserImages || !allowsImages {
                     modified = true
+                    let guidance = allowsImages
+                        ? "Use session op=read_image with this ID to view it."
+                        : Self.textModelImageNotice
                     return .text(
-                        "[User attached image \"\(attachment.name)\" in an earlier turn; omitted to save context. "
-                            + "Ask the user to send it again if you need to see it.]"
+                        "[Session image \"\(attachment.name)\", attachment_id=\(attachment.id). \(guidance)]"
                     )
+                }
+                if case .toolResult(let read) = part, let id = read.sourceAttachmentID {
+                    guard currentTurnID != nil, message.turnID == currentTurnID else {
+                        guard !read.images.isEmpty else {
+                            return part
+                        }
+                        modified = true
+                        return .toolResult(.init(toolCallId: read.toolCallId, content: read.content, sourceAttachmentID: id))
+                    }
+                    modified = true
+                    if !allowsImages {
+                        return .toolResult(.init(toolCallId: read.toolCallId, content: Self.textModelImageNotice, isError: true))
+                    }
+                    guard let image = (sourceMessages ?? messages).userImage(id: id)?.image else {
+                        return .toolResult(.init(toolCallId: read.toolCallId, content: "Saved image unavailable.", isError: true))
+                    }
+                    return .toolResult(.init(toolCallId: read.toolCallId, content: read.content, sourceAttachmentID: id, images: [image]))
                 }
                 guard case .toolResult(let toolResult) = part, !toolResult.images.isEmpty else {
                     return part

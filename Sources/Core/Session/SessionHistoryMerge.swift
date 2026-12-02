@@ -55,6 +55,7 @@ enum SessionHistoryMerge {
                             .init(
                                 toolCallId: remappedCallID(result.toolCallId, turn: turn),
                                 content: result.content,
+                                sourceAttachmentID: result.sourceAttachmentID,
                                 images: result.images,
                                 isError: result.isError
                             )

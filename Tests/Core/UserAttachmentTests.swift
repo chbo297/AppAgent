@@ -75,7 +75,8 @@ final class UserAttachmentTests: XCTestCase {
         let retained = SimpleContextCompressor.retainingRecentImages(messages, keep: 2, currentTurnID: 2)
 
         XCTAssertTrue(retained[0].attachments.isEmpty)
-        XCTAssertTrue(retained[0].text.contains("omitted to save context"))
+        XCTAssertTrue(retained[0].text.contains("attachment_id=old"))
+        XCTAssertTrue(retained[0].text.contains("read_image"))
         XCTAssertEqual(retained[2].attachments, [newImage])
         // 不传当前轮时保持原行为：用户附图不动。
         XCTAssertEqual(SimpleContextCompressor.retainingRecentImages(messages, keep: 2)[0].attachments, [oldImage])

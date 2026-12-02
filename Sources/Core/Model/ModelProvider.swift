@@ -52,8 +52,22 @@ public struct ModelSpec: Sendable, Codable {
     public var id: String
     /// Whether this model supports extended thinking / reasoning mode.
     public var reasoning: Bool
-    /// Input modalities the model accepts (e.g., ["text", "image"]).
-    public var inputModalities: [String]
+    /// Text is the default public description for endpoints without a capability declaration.
+    public var inputModalities: [String] {
+        get {
+            declaredInputModalities ?? ["text"]
+        }
+        set {
+            declaredInputModalities = newValue
+        }
+    }
+
+    private var declaredInputModalities: [String]?
+
+    var allowsImageInput: Bool {
+        declaredInputModalities?.contains("image") ?? true
+    }
+
     /// Total context window size (input + output tokens). Default: 200000.
     public var contextWindow: Int
     /// Provider/model upper bound for output tokens. Default: 64000.
@@ -67,20 +81,20 @@ public struct ModelSpec: Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, reasoning, contextWindow, maxTokens, supportsExplicitPromptCaching
-        case inputModalities = "input"
+        case declaredInputModalities = "input"
     }
 
     public init(
         id: String,
         reasoning: Bool = false,
-        inputModalities: [String] = ["text"],
+        inputModalities: [String]? = nil,
         contextWindow: Int = 200_000,
         maxTokens: Int = 64_000,
         supportsExplicitPromptCaching: Bool = false
     ) {
         self.id = id
         self.reasoning = reasoning
-        self.inputModalities = inputModalities
+        self.declaredInputModalities = inputModalities
         self.contextWindow = contextWindow
         self.maxTokens = maxTokens
         self.supportsExplicitPromptCaching = supportsExplicitPromptCaching
@@ -90,7 +104,7 @@ public struct ModelSpec: Sendable, Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         reasoning = try container.decodeIfPresent(Bool.self, forKey: .reasoning) ?? false
-        inputModalities = try container.decodeIfPresent([String].self, forKey: .inputModalities) ?? ["text"]
+        declaredInputModalities = try container.decodeIfPresent([String].self, forKey: .declaredInputModalities)
         contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow) ?? 200_000
         maxTokens = try container.decodeIfPresent(Int.self, forKey: .maxTokens) ?? 64_000
         supportsExplicitPromptCaching = try container.decodeIfPresent(Bool.self, forKey: .supportsExplicitPromptCaching) ?? false

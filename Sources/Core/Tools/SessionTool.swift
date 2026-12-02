@@ -15,6 +15,7 @@ public struct SessionTool: ToolProtocol {
         Discover, search, and manage AppAgent sessions. Use op='search' to find \
         previous conversation content, op='list' to browse sessions, and the other \
         operations to read, create, switch, rename, archive, restore, or merge sessions.
+        Use op='read_image' to revisit an upload in this conversation. Omit attachment_id to list images.
         Use op='models' for the current session's model, protocol and sanitized base/request URLs. \
         URLs omit credentials, query and fragment; unsafe or unknown URLs are null. \
         Request URLs describe the current configuration, not a past request or redirect. \
@@ -27,11 +28,12 @@ public struct SessionTool: ToolProtocol {
             "op": .string(
                 description: "Operation.",
                 enumValues: [
-                    "search", "list", "read", "create", "switch", "set_model", "models",
+                    "search", "list", "read", "read_image", "create", "switch", "set_model", "models",
                     "rename", "archive", "delete", "archived", "restore", "merge", "chat_panel"
                 ],
                 defaultValue: .string("list")
             ),
+            "attachment_id": .string(description: "Image ID returned by read_image or shown in chat history."),
             "query": .string(description: "Search text for op='search'."),
             "session_id": .string(description: "Target session ID."),
             "title": .string(description: "Session title for create or rename."),
@@ -40,7 +42,7 @@ public struct SessionTool: ToolProtocol {
                 description: "Two or more source IDs for merge.",
                 items: .string()
             ),
-            "offset": .integer(description: "Zero-based message offset for read.", minimum: 0),
+            "offset": .integer(description: "Zero-based message offset for read or image offset for read_image.", minimum: 0),
             "message_byte_offset": .integer(
                 description: "UTF-8 byte offset for a fragmented message.",
                 minimum: 0
@@ -71,7 +73,7 @@ public struct SessionTool: ToolProtocol {
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue ?? "list" {
-        case "search", "list", "read", "models", "archived":
+        case "search", "list", "read", "read_image", "models", "archived":
             return .safe
         case "create", "rename", "switch", "set_model", "merge", "restore", "chat_panel":
             return .moderate
@@ -87,6 +89,9 @@ public struct SessionTool: ToolProtocol {
         session: AISession
     ) async throws -> Tool.Output {
         let op = arguments["op"]?.stringValue ?? "list"
+        if op == "read_image" {
+            return try readImage(arguments: arguments, session: session)
+        }
         if op == "search" {
             var searchArguments = arguments
             searchArguments.removeValue(forKey: "op")
@@ -111,5 +116,57 @@ public struct SessionTool: ToolProtocol {
             arguments: manageArguments,
             session: session
         )
+    }
+}
+
+private extension SessionTool {
+
+    func readImage(arguments: [String: JSONValue], session: AISession) throws -> Tool.Output {
+        if let target = arguments["session_id"], target.stringValue != session.id {
+            return .error("read_image only reads uploads in the current session.")
+        }
+        let messages = session.messages
+        if let requested = arguments["attachment_id"] {
+            guard let id = requested.stringValue, !id.isEmpty else {
+                return .error("attachment_id must be a nonempty string.")
+            }
+            guard let attachment = messages.userImage(id: id) else {
+                return .error("Unknown image attachment_id in this session. Omit attachment_id to list images.")
+            }
+            guard let image = attachment.image, let data = Data(base64Encoded: image.base64), !data.isEmpty else {
+                return .error("The saved image data for this attachment is unreadable.")
+            }
+            var output = Tool.ImageOutput(
+                data: data,
+                mediaType: image.mediaType,
+                caption: "Session image \(id): \(attachment.name)"
+            )
+            output.sourceAttachmentID = id
+            return .image(output)
+        }
+
+        let offset = try SessionToolAccess.integer(arguments, "offset", default: 0, clamp: 0...Int.max)
+        let limit = try SessionToolAccess.integer(arguments, "limit", default: 50, clamp: 1...100)
+        var index = 0
+        var images: [JSONValue] = []
+        for message in messages where message.isGenuineUserInput {
+            for attachment in message.attachments where attachment.kind == .image {
+                if images.count == limit {
+                    return .json(.object(["images": .array(images), "next_offset": .number(Double(index))]))
+                }
+                index += 1
+                guard index > offset else {
+                    continue
+                }
+                images.append(.object([
+                    "attachment_id": .string(attachment.id),
+                    "name": .string(attachment.name),
+                    "turn": message.turnID.map { turn in
+                        .number(Double(turn))
+                    } ?? .null
+                ]))
+            }
+        }
+        return .json(.object(["images": .array(images), "next_offset": .null]))
     }
 }
