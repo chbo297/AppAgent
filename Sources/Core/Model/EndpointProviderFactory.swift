@@ -4,7 +4,7 @@
 //
 //  由「接口地址 + key + 协议 + 模型」这组通用端点参数构造 ModelProvider。
 //  当前复用通用 HTTP+SSE 的 AnthropicProvider（其内部按 apiProtocol 分派
-//  anthropic-messages / openai-completions 两种线格式）。
+//  Messages、Chat Completions 和 Responses）。
 //
 //  宿主自己的配置类型（某个 App 的 XxxConfig）只需把字段喂进来，AppAgent 不感知宿主类型。
 //
@@ -43,7 +43,6 @@ public enum EndpointProviderFactory {
     }
 
     /// 构造 Provider + 对应的 ModelPolicy（primary 指向给定模型）。
-    /// 注意：AnthropicProvider.name 固定为 "anthropic"，故 ref 以 provider.name 为准。
     public static func makeProviderAndPolicy(
         baseURL: String,
         apiKey: String,

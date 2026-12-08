@@ -68,8 +68,7 @@ public struct DelegateTaskTool: ToolProtocol {
             title: "Subtask: \(goal.prefix(50))",
             agentMask: session.agentMask,
             installedTools: [:],
-            provider: session.provider,
-            modelId: session.modelId,
+            model: session.modelSelectionSnapshot().model,
             delegationDepth: session.delegationDepth + 1
         )
 

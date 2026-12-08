@@ -250,7 +250,7 @@ final class AppAgentSettingsTests: XCTestCase {
         let provider = SettingsCountingProvider()
         await agent.providerCentral.register(name: "host", provider: provider)
         let session = await agent.createSession(title: "Keep this history")
-        XCTAssertTrue(session.switchModel(provider: provider, modelId: "a", reference: "host/a"))
+        XCTAssertTrue(session.switchModel(.init(providerName: "host", modelId: "a", provider: provider)))
         let stream = session.sendMessage("Keep this question")
         await fulfillment(of: [entered], timeout: 2)
         let history = session.messages.map(\.id)
@@ -299,13 +299,13 @@ final class AppAgentSettingsTests: XCTestCase {
         let oldSelection = session.modelSelectionSnapshot()
         let oldProvider = try XCTUnwrap(oldSelection.provider)
         await agent.applyEndpointSettings(AppAgentEndpointSettings())
-        XCTAssertFalse(session.switchModel(provider: oldProvider, modelId: "a", reference: "old/a"))
+        XCTAssertFalse(session.switchModel(.init(providerName: "old", modelId: "a", provider: oldProvider)))
 
         var replacement = validSettings()
         replacement.enabledModels[0].modelId = "replacement"
         await agent.applyEndpointSettings(replacement)
         XCTAssertFalse(session.switchModel(
-            provider: oldProvider, modelId: "a", reference: "old/a",
+            .init(providerName: "old", modelId: "a", provider: oldProvider),
             expectedGeneration: oldSelection.generation
         ))
         XCTAssertEqual(session.modelId, "replacement")

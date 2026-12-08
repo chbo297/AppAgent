@@ -17,7 +17,9 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         var defaultRequestMaxTokens: Int
     }
 
-    public let name = "anthropic"
+    public var name: String {
+        apiProtocol.rawValue
+    }
     @Locked
     private var configuration: Configuration
     public var baseURL: String {
@@ -234,7 +236,12 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                 continuation: continuation
             )
         } catch {
-            trace.record(phase: "stream_error", payload: String(describing: error))
+            if ErrorClassifier.isCancellation(error) {
+                trace.record(phase: "cancelled", payload: "request cancelled")
+            } else {
+                let network = ModelNetworkError(error, baseURL: request.url?.absoluteString ?? "", secrets: trace.secrets)
+                trace.record(phase: "stream_error", payload: network?.localizedDescription ?? error.localizedDescription)
+            }
             throw error
         }
     }
@@ -253,7 +260,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         // 只记录用于排查的响应元信息，认证头、Cookie 和 URL query 不进入日志。
         trace.record(
             phase: "http_response",
-            payload: "status=\(httpResponse.statusCode) contentType=\(httpResponse.mimeType ?? "-") requestID=\(httpResponse.value(forHTTPHeaderField: "x-request-id") ?? "-")"
+            payload: "status=\(httpResponse.statusCode) contentType=\(httpResponse.mimeType ?? "-") requestID=\(httpResponse.value(forHTTPHeaderField: "x-request-id") ?? httpResponse.value(forHTTPHeaderField: "request-id") ?? "-")"
         )
 
         if !(200..<300).contains(httpResponse.statusCode) {
@@ -265,13 +272,21 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                 body += line
             }
             continuation.finish(throwing: ModelError.httpError(
-                statusCode: httpResponse.statusCode, body: body))
+                statusCode: httpResponse.statusCode, body: body, advice: HTTPRetryAdvice(httpResponse)))
             return
         }
 
         var decoder = ProviderSSEStreamDecoder(apiProtocol: apiProtocol, trace: trace)
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
+        var lines = SSELineBuffer()
+        for try await byte in bytes {
+            if let line = lines.append(byte) {
+                try Task.checkCancellation()
+                for event in try decoder.processLine(line) {
+                    continuation.yield(event)
+                }
+            }
+        }
+        if let line = lines.finish() {
             for event in try decoder.processLine(line) {
                 continuation.yield(event)
             }
@@ -538,8 +553,8 @@ struct ProviderWireTrace: Sendable {
             return
         }
         Logger.diagnosticPayload(
-            "Anthropic",
-            metadata: "wire request=\(requestID) protocol=\(apiProtocol.rawValue) phase=\(phase) seq=\(sequence) time=\(AppAgentRunLog.stamp(Date()))",
+            "ModelHTTP",
+            metadata: "wire request=\(requestID) protocol=\(apiProtocol.rawValue) origin=\(ModelRequestLogContext.origin) phase=\(phase) seq=\(sequence) time=\(AppAgentRunLog.stamp(Date()))",
             payload: payload(),
             secrets: secrets
         )
@@ -556,6 +571,7 @@ struct ProviderSSEStreamDecoder {
     private var anthropicInputTokens: Int?
     private var openAIToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
     private(set) var lineCount = 0
+    private var receivedTerminal = false
 
     init(apiProtocol: APIProtocol, trace: ProviderWireTrace) {
         self.apiProtocol = apiProtocol
@@ -572,28 +588,41 @@ struct ProviderSSEStreamDecoder {
     }
 
     mutating func finish() throws -> [ProviderStreamEvent] {
-        guard let event = parser.flush() else {
-            return []
+        var tail: [ProviderStreamEvent] = []
+        if let event = parser.flush() {
+            tail = try decode(event, source: "sse_flush")
         }
-        return try decode(event, source: "sse_flush")
+        guard receivedTerminal else {
+            throw ModelError.incompleteStream
+        }
+        return tail
     }
 
     private mutating func decode(_ event: SSEEvent, source: String) throws -> [ProviderStreamEvent] {
         // 原文已在 response_line 中；这里仅标明实际采用的解析路径。
         trace.record(phase: source, sequence: lineCount, payload: "event=\(event.event)")
-        if let error = parseProviderSSEErrorPayload(event.data, eventType: event.event) {
+        if let error = parseProviderErrorPayload(event.data, eventType: event.event) {
             anthropicToolCalls.removeAll()
             openAIToolCalls.removeAll()
             trace.record(phase: "sse_error", sequence: lineCount, payload: error.localizedDescription)
             throw error
         }
-        return try parseProviderSSEEvent(
+        let events = try parseProviderSSEEvent(
             apiProtocol: apiProtocol,
             sseEvent: event,
             anthropicToolCalls: &anthropicToolCalls,
             anthropicInputTokens: &anthropicInputTokens,
             openAIToolCalls: &openAIToolCalls
         )
+        if events.contains(where: { event in
+            if case .done = event {
+                return true
+            }
+            return false
+        }) {
+            receivedTerminal = true
+        }
+        return events
     }
 }
 
@@ -616,7 +645,7 @@ private func parseProviderSSEEvent(
     }
 }
 
-func parseProviderSSEErrorPayload(_ payload: String, eventType: String? = nil) -> ModelError? {
+func parseProviderErrorPayload(_ payload: String, eventType: String? = nil) -> ModelError? {
     guard let data = payload.data(using: .utf8),
           let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
         if eventType == "error" || eventType == "response.failed" {

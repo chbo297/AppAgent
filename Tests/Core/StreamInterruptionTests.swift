@@ -65,7 +65,7 @@ final class StreamInterruptionTests: XCTestCase {
                 XCTAssertTrue(message.contains("Host: gateway.example"))
                 XCTAssertTrue(message.contains("找不到指定主机"))
                 XCTAssertTrue(message.contains("NSURLErrorDomain / -1003"))
-                XCTAssertTrue(message.hasSuffix("网络错误，请稍后重试。"))
+                XCTAssertTrue(message.hasPrefix("域名解析失败"))
                 XCTAssertEqual(record.failedStage, .streaming)
             }
         }

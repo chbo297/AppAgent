@@ -205,12 +205,8 @@ struct SessionLifecycleExecutor: ToolProtocol {
         return "idle"
     }
 
-    /// 会话当前使用的模型描述。会话只持有 provider 实例与 modelId，
-    /// 注册名不一定等于 `provider.name`，所以额外带上协议帮助区分。
     private func modelDescription(of s: AISession) -> String {
-        guard let modelId = s.modelId else { return "(未配置)" }
-        guard let proto = s.provider?.apiProtocol.rawValue else { return modelId }
-        return "\(modelId)@\(proto)"
+        s.selectedModel?.reference ?? "(未配置)"
     }
 
     // MARK: - Ops
@@ -377,6 +373,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
     private func listModels(agent: AIAgent, current: AISession) async -> Tool.Output {
         let central = agent.providerCentral
         let names = await central.registeredNames
+        let selected = current.selectedModel
         var items: [JSONValue] = []
         for name in names {
             guard let provider = await central.provider(named: name) else { continue }
@@ -388,7 +385,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
                     "context_window": .number(Double(spec.contextWindow)),
                     "max_tokens": .number(Double(spec.maxTokens)),
                     "is_current": .bool(
-                        provider.apiProtocol == current.provider?.apiProtocol && spec.id == current.modelId
+                        name == selected?.providerName && spec.id == selected?.modelId
                     )
                 ]))
             }
@@ -396,8 +393,10 @@ struct SessionLifecycleExecutor: ToolProtocol {
         let policy = agent.modelPolicy
         return .json(.object([
             "count": .number(Double(items.count)),
-            "current_model": .string(modelDescription(of: current)),
-            "current_endpoint": current.provider.map(endpointMetadata) ?? .null,
+            "current_model": .string(selected?.reference ?? "(未配置)"),
+            "current_endpoint": selected.map { model in
+                endpointMetadata(model.provider)
+            } ?? .null,
             "policy_primary": policy.map { JSONValue.string($0.primary) } ?? .null,
             "policy_fallbacks": .array((policy?.fallbacks ?? []).map { JSONValue.string($0) }),
             "models": .array(items)

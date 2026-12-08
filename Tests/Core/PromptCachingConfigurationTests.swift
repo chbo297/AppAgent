@@ -190,7 +190,7 @@ final class PromptCachingConfigurationTests: XCTestCase {
             }
             XCTFail("Expected the offline request-body echo")
             return [:]
-        } catch ModelError.httpError(let status, let body) {
+        } catch ModelError.httpError(let status, let body, _) {
             XCTAssertEqual(status, 400)
             let capability = provider.modelSpec(for: modelId)?.supportsExplicitPromptCaching == true
             print("CACHE_REQUEST_BODY protocol=\(provider.apiProtocol.rawValue) model=\(modelId) supportsExplicitPromptCaching=\(capability) body=\(body)")

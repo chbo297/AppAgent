@@ -30,7 +30,22 @@ struct ModelNetworkError: Error, LocalizedError, Sendable {
     }
 
     var errorDescription: String? {
-        "模型请求失败（Host: \(host)）\n\(detail)\n\(domain) / \(code)\n网络错误，请稍后重试。"
+        let stage: String
+        switch code {
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            stage = "域名解析失败"
+        case NSURLErrorNotConnectedToInternet:
+            stage = "设备离线"
+        case NSURLErrorCannotConnectToHost:
+            stage = "无法建立连接"
+        case NSURLErrorNetworkConnectionLost:
+            stage = "连接中断"
+        case NSURLErrorTimedOut:
+            stage = "请求超时"
+        default:
+            stage = "网络请求失败"
+        }
+        return "\(stage)（Host: \(host)）\n\(detail)\n\(domain) / \(code)"
     }
 
     private static func hostOnly(_ value: String?) -> String? {
@@ -111,7 +126,8 @@ public enum AIAgentError: Error, LocalizedError, Sendable {
 public enum ModelError: Error, LocalizedError, Sendable {
     case invalidURL
     case invalidResponse
-    case httpError(statusCode: Int, body: String)
+    case incompleteStream
+    case httpError(statusCode: Int, body: String, advice: HTTPRetryAdvice? = nil)
     case decodingError(String)
     /// 模型这次吐出的工具调用残缺（参数不是 JSON 对象 / 缺名称）。还没有任何工具执行，
     /// 重发同一请求通常就能拿到完整调用，所以和 `decodingError` 分开归类为可重试。
@@ -125,12 +141,18 @@ public enum ModelError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case .incompleteStream:
+            return "模型响应流在结束事件前中断。"
         case .invalidURL:
             return "Invalid API URL"
         case .invalidResponse:
             return "Invalid HTTP response"
-        case .httpError(let code, let body):
-            return "模型服务请求失败（HTTP \(code)）\n服务端返回：\(body)"
+        case .httpError(let code, let body, let advice):
+            let message = "模型服务请求失败（HTTP \(code)）\n服务端返回：\(body)"
+            if let delay = advice?.delay, delay > 60 {
+                return message + String(format: "\n服务端建议 %.0f 秒后重试。", delay)
+            }
+            return message
         case .decodingError(let msg):
             return "Decoding error: \(msg)"
         case .malformedToolCall(let msg):

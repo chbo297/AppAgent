@@ -238,7 +238,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             report(.init(candidate: candidates[4], isAvailable: false, failureReason: "offline"))
             report(.init(candidate: candidates[5], isAvailable: true))
         }
-        controller.runProbe(refetchList: true)
+        controller.runProbe(refetchList: false)
         XCTAssertEqual(modelNames(controller).prefix(2), ["primary", "fallback"])
         let task = try XCTUnwrap(controller.probeTask)
         await task.value
@@ -271,7 +271,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         controller.runProbe(refetchList: true)
         let task = try XCTUnwrap(controller.probeTask)
         await task.value
-        XCTAssertEqual(modelNames(controller), ["fast", "slow", "failed"])
+        XCTAssertEqual(modelNames(controller), ["slow", "fast", "failed"])
         for row in candidates.indices {
             let cell = controller.tableView(table(controller), cellForRowAt: IndexPath(row: row, section: 1))
             XCTAssertTrue(cell.accessibilityLabel?.hasSuffix("未启用") == true)

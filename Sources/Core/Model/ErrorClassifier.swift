@@ -30,6 +30,10 @@ public enum FailoverReason: String, Sendable {
     /// 与 `timeout` 分开是因为处理策略不同 —— 这类错误**换模型没用**，
     /// 重试同一个端点才是对的（见 `ErrorClassifier.classify` 里的 `shouldFallback: false`）。
     case transport = "transport"
+    case dns
+    case offline
+    case connection
+    case conflict
     /// Unclassifiable — retryable with backoff
     case unknown = "unknown"
 }
@@ -40,7 +44,8 @@ public struct ClassifiedError: Sendable {
     public let statusCode: Int?
     public let message: String
     /// Whether the error can be retried (with backoff).
-    public let retryable: Bool
+    public fileprivate(set) var retryable: Bool
+    public fileprivate(set) var retryDelay: TimeInterval? = nil
     /// Whether context compression should be attempted.
     public let shouldCompress: Bool
     /// Whether fallback to another model should be attempted.
@@ -88,11 +93,24 @@ public enum ErrorClassifier {
         let underlying = error as NSError
         if underlying.domain == NSURLErrorDomain || error is ModelNetworkError {
             let code = (error as? ModelNetworkError)?.code ?? underlying.code
+            let reason: FailoverReason
+            switch code {
+            case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+                reason = .dns
+            case NSURLErrorNotConnectedToInternet:
+                reason = .offline
+            case NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost:
+                reason = .connection
+            case NSURLErrorTimedOut:
+                reason = .timeout
+            default:
+                reason = .transport
+            }
             return ClassifiedError(
-                reason: code == NSURLErrorTimedOut ? .timeout : .transport,
+                reason: reason,
                 statusCode: nil,
                 message: error.localizedDescription,
-                retryable: true,
+                retryable: [.dns, .connection, .timeout].contains(reason),
                 shouldCompress: false,
                 shouldFallback: false
             )
@@ -125,9 +143,18 @@ public enum ErrorClassifier {
 
     private static func classifyModelError(_ error: ModelError) -> ClassifiedError {
         switch error {
-        case .httpError(let statusCode, let body):
-            return classifyHTTPError(statusCode: statusCode, body: body)
-        case .streamStalled:
+        case .httpError(let statusCode, let body, let advice):
+            var result = classifyHTTPError(statusCode: statusCode, body: body)
+            if let explicit = advice?.shouldRetry {
+                result.retryable = explicit
+            }
+            result.retryDelay = advice?.delay
+            // For interactive turns, surface long cooldowns instead of resending early.
+            if let delay = result.retryDelay, delay > 60 {
+                result.retryable = false
+            }
+            return result
+        case .streamStalled, .incompleteStream:
             // 端点是好的，是连接断了 / 进程被冻结过。换模型解决不了，重试同一个才对。
             return ClassifiedError(
                 reason: .transport,
@@ -234,7 +261,16 @@ public enum ErrorClassifier {
             return ClassifiedError(reason: .contextOverflow, statusCode: statusCode, message: body,
                                    retryable: true, shouldCompress: true, shouldFallback: false)
 
+        case 408, 409:
+            return ClassifiedError(reason: statusCode == 408 ? .timeout : .conflict, statusCode: statusCode,
+                                   message: body, retryable: true, shouldCompress: false, shouldFallback: false)
+
         case 429:
+            if case .upstreamError(let type, let code, let message) = parseProviderErrorPayload(body),
+               classifyUpstreamError(type: type, code: code, message: message).reason == .billing {
+                return ClassifiedError(reason: .billing, statusCode: statusCode, message: message,
+                                       retryable: false, shouldCompress: false, shouldFallback: true)
+            }
             return ClassifiedError(reason: .rateLimited, statusCode: statusCode, message: body,
                                    retryable: true, shouldCompress: false, shouldFallback: true)
 

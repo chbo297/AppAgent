@@ -2,8 +2,7 @@
 //  AppAgentModelDiscovery.swift
 //  AppAgent
 //
-//  探索一个接口：先按协议并行拉取「接口声明支持的模型」，再对每个「模型 × 协议」候选
-//  并行发一次最小流式请求，验证真实可用性并测量首 token 时延。
+//  获取接口模型目录；对指定候选分别验证文本回复与工具调用。
 //  OpenAI 兼容：GET {base}/models   + POST {base}/chat/completions
 //  Anthropic ：GET {base}/v1/models + POST {base}/v1/messages
 //  base 已以 /v1 结尾时不再重复追加 /v1。
@@ -28,6 +27,12 @@ public struct AppAgentModelAvailability: Sendable {
     public var isAvailable: Bool
     /// 首 token 返回时长（秒）；不可用时为 nil。
     public var firstTokenLatency: TimeInterval?
+    public enum ToolCheck: Sendable {
+        case untested
+        case verified
+        case unconfirmed(String)
+    }
+    public var toolCheck: ToolCheck
     /// 不可用原因（面向用户的短文案）。
     public var failureReason: String?
 
@@ -35,19 +40,21 @@ public struct AppAgentModelAvailability: Sendable {
         candidate: AppAgentModelCandidate,
         isAvailable: Bool,
         firstTokenLatency: TimeInterval? = nil,
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        toolCheck: ToolCheck = .untested
     ) {
         self.candidate = candidate
         self.isAvailable = isAvailable
         self.firstTokenLatency = firstTokenLatency
         self.failureReason = failureReason
+        self.toolCheck = toolCheck
     }
 }
 
 public enum AppAgentModelDiscovery {
 
-    /// 设置页会探查的协议：OpenAI Chat Completions 与 Anthropic Messages。
-    public static let defaultCandidateProtocols: [APIProtocol] = [.openaiCompletions, .anthropicMessages]
+    /// 自定义网关允许用户分别验证三个对话接口。
+    public static let defaultCandidateProtocols: [APIProtocol] = [.openaiResponses, .openaiCompletions, .anthropicMessages]
 
     public enum DiscoveryError: LocalizedError {
         case noProtocols
@@ -58,6 +65,7 @@ public enum AppAgentModelDiscovery {
         case transport(String)
         case timeout
         case noContent
+        case noToolCall
 
         public var errorDescription: String? {
             switch self {
@@ -68,7 +76,8 @@ public enum AppAgentModelDiscovery {
             case .emptyResult: return "未能从该接口获取到模型列表"
             case .transport(let msg): return "网络失败：\(msg)"
             case .timeout: return "超时"
-            case .noContent: return "无内容返回"
+            case .noContent: return "未收到完整文本回复"
+            case .noToolCall: return "未收到指定的完整工具调用"
             }
         }
     }
@@ -85,10 +94,14 @@ public enum AppAgentModelDiscovery {
     ) async throws -> [(apiProtocol: APIProtocol, modelIDs: [String])] {
         guard !candidateProtocols.isEmpty else { throw DiscoveryError.noProtocols }
 
-        // 并行拉取；结果按 candidateProtocols 的顺序归位，避免返回顺序抖动。
+        // Responses 与 Chat Completions 共用 /models 和认证方式，目录只读取一次。
+        func catalogProtocol(_ proto: APIProtocol) -> APIProtocol {
+            proto == .openaiResponses ? .openaiCompletions : proto
+        }
+
         var outcomes: [APIProtocol: Result<[String], Error>] = [:]
         await withTaskGroup(of: (APIProtocol, Result<[String], Error>).self) { group in
-            for proto in candidateProtocols {
+            for proto in Set(candidateProtocols.map(catalogProtocol)) {
                 group.addTask {
                     do {
                         let ids = try await fetchModelIDs(
@@ -106,7 +119,7 @@ public enum AppAgentModelDiscovery {
         var results: [(apiProtocol: APIProtocol, modelIDs: [String])] = []
         var lastError: Error?
         for proto in candidateProtocols {
-            switch outcomes[proto] {
+            switch outcomes[catalogProtocol(proto)] {
             case .success(let ids) where !ids.isEmpty:
                 results.append((apiProtocol: proto, modelIDs: ids))
             case .success:
@@ -116,7 +129,7 @@ public enum AppAgentModelDiscovery {
                 lastError = error
                 Logger.warning("ModelDiscovery", "protocol \(proto.rawValue) failed: \(error)")
                 AppAgentDebugLog.shared.record(
-                    .failure,
+                    .info,
                     message: "拉取模型列表失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)",
                     apiProtocol: proto.rawValue
                 )
@@ -145,7 +158,7 @@ public enum AppAgentModelDiscovery {
 
     // MARK: - 真实可用性 + 首 token 时延
 
-    /// 对单个候选发一次最小流式请求（"hi"，max_tokens 很小），验证真实可用性并测首 token 时延。
+    /// 验证文本请求完整结束，另用独立请求检查工具调用。
     public static func probeAvailability(
         candidate: AppAgentModelCandidate,
         baseURL: String,
@@ -186,42 +199,89 @@ public enum AppAgentModelDiscovery {
             defaultRequestMaxTokens: probeMaxTokens
         )
 
+        return await measure(candidate: candidate, provider: provider, timeout: timeout)
+    }
+
+    private struct ProbeTool: ToolProtocol {
+        let name = "confirm_connection"
+        let description = "Confirm that a tool call can be returned."
+        let parameters = Tool.Schema()
+        let safetyLevel = Tool.SafetyLevel.safe
+
+        func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+            .text("OK")
+        }
+    }
+
+    static func measure(candidate: AppAgentModelCandidate, provider: any ModelProvider,
+                        timeout: TimeInterval) async -> AppAgentModelAvailability {
+        var latency: TimeInterval?
         do {
-            let latency = try await withTimeout(timeout) {
-                let start = Date()
-                let stream = provider.streamCompletion(
-                    messages: [.user("hi")], system: [], tools: [], modelId: modelId
-                )
+            let firstText = try await withTimeout(timeout) {
+                let start = ProcessInfo.processInfo.systemUptime
+                var first: TimeInterval?
+                var stop: ProviderStreamEvent.StopReason?
+                let stream = ModelRequestLogContext.$origin.withValue("text_probe") {
+                    provider.streamCompletion(messages: [.user("Reply OK.")], system: [], tools: [],
+                                              modelId: candidate.modelId)
+                }
                 for try await event in stream {
                     switch event {
-                    case .textDelta(let text) where !text.isEmpty:
-                        return Date().timeIntervalSince(start)
-                    case .toolCall, .done:
-                        return Date().timeIntervalSince(start)
+                    case .textDelta(let text) where first == nil && !text.isEmpty:
+                        first = ProcessInfo.processInfo.systemUptime - start
+                    case .done(let reason):
+                        stop = reason
                     default:
                         continue
                     }
                 }
-                throw DiscoveryError.noContent
+                guard let first, stop == .endTurn || stop == .stopSequence else {
+                    throw DiscoveryError.noContent
+                }
+                return first
             }
-            return AppAgentModelAvailability(candidate: candidate, isAvailable: true, firstTokenLatency: latency)
+            latency = firstText
+            try Task.checkCancellation()
+            try await withTimeout(timeout) {
+                let tool = ProbeTool()
+                let stream = ModelRequestLogContext.$origin.withValue("tool_probe") {
+                    provider.streamCompletion(messages: [.user("Call confirm_connection once with no arguments.")],
+                                              system: [], tools: [.content(tool)], modelId: candidate.modelId)
+                }
+                var calls: [AIAgentMessage.ToolCall] = []
+                var stop: ProviderStreamEvent.StopReason?
+                for try await event in stream {
+                    switch event {
+                    case .toolCall(let call):
+                        calls.append(call)
+                    case .done(let reason):
+                        stop = reason
+                    default:
+                        continue
+                    }
+                }
+                guard stop == .toolUse, calls.count == 1, calls[0].name == tool.name, calls[0].arguments.isEmpty else {
+                    throw DiscoveryError.noToolCall
+                }
+            }
+            return AppAgentModelAvailability(candidate: candidate, isAvailable: true, firstTokenLatency: firstText,
+                                             toolCheck: .verified)
         } catch {
-            let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            Logger.warning(
-                "ModelDiscovery",
-                "probe \(candidate.modelId)@\(candidate.apiProtocol.rawValue) unavailable: \(reason)"
-            )
-            AppAgentDebugLog.shared.record(
-                .failure,
-                message: "可用性实测失败：\(reason)",
-                apiProtocol: candidate.apiProtocol.rawValue,
-                modelId: candidate.modelId
-            )
-            return AppAgentModelAvailability(candidate: candidate, isAvailable: false, failureReason: reason)
+            let secrets = [provider.apiKey] + Array(provider.customHeaders.values)
+            let safeError = ModelNetworkError(error, baseURL: provider.baseURL, secrets: secrets)
+            let reason = safeError?.localizedDescription ?? Logger.redactDiagnostic(error.localizedDescription, secrets: secrets)
+            let stage = latency == nil ? "文本" : "工具"
+            if !Task.isCancelled {
+                AppAgentDebugLog.shared.record(.info, message: "\(stage)探测未通过：\(reason)",
+                                               apiProtocol: candidate.apiProtocol.rawValue, modelId: candidate.modelId)
+            }
+            return AppAgentModelAvailability(candidate: candidate, isAvailable: latency != nil, firstTokenLatency: latency,
+                                             failureReason: latency == nil ? reason : nil,
+                                             toolCheck: latency == nil ? .untested : .unconfirmed(reason))
         }
     }
 
-    /// 并行测试全部候选（默认最多 6 个在飞），每个候选一有结果就回调一次，便于 UI 逐个点亮。
+    /// 并行测试全部候选（默认最多 8 个在飞），每个候选一有结果就回调一次，便于 UI 逐个点亮。
     @discardableResult
     public static func probeAvailability(
         candidates: [AppAgentModelCandidate],
@@ -250,6 +310,10 @@ public enum AppAgentModelDiscovery {
                 next += 1
             }
             while let result = await group.next() {
+                guard !Task.isCancelled else {
+                    group.cancelAll()
+                    break
+                }
                 results.append(result)
                 onResult(result)
                 guard next < candidates.count else { continue }
@@ -268,8 +332,8 @@ public enum AppAgentModelDiscovery {
 
     // MARK: - 内部实现
 
-    /// 可用性探测请求的输出上限：只要看到首 token 即可判定，无需让模型写完。
-    private static let probeMaxTokens = 16
+    /// 给最小文本回复和完整工具调用留出生成空间。
+    private static let probeMaxTokens = 256
 
     private static func fetchModelIDs(
         baseURL: String,

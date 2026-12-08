@@ -37,8 +37,13 @@ struct RunLoopState {
 
     // MARK: - 当前模型与运行期回退
 
-    var provider: any ModelProvider
-    var modelId: String
+    var model: ResolvedModel
+    var provider: any ModelProvider {
+        model.provider
+    }
+    var modelId: String {
+        model.modelId
+    }
 
     /// 会话侧模型选择的代号。回退发布成功才 +1，用来识别「期间用户自己换过模型」。
     var modelSelectionGeneration: UInt64
@@ -74,15 +79,13 @@ struct RunLoopState {
 
     init(
         initialMessages: [AIAgentMessage],
-        provider: any ModelProvider,
-        modelId: String,
+        model: ResolvedModel,
         modelSelectionGeneration: UInt64,
         initialModelKey: String
     ) {
         self.currentMessages = initialMessages
         self.providerMessages = initialMessages
-        self.provider = provider
-        self.modelId = modelId
+        self.model = model
         self.modelSelectionGeneration = modelSelectionGeneration
         self.triedModelKeys = [initialModelKey]
     }

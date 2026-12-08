@@ -119,11 +119,10 @@ public final class AISessionManager: @unchecked Sendable {
     public func createSession(
         title: String = "New Chat",
         toolPolicy: ToolCentral.ToolPolicy? = nil,
-        provider: (any ModelProvider)? = nil,
-        modelId: String? = nil
+        model: ResolvedModel? = nil
     ) async -> AISession {
         await agent?.ensureReady()
-        let session = await makeSession(title: title, toolPolicy: toolPolicy, provider: provider, modelId: modelId)
+        let session = await makeSession(title: title, toolPolicy: toolPolicy, model: model)
         $sessions.mutate {
             $0[session.id] = session
         }
@@ -131,12 +130,17 @@ public final class AISessionManager: @unchecked Sendable {
         return session
     }
 
+    public func createSession(title: String = "New Chat", toolPolicy: ToolCentral.ToolPolicy? = nil,
+                              provider: any ModelProvider, modelId: String) async -> AISession {
+        await createSession(title: title, toolPolicy: toolPolicy,
+                            model: ResolvedModel(modelId: modelId, provider: provider))
+    }
+
     /// Build without publishing, so preparation can recheck for a concurrent background creation.
     private func makeSession(
         title: String = "New Chat",
         toolPolicy: ToolCentral.ToolPolicy? = nil,
-        provider: (any ModelProvider)? = nil,
-        modelId: String? = nil
+        model: ResolvedModel? = nil
     ) async -> AISession {
         let mask = agent?.buildMask()
 
@@ -170,12 +174,11 @@ public final class AISessionManager: @unchecked Sendable {
             title: title,
             agentMask: mask,
             installedTools: installedTools,
-            provider: provider,
-            modelId: modelId
+            model: model
         )
         session.toolPolicy = toolPolicy
 
-        Logger.info("AISessionManager", "createSession: id=\(session.id), title=\"\(title)\", modelId=\(modelId ?? "nil"), installedTools=\(installedTools.count)")
+        Logger.info("AISessionManager", "createSession: id=\(session.id), title=\"\(title)\", modelId=\(model?.modelId ?? "nil"), installedTools=\(installedTools.count)")
         return session
     }
 
@@ -331,7 +334,7 @@ public final class AISessionManager: @unchecked Sendable {
             try Task.checkCancellation()
             let resolved = await agent?.resolveProvider()
             try Task.checkCancellation()
-            let candidate = await makeSession(provider: resolved?.provider, modelId: resolved?.modelId)
+            let candidate = await makeSession(model: resolved)
 
             // Background createSession can publish while tools/providers are resolving. Validate
             // and choose under the same lock as publication and recordSelectedSession.
@@ -489,7 +492,7 @@ public final class AISessionManager: @unchecked Sendable {
         }
         let session = AISession(
             id: snapshot.id, title: snapshot.title, agentMask: mask, installedTools: installedTools,
-            messages: snapshot.messages, provider: resolved?.provider, modelId: resolved?.modelId,
+            messages: snapshot.messages, model: resolved,
             createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
             turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),

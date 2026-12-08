@@ -371,6 +371,106 @@ final class LLMStreamFailureTests: XCTestCase {
         }
     }
 
+    func testWireFramingPreservesMultilineDataAndRequiresTerminal() throws {
+        let wire = "\u{feff}: heartbeat\r\n\r\nevent: response.output_text.delta\rdata: {\"type\":\"response.output_text.delta\",\ndata: \"delta\":\"地图\"}\r\n\r\n"
+        var lines = SSELineBuffer()
+        var decoder = ProviderSSEStreamDecoder(apiProtocol: .openaiResponses,
+            trace: ProviderWireTrace(requestID: "fixture", apiProtocol: .openaiResponses, secrets: []))
+        var output = ""
+        for byte in wire.utf8 {
+            if let line = lines.append(byte) {
+                for case .textDelta(let text) in try decoder.processLine(line) {
+                    output += text
+                }
+            }
+        }
+        XCTAssertEqual(output, "地图")
+        XCTAssertThrowsError(try decoder.finish()) { error in
+            XCTAssertEqual(ErrorClassifier.classify(error).reason, .transport)
+        }
+    }
+
+    func testResponsesFinalArgumentsAndItemsAreAuthoritative() throws {
+        var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
+            0: (id: "a", name: "first", arguments: "{")
+        ]
+        let frames = [
+            #"{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"value\":1}"}"#,
+            #"{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"b","name":"second","arguments":"{}"}}"#
+        ]
+        for frame in frames {
+            let events = try OpenAIResponsesMapper.parseSSEEvent(.init(event: "", data: frame), activeToolCalls: &calls)
+            XCTAssertTrue(events.isEmpty)
+        }
+        let terminal = SSEEvent(event: "", data: #"{"type":"response.completed"}"#)
+        let events = try OpenAIResponsesMapper.parseSSEEvent(terminal, activeToolCalls: &calls)
+        let results = events.compactMap { event -> AIAgentMessage.ToolCall? in
+            if case .toolCall(let call) = event {
+                return call
+            }
+            return nil
+        }
+        XCTAssertEqual(results.map(\.id), ["a", "b"])
+        XCTAssertEqual(results.first?.arguments["value"], .number(1))
+        XCTAssertTrue(calls.isEmpty)
+
+        let output = #"{"type":"response.completed","response":{"output":[{"type":"tool_search_call","arguments":{}},{"type":"function_call","call_id":"c","name":"final","arguments":"{}"}]}}"#
+        calls[0] = (id: "stale", name: "stale", arguments: "{")
+        let final = try OpenAIResponsesMapper.parseSSEEvent(.init(event: "", data: output), activeToolCalls: &calls)
+        guard case .toolCall(let call) = final.first else {
+            return XCTFail("Expected the completed response's function call")
+        }
+        XCTAssertEqual(call.id, "c")
+        XCTAssertEqual(final.count, 2)
+    }
+
+    func testModelProbeRequiresCompletedTextAndValidToolCall() async {
+        let candidate = AppAgentModelCandidate(modelId: "m", apiProtocol: .anthropicMessages)
+        let empty = ScriptedProvider(steps: [.events([.done(stopReason: .endTurn)])])
+        let none = await AppAgentModelDiscovery.measure(candidate: candidate, provider: empty, timeout: 1)
+        XCTAssertFalse(none.isAvailable)
+        XCTAssertNil(none.firstTokenLatency)
+        XCTAssertEqual(empty.requests.count, 1)
+
+        let text: ScriptedProvider.Step = .events([.textDelta("OK"), .done(stopReason: .endTurn)])
+        let tool: ScriptedProvider.Step = .events([
+            .toolCall(.init(id: "t", name: "confirm_connection", arguments: [:])), .done(stopReason: .toolUse)
+        ])
+        for (second, expected) in [(tool, true), (text, false)] {
+            let provider = ScriptedProvider(steps: [text, second])
+            let result = await AppAgentModelDiscovery.measure(candidate: candidate, provider: provider, timeout: 1)
+            XCTAssertTrue(result.isAvailable)
+            XCTAssertNotNil(result.firstTokenLatency)
+            switch result.toolCheck {
+            case .verified:
+                XCTAssertTrue(expected)
+            case .unconfirmed:
+                XCTAssertFalse(expected)
+            case .untested:
+                XCTFail("Text-capable models must receive a tool probe")
+            }
+        }
+    }
+
+    func testHTTPRetryAdviceAndConnectionClassification() throws {
+        func classified(_ status: Int, _ headers: [String: String], body: String = "") throws -> ClassifiedError {
+            let response = try XCTUnwrap(HTTPURLResponse(url: URL(fileURLWithPath: "/"), statusCode: status,
+                                                        httpVersion: nil, headerFields: headers))
+            return ErrorClassifier.classify(ModelError.httpError(statusCode: status, body: body,
+                                                                advice: HTTPRetryAdvice(response)))
+        }
+        XCTAssertEqual(try classified(429, ["retry-after-ms": "1500"]).retryDelay, 1.5)
+        XCTAssertFalse(try classified(503, ["Retry-After": "120"]).retryable)
+        XCTAssertFalse(try classified(503, ["x-should-retry": "false"]).retryable)
+        XCTAssertTrue(try classified(409, [:]).retryable)
+        XCTAssertTrue(try classified(408, [:]).retryable)
+        let quota = try classified(429, [:], body: #"{"error":{"type":"rate_limit_error","code":"insufficient_quota"}}"#)
+        XCTAssertEqual(quota.reason, .billing)
+        XCTAssertFalse(quota.retryable)
+        XCTAssertEqual(ErrorClassifier.classify(URLError(.cannotFindHost)).reason, .dns)
+        XCTAssertFalse(ErrorClassifier.classify(URLError(.notConnectedToInternet)).retryable)
+    }
+
     func testResponsesOnlyReleaseCompleteValidToolCalls() throws {
         let terminals = [
             #"{"type":"response.failed","response":{"error":{"code":"server_error","message":"failed"}}}"#,
@@ -531,6 +631,7 @@ final class LLMStreamFailureTests: XCTestCase {
         for await _ in session.sendMessage("帮我导航去公司") {}
         XCTAssertEqual(session.turnRecord(turnID: 2)?.outcome, .answered)
         XCTAssertEqual(session.title, "帮我导航去公司")
+        XCTAssertEqual(session.turnRecord(turnID: 2)?.modelRef, "p/m")
     }
 
     private func makeAgent(central: ModelProviderCentral, policy: ModelPolicy) -> AIAgent {

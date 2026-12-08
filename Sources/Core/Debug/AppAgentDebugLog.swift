@@ -11,6 +11,7 @@ import Foundation
 /// 关联执行器摘要与 provider 原始报文；子 Task 继承本次请求的标识。
 enum ModelRequestLogContext {
     @TaskLocal static var requestID: String?
+    @TaskLocal static var origin = "session"
 }
 
 /// 一条调试记录。

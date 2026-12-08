@@ -163,7 +163,7 @@ final class ModelFallbackTests: XCTestCase {
             XCTAssertEqual(completions, 0)
             let error = try XCTUnwrap(errors.first)
             if loopLimit == retryExhaustionLimit {
-                guard case .httpError(let statusCode, _) = error as? ModelError else {
+                guard case .httpError(let statusCode, _, _) = error as? ModelError else {
                     return XCTFail("重试耗尽且无备用模型时应保留原始 HTTP 错误")
                 }
                 XCTAssertEqual(statusCode, 503)

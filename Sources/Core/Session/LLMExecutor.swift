@@ -200,8 +200,7 @@ public final class LLMExecutor: @unchecked Sendable {
             journal.attach(agent: agent)
 
             let modelSelection = session.modelSelectionSnapshot()
-            guard let provider = modelSelection.provider,
-                  let modelId = modelSelection.modelId else {
+            guard let model = modelSelection.model else {
                 let error = ModelError.providerError("No provider configured")
                 Logger.error("LLMExecutor", "run: sessionId=\(session.id), no provider/model configured")
                 journal.failed(error)
@@ -209,7 +208,7 @@ public final class LLMExecutor: @unchecked Sendable {
             }
 
             // 记下这一轮实际用的模型（运行期回退后会再更新一次）。
-            journal.recordModel("\(provider.name)/\(modelId)", stage: .preparing)
+            journal.recordModel(model.reference, stage: .preparing)
 
             let maxIter = mask.executionPolicy.maxIterations
 
@@ -228,8 +227,7 @@ public final class LLMExecutor: @unchecked Sendable {
                                 runID: runID,
                                 turnID: turnID,
                                 initialMessages: session.messages,
-                                provider: provider,
-                                modelId: modelId,
+                                model: model,
                                 modelSelectionGeneration: modelSelection.generation,
                                 maxIterations: maxIter,
                                 session: session,
@@ -468,12 +466,6 @@ public final class LLMExecutor: @unchecked Sendable {
 
     // MARK: - Model Fallback
 
-    /// 区分「provider + 模型」的稳定键。注意 `AnthropicProvider.name` 恒为 "anthropic"，
-    /// 同一接口下的 OpenAI / Anthropic 两个 provider 只能靠协议与 baseURL 区分。
-    private static func modelKey(_ provider: any ModelProvider, _ modelId: String) -> String {
-        "\(provider.name)|\(provider.apiProtocol.rawValue)|\(provider.baseURL)|\(modelId)"
-    }
-
     /// 按 modelPolicy 顺序重新解析并逐个真实探测候选模型。
     ///
     /// 每个候选只会在本次调用中探测一次；返回的 attemptedKeys 由调用方合并到
@@ -486,7 +478,7 @@ public final class LLMExecutor: @unchecked Sendable {
         system: [ContentOrCacheControl<SystemPrompt>],
         tools: [ContentOrCacheControl<any ToolProtocol>]
     ) async -> (
-        next: (ref: String, provider: any ModelProvider, modelId: String)?,
+        next: ResolvedModel?,
         attemptedKeys: Set<String>
     ) {
         var attemptedKeys: Set<String> = []
@@ -497,7 +489,7 @@ public final class LLMExecutor: @unchecked Sendable {
             guard let resolved = await agent.providerCentral.resolve(modelReference: ref) else {
                 continue
             }
-            let key = Self.modelKey(resolved.provider, resolved.modelId)
+            let key = resolved.reference
             guard !tried.contains(key), !attemptedKeys.contains(key) else {
                 continue
             }
@@ -507,8 +499,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 continue
             }
             guard await probeModel(
-                provider: resolved.provider,
-                modelId: resolved.modelId,
+                model: resolved,
                 messages: messages,
                 system: system,
                 tools: tools
@@ -516,7 +507,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 continue
             }
             return (
-                next: (ref, resolved.provider, resolved.modelId),
+                next: resolved,
                 attemptedKeys: attemptedKeys
             )
         }
@@ -526,8 +517,7 @@ public final class LLMExecutor: @unchecked Sendable {
     /// 用当前 session 的消息、系统提示和工具定义做一次最小真实流式请求。
     /// 这同时验证了候选的接口可达性和当前 session 的协议/上下文兼容性。
     private func probeModel(
-        provider: any ModelProvider,
-        modelId: String,
+        model: ResolvedModel,
         messages: [AIAgentMessage],
         system: [ContentOrCacheControl<SystemPrompt>],
         tools: [ContentOrCacheControl<any ToolProtocol>]
@@ -535,15 +525,13 @@ public final class LLMExecutor: @unchecked Sendable {
         guard !Task.isCancelled else {
             return false
         }
+        let provider = model.provider
         let timeout = min(max(provider.requestTimeout, 1), 20)
         do {
             return try await Self.withTimeout(timeout) {
-                let stream = provider.streamCompletion(
-                    messages: messages,
-                    system: system,
-                    tools: tools,
-                    modelId: modelId
-                )
+                let stream = ModelRequestLogContext.$origin.withValue("fallback_probe") {
+                    provider.streamCompletion(messages: messages, system: system, tools: tools, modelId: model.modelId)
+                }
                 for try await event in stream {
                     try Task.checkCancellation()
                     switch event {
@@ -568,14 +556,14 @@ public final class LLMExecutor: @unchecked Sendable {
             let classified = ErrorClassifier.classify(error)
             Logger.warning(
                 "LLMExecutor",
-                "fallback probe failed: model=\(modelId), reason=\(classified.reason), error=\(error)"
+                "fallback probe failed: model=\(model.reference), reason=\(classified.reason)"
             )
             AppAgentDebugLog.shared.record(
                 .failure,
                 message: "回退模型可用性探测失败：\(classified.message)",
-                provider: provider.name,
+                provider: model.providerName,
                 apiProtocol: provider.apiProtocol.rawValue,
-                modelId: modelId,
+                modelId: model.modelId,
                 reason: "fallback_probe_\(classified.reason.rawValue)",
                 statusCode: classified.statusCode
             )
@@ -643,7 +631,7 @@ public final class LLMExecutor: @unchecked Sendable {
             .info,
             message: "上下文压缩（\(reason)）：估算 ~\(estimatedTokens) tokens，目标 ~\(targetTokens)（窗口 \(contextWindow)），消息 \(beforeCount) → \(state.providerMessages.count) 条",
             sessionId: session.id,
-            provider: state.provider.name,
+            provider: state.model.providerName,
             apiProtocol: state.provider.apiProtocol.rawValue,
             modelId: state.modelId,
             iteration: state.iteration,
@@ -699,27 +687,29 @@ public final class LLMExecutor: @unchecked Sendable {
             isFirstIteration: true
         )
         let from = "\(state.modelId)@\(state.provider.apiProtocol.rawValue)"
-        state.provider = next.provider
-        state.modelId = next.modelId
+        state.model = next
         state.retryCount = 0
 
-        Logger.info("LLMExecutor", "model fallback: \(from) → \(next.ref) (reason=\(reason))")
+        Logger.info("LLMExecutor", "model fallback: \(from) → \(next.reference) (reason=\(reason))")
         AppAgentDebugLog.shared.record(
             .fallback,
-            message: debugMessage(from, next.ref),
+            message: debugMessage(from, next.reference),
             sessionId: context.session.id,
-            provider: next.provider.name,
+            provider: next.providerName,
             apiProtocol: next.provider.apiProtocol.rawValue,
             modelId: next.modelId,
             iteration: state.iteration,
             reason: reason
         )
 
+        if self.isActiveRun(context.runID) {
+            context.session.advanceTurnStage(
+                turnID: context.turnID, stage: .requesting, modelRef: next.reference, runID: context.runID
+            )
+        }
         if self.isActiveRun(context.runID), state.canPublishFallback {
             let published = context.session.switchModel(
-                provider: next.provider,
-                modelId: next.modelId,
-                reference: next.ref,
+                next,
                 expectedGeneration: state.modelSelectionGeneration
             )
             if published {
@@ -727,9 +717,6 @@ public final class LLMExecutor: @unchecked Sendable {
             } else {
                 state.canPublishFallback = false
             }
-            context.session.advanceTurnStage(
-                turnID: context.turnID, stage: .requesting, modelRef: next.ref, runID: context.runID
-            )
         }
         return .switched
     }
@@ -741,8 +728,7 @@ public final class LLMExecutor: @unchecked Sendable {
         runID: UUID,
         turnID: Int,
         initialMessages: [AIAgentMessage],
-        provider: any ModelProvider,
-        modelId: String,
+        model: ResolvedModel,
         modelSelectionGeneration: UInt64,
         maxIterations: Int,
         session: AISession,
@@ -754,10 +740,9 @@ public final class LLMExecutor: @unchecked Sendable {
         // turnID 在创建用户消息时分配并传入，不能重读可能已被下一次 run 推进的 currentTurnID。
         var state = RunLoopState(
             initialMessages: initialMessages,
-            provider: provider,
-            modelId: modelId,
+            model: model,
             modelSelectionGeneration: modelSelectionGeneration,
-            initialModelKey: Self.modelKey(provider, modelId)
+            initialModelKey: model.reference
         )
 
         func finishWithError(_ error: Error, messages: [AIAgentMessage]) {
@@ -954,7 +939,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let stream = StreamIdleGuard.wrap(
                 providerStream,
                 idleLimit: session.executionPolicy.streamIdleTimeout,
-                onStall: { [sessionId = session.id, provider = state.provider,
+                onStall: { [sessionId = session.id, provider = state.provider, providerName = state.model.providerName,
                             modelId = state.modelId, iteration = state.iteration] idle in
                     Logger.error("LLMExecutor", "streamStalled: iteration=\(iteration), idle=\(String(format: "%.1f", idle))s")
                     AppAgentDebugLog.shared.record(
@@ -962,7 +947,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         message: String(format: "模型响应中断：%.1fs 没有新内容，按可重试错误处理", idle),
                         sessionId: sessionId,
                         requestId: requestID,
-                        provider: provider.name,
+                        provider: providerName,
                         apiProtocol: provider.apiProtocol.rawValue,
                         modelId: modelId,
                         iteration: iteration,
@@ -972,13 +957,13 @@ public final class LLMExecutor: @unchecked Sendable {
             )
             // 请求已发出，等首个内容：卡在这一步基本是网络 / 鉴权 / 网关问题。
             setStage(.requesting)
-            Logger.debug("LLMExecutor", "streamCompletion requested: request=\(requestID), session=\(session.id), iteration=\(state.iteration), provider=\(state.provider.name), model=\(state.modelId), messageCount=\(messagesForProvider.count), toolCount=\(toolSegments.count)")
+            Logger.debug("LLMExecutor", "streamCompletion requested: request=\(requestID), session=\(session.id), iteration=\(state.iteration), provider=\(state.model.providerName), protocol=\(state.provider.apiProtocol.rawValue), model=\(state.modelId), messageCount=\(messagesForProvider.count), toolCount=\(toolSegments.count)")
             AppAgentDebugLog.shared.record(
                 .request,
                 message: "发起模型请求（消息 \(state.currentMessages.count) 条，工具 \(toolSegments.count) 个）",
                 sessionId: session.id,
                 requestId: requestID,
-                provider: state.provider.name,
+                provider: state.model.providerName,
                 apiProtocol: state.provider.apiProtocol.rawValue,
                 modelId: state.modelId,
                 iteration: state.iteration
@@ -1042,7 +1027,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         message: "模型响应流结束但缺少终止原因",
                         sessionId: session.id,
                         requestId: requestID,
-                        provider: state.provider.name,
+                        provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
                         modelId: state.modelId,
                         iteration: state.iteration,
@@ -1060,7 +1045,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         message: "模型返回完成（文本 \(assistantText.count) 字，工具调用 \(toolCalls.count) 次，stop=\(stopReason)）",
                         sessionId: session.id,
                         requestId: requestID,
-                        provider: state.provider.name,
+                        provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
                         modelId: state.modelId,
                         iteration: state.iteration,
@@ -1088,7 +1073,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     message: classified.message,
                     sessionId: session.id,
                     requestId: requestID,
-                    provider: state.provider.name,
+                    provider: state.model.providerName,
                     apiProtocol: state.provider.apiProtocol.rawValue,
                     modelId: state.modelId,
                     iteration: state.iteration,
@@ -1108,13 +1093,13 @@ public final class LLMExecutor: @unchecked Sendable {
                     }
                 } else if classified.retryable && state.retryCount < retryPolicy.maxRetries {
                     state.retryCount += 1
-                    let delay = retryPolicy.delay(for: state.retryCount - 1)
+                    let delay = classified.retryDelay ?? retryPolicy.delay(for: state.retryCount - 1)
                     Logger.info("LLMExecutor", "retrying in \(String(format: "%.1f", delay))s (attempt \(state.retryCount)/\(retryPolicy.maxRetries))")
                     AppAgentDebugLog.shared.record(
                         .retry,
                         message: String(format: "%.1fs 后重试（%d/%d）", delay, state.retryCount, retryPolicy.maxRetries),
                         sessionId: session.id,
-                        provider: state.provider.name,
+                        provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
                         modelId: state.modelId,
                         iteration: state.iteration,
@@ -1138,7 +1123,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 // 部分正文或工具调用，即使是 5xx 中断也应切换，避免把半截响应
                 // 作为最终结果暴露给用户。
                 let hasPartialOutput = !assistantText.isEmpty || !toolCalls.isEmpty
-                if classified.shouldFallback || (hasPartialOutput && !(error is ModelNetworkError)) {
+                if classified.shouldFallback || (hasPartialOutput && !(error is ModelNetworkError) && classified.reason != .transport) {
                     guard state.iteration < maxIterations else {
                         finishWithError(
                             AIAgentError.maxIterationsReached(limit: maxIterations),
@@ -1201,7 +1186,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     message: "模型返回 stop=tool_use 但没有任何工具调用（可能是该端点的 tool_calls 流式格式没被解析）",
                     sessionId: session.id,
                     requestId: requestID,
-                    provider: state.provider.name,
+                    provider: state.model.providerName,
                     apiProtocol: state.provider.apiProtocol.rawValue,
                     modelId: state.modelId,
                     iteration: state.iteration,
@@ -1258,7 +1243,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     message: "模型返回未知终止原因，详见同 request 的原始响应日志",
                     sessionId: session.id,
                     requestId: requestID,
-                    provider: state.provider.name,
+                    provider: state.model.providerName,
                     apiProtocol: state.provider.apiProtocol.rawValue,
                     modelId: state.modelId,
                     iteration: state.iteration,
@@ -1380,7 +1365,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         message: "回复达到单次输出上限，自动续写（\(state.outputContinuations)/\(Self.maxOutputContinuations)）",
                         sessionId: session.id,
                         requestId: requestID,
-                        provider: state.provider.name,
+                        provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
                         modelId: state.modelId,
                         iteration: state.iteration,

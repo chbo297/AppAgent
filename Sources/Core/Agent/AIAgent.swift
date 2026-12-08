@@ -281,7 +281,7 @@ public final class AIAgent: @unchecked Sendable {
     /// Resolution order:
     /// 1. `modelPolicy.primary` against `providerCentral`
     /// 2. `providerCentral.resolveDefault()` as fallback
-    public func resolveProvider() async -> (provider: any ModelProvider, modelId: String)? {
+    public func resolveProvider() async -> ResolvedModel? {
         await ensureReady()
         if let ref = modelPolicy?.primary,
            let result = await providerCentral.resolve(modelReference: ref) {
@@ -297,9 +297,7 @@ public final class AIAgent: @unchecked Sendable {
     /// provider and model.
     @discardableResult
     public func applyProviderUpdate(
-        provider: any ModelProvider,
-        modelId: String,
-        reference: String,
+        _ selected: ResolvedModel,
         modelPolicy: ModelPolicy? = nil
     ) -> Int {
         if let modelPolicy {
@@ -308,18 +306,14 @@ public final class AIAgent: @unchecked Sendable {
 
         var updatedCount = 0
         for session in sessionManager.allSessions {
-            if session.switchModel(
-                provider: provider,
-                modelId: modelId,
-                reference: reference
-            ) {
+            if session.switchModel(selected) {
                 updatedCount += 1
             }
         }
 
         Logger.info(
             "AIAgent",
-            "applyProviderUpdate: sessions=\(updatedCount), reference=\(reference)"
+            "applyProviderUpdate: sessions=\(updatedCount), reference=\(selected.reference)"
         )
         return updatedCount
     }
@@ -475,22 +469,14 @@ public final class AIAgent: @unchecked Sendable {
 
         // Resolve provider + model: prefer explicit modelReference, then agent's modelPolicy.primary
         let ref = modelReference ?? modelPolicy?.primary
-        var resolvedProvider: (any ModelProvider)?
-        var resolvedModelId: String?
-        if let ref, let result = await providerCentral.resolve(modelReference: ref) {
-            resolvedProvider = result.provider
-            resolvedModelId = result.modelId
-        } else if let result = await providerCentral.resolveDefault() {
-            resolvedProvider = result.provider
-            resolvedModelId = result.modelId
+        let model: ResolvedModel?
+        if let ref, let selected = await providerCentral.resolve(modelReference: ref) {
+            model = selected
+        } else {
+            model = await providerCentral.resolveDefault()
         }
 
-        let session = await sessionManager.createSession(
-            title: title,
-            toolPolicy: toolPolicy,
-            provider: resolvedProvider,
-            modelId: resolvedModelId
-        )
+        let session = await sessionManager.createSession(title: title, toolPolicy: toolPolicy, model: model)
         delegate?.aiAgent(self, didCreateSession: session)
         return session
     }

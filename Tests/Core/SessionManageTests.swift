@@ -266,7 +266,7 @@ final class SessionManageTests: XCTestCase {
                 ) {
                 }
                 XCTFail("Expected the local request echo response")
-            } catch ModelError.httpError(let statusCode, let body) {
+            } catch ModelError.httpError(let statusCode, let body, _) {
                 XCTAssertEqual(statusCode, 400)
                 XCTAssertEqual(body, root + requestPath)
                 XCTAssertEqual(body, endpoint["request_url"]?.stringValue)
@@ -348,6 +348,20 @@ final class SessionManageTests: XCTestCase {
         let result = try await run(["op": .string("models")], on: session)
         XCTAssertEqual(result["current_endpoint"]?["base_url"]?.stringValue, "https://example.com/custom")
         XCTAssertEqual(result["current_endpoint"]?["request_url"], .null)
+    }
+
+    func testModelListIdentifiesOneRegistrationForSharedModelAndProtocol() async throws {
+        let provider = EndpointCustomProvider()
+        let agent = await endpointAgent(provider: provider)
+        await agent.providerCentral.register(name: "second", provider: provider)
+        let session = await agent.createSession(modelReference: "second/test-model")
+        let result = try await run(["op": .string("models")], on: session)
+        XCTAssertEqual(result["current_model"], .string("second/test-model"))
+        let active = result["models"]?.arrayValue?.filter { row in
+            row["is_current"] == .bool(true)
+        }
+        XCTAssertEqual(active?.count, 1)
+        XCTAssertEqual(active?.first?["reference"], .string("second/test-model"))
     }
 
     func testCurrentEndpointUsesSessionProviderAfterRegistryReplacementAndUpdate() async throws {

@@ -351,7 +351,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testProviderSSEErrorPayloadIsPreserved() throws {
-        let error = try XCTUnwrap(parseProviderSSEErrorPayload(
+        let error = try XCTUnwrap(parseProviderErrorPayload(
             #"{"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"upstream_error"}}"#
         ))
 

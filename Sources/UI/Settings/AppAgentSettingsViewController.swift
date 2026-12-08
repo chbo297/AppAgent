@@ -3,10 +3,7 @@
 //  AppAgentUI
 //
 //  AppAgent 层级内的「设置」面板：配置一个大模型接口（baseURL + apiKey）。
-//  「探查接口」会并行询问 OpenAI / Anthropic 两种协议各声明支持哪些模型，展开成
-//  「模型 × 协议」列表（同一模型支持两种协议时列为两条），再并行发一次最小请求实测
-//  真实可用性：绿点可用（附首 token 时长）、红点不可用。
-//  用户勾选启用并拖拽排序，顺序即优先级：[0] 为默认模型，其余按序作为回退。
+//  共用 OpenAI 模型目录，按模型与协议分行。获取列表时仅检测已选模型，支持手动测试全部。
 //
 
 #if canImport(UIKit)
@@ -23,7 +20,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         case untested
         case testing
         /// 可用，附首 token 返回时长（秒）。
-        case available(TimeInterval?)
+        case available(AppAgentModelAvailability)
         /// 不可用，附简短原因。
         case unavailable(String)
     }
@@ -149,7 +146,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         let probeIcon = UIImage(systemName: "sparkle.magnifyingglass") ?? UIImage(systemName: "magnifyingglass")
         apiKeyProbeButton.setImage(probeIcon, for: .normal)
         apiKeyProbeButton.tintColor = AppAgentAppearance.accent
-        apiKeyProbeButton.accessibilityLabel = "探查接口支持的模型并实测可用性"
+        apiKeyProbeButton.accessibilityLabel = "获取列表并测试已选模型"
         apiKeyProbeButton.frame = CGRect(x: 0, y: 0, width: 34, height: 26)
         apiKeyProbeButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
         apiKeyVisibilityButton.tintColor = AppAgentAppearance.accent
@@ -193,7 +190,8 @@ public final class AppAgentSettingsViewController: UIViewController {
     static func protocolDisplayName(_ p: APIProtocol) -> String {
         switch p {
         case .anthropicMessages: return "Anthropic"
-        case .openaiCompletions: return "OpenAI"
+        case .openaiCompletions: return "Chat Completions"
+        case .openaiResponses: return "Responses"
         default: return p.rawValue
         }
     }
@@ -314,7 +312,7 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     // MARK: - 探查接口 + 并行实测
 
-    /// apiKey 右侧放大镜：拉取接口声明支持的模型（两种协议并行）+ 并行实测可用性。
+    /// apiKey 右侧放大镜：获取模型目录并检测已选模型。
     @objc private func didTapProbe() { runProbe(refetchList: true) }
 
     /// 模型区头部按钮：列表为空时等同「探查接口」，否则只对现有条目重测可用性。
@@ -359,7 +357,7 @@ public final class AppAgentSettingsViewController: UIViewController {
                 }
             }
             guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
-            await self.testAllRows(settings: settings, generation: generation)
+            await self.testRows(settings: settings, generation: generation, selectedOnly: refetchList)
             guard !Task.isCancelled, self.probeGeneration == generation else { return }
             self.cancelRowReorderIfNeeded()
             self.sortModelRows(byLatency: true)
@@ -377,17 +375,27 @@ public final class AppAgentSettingsViewController: UIViewController {
         if isViewLoaded { setBusy(false) }
     }
 
-    /// 并行实测所有条目：每个结果一回来就刷新对应行，逐个点亮绿/红点。
-    private func testAllRows(
+    /// 逐项更新本次选择范围内的实测结果。
+    private func testRows(
         settings: AppAgentEndpointSettings,
-        generation: UUID
+        generation: UUID,
+        selectedOnly: Bool
     ) async {
-        guard !modelRows.isEmpty else { return }
+        let indices = modelRows.indices.filter { index in
+            !selectedOnly || modelRows[index].enabled
+        }
+        guard !indices.isEmpty else {
+            return
+        }
         cancelRowReorderIfNeeded()
-        for index in modelRows.indices { modelRows[index].probe = .testing }
+        for index in indices {
+            modelRows[index].probe = .testing
+        }
         tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
 
-        let candidates = modelRows.map { $0.candidate }
+        let candidates = indices.map { index in
+            modelRows[index].candidate
+        }
         let (stream, continuation) = AsyncStream<AppAgentModelAvailability>.makePair()
         let availability = probeModelAvailability
         let probe = Task.detached {
@@ -412,7 +420,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         cancelRowReorderIfNeeded()
         guard let index = modelRows.firstIndex(where: { $0.candidate == result.candidate }) else { return }
         modelRows[index].probe = result.isAvailable
-            ? .available(result.firstTokenLatency)
+            ? .available(result)
             : .unavailable(result.failureReason ?? "不可用")
         tableView.reloadRows(at: [IndexPath(row: index, section: Section.models.rawValue)], with: .none)
     }
@@ -445,8 +453,8 @@ public final class AppAgentSettingsViewController: UIViewController {
     /// 已选项保持用户优先级；其余可用项按首 token 耗时升序，缺少耗时或失败项置后。
     private func sortModelRows(byLatency: Bool) {
         func latency(_ row: ModelRow) -> TimeInterval {
-            if case .available(let value) = row.probe,
-               let value, value.isFinite, value >= 0 {
+            if case .available(let result) = row.probe,
+               let value = result.firstTokenLatency, value.isFinite, value >= 0 {
                 return value
             }
             return .infinity
@@ -542,7 +550,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         case .models:
             label.text = "模型"
             let button = UIButton(type: .system)
-            let idleTitle = modelRows.isEmpty ? "探查接口" : "重测可用性"
+            let idleTitle = modelRows.isEmpty ? "探查接口" : "测试全部"
             button.setTitle(isBusy ? "探查中…" : idleTitle, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
             button.setTitleColor(AppAgentAppearance.accent, for: .normal)
@@ -563,11 +571,9 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .endpoint:
-            return "填好地址与 API Key 后点右侧放大镜：并行探查 OpenAI / Anthropic 两种协议声明支持的模型。"
+            return "填写地址和 API Key 后，点放大镜获取列表并测试已选模型。"
         case .models:
-            return "同一模型支持两种协议时会分成两条，各自标注协议。绿点＝实测可用（附首 token 时长），"
-                + "红点＝不可用，灰点＝未实测。探查后已选模型置前，未选模型按首 token 时长从快到慢排列。"
-                + "勾选启用、拖动排序，已选的第一条为默认模型，其余按序作为备选。"
+            return "按模型和协议分别显示文本和工具的实测结果。可点“测试全部”检测列表中的每一项。"
         case .clear:
             return "清除接口、密钥和模型配置，保留聊天记录与显示偏好。"
         }
@@ -636,11 +642,20 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         switch row.probe {
         case .untested: return "\(proto) · 未实测"
         case .testing: return "\(proto) · 实测中…"
-        case .available(let latency):
-            guard let latency, latency.isFinite, latency >= 0 else {
-                return "\(proto) · 可用（耗时未知）"
+        case .available(let result):
+            let toolStatus: String
+            switch result.toolCheck {
+            case .untested:
+                toolStatus = "工具未测"
+            case .verified:
+                toolStatus = "工具已验证"
+            case .unconfirmed(let reason):
+                toolStatus = "工具未验证（\(reason)）"
             }
-            return "\(proto) · 首 token \(String(format: "%.2f", latency))s"
+            let timing = result.firstTokenLatency.map { seconds in
+                " · 首 token \(String(format: "%.2f", seconds))s"
+            } ?? ""
+            return "\(proto) · 文本可用 · \(toolStatus)\(timing)"
         case .unavailable(let reason): return "\(proto) · 不可用（\(reason)）"
         }
     }

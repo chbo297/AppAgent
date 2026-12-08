@@ -11,18 +11,15 @@ import Foundation
 /// Thread-safe via property wrappers.
 public final class AISession: @unchecked Sendable {
     public struct ModelSelection: Sendable {
-        public let provider: (any ModelProvider)?
-        public let modelId: String?
+        public let model: ResolvedModel?
         public let generation: UInt64
 
-        init(
-            provider: (any ModelProvider)?,
-            modelId: String?,
-            generation: UInt64
-        ) {
-            self.provider = provider
-            self.modelId = modelId
-            self.generation = generation
+        public var provider: (any ModelProvider)? {
+            model?.provider
+        }
+
+        public var modelId: String? {
+            model?.modelId
         }
     }
 
@@ -66,6 +63,11 @@ public final class AISession: @unchecked Sendable {
         currentModelSelection().modelId
     }
 
+    /// Selection metadata for UI and diagnostics; a run obtains its revocable lease separately.
+    var selectedModel: ResolvedModel? {
+        currentModelSelection().model
+    }
+
     /// Atomically read the provider/model pair used by one run.
     public func modelSelectionSnapshot() -> ModelSelection {
         currentModelSelection(forRun: true)
@@ -76,17 +78,17 @@ public final class AISession: @unchecked Sendable {
             // Also covers sessions being created/restored while clear enumerates the manager.
             let agent = agentMask?.agent
             if agent?.isEndpointConfigurationCleared == true,
-               selection.provider != nil || selection.modelId != nil {
+               selection.model != nil {
                 resetModelSelection(&selection)
             }
-            guard forRun, let provider = selection.provider, let agent else {
+            guard forRun, let model = selection.model, let agent else {
                 return selection
             }
             // Bind the revocation lease while holding the selection lock. Clear must
             // reset this selection before a later valid apply can publish a new lease.
             return ModelSelection(
-                provider: agent.endpointProviderForRun(provider),
-                modelId: selection.modelId,
+                model: ResolvedModel(providerName: model.providerName, modelId: model.modelId,
+                                     provider: agent.endpointProviderForRun(model.provider)),
                 generation: selection.generation
             )
         }
@@ -242,8 +244,7 @@ public final class AISession: @unchecked Sendable {
          context: AISessionContext? = nil,
          installedTools: [String: any ToolProtocol] = [:],
          messages: [AIAgentMessage] = [],
-         provider: (any ModelProvider)? = nil,
-         modelId: String? = nil,
+         model: ResolvedModel? = nil,
          createdAt: Date = Date(),
          updatedAt: Date? = nil,
          turnRecords: [AIAgentTurnRecord] = [],
@@ -260,13 +261,7 @@ public final class AISession: @unchecked Sendable {
         self._messages = TrackedLocked(wrappedValue: messages)
         self.agentMask = agentMask
         self.context = context ?? AISessionContext(defaultContext: agentMask?.agent?.context)
-        self._modelSelection = Locked(
-            wrappedValue: ModelSelection(
-                provider: provider,
-                modelId: modelId,
-                generation: 0
-            )
-        )
+        self._modelSelection = Locked(wrappedValue: ModelSelection(model: model, generation: 0))
         self._installedTools = Locked(wrappedValue: installedTools)
         // 从已有消息接着数，否则恢复出来的会话再来一条提问会复用第一轮的号，
         // agent 的来回就会被划到旧的一轮里去。
@@ -281,6 +276,9 @@ public final class AISession: @unchecked Sendable {
         self._toolPolicy = Locked(wrappedValue: nil)
         self._decisionResponders = Locked(wrappedValue: .default)
         self.uiState = SessionUIState()
+        if let model {
+            uiState.set(SessionUIState.activeModelKey, value: model.reference)
+        }
         self.delegationDepth = delegationDepth
         // LLMExecutor is initialized below after all stored properties are set
         self.executor = LLMExecutor(session: self)
@@ -650,60 +648,44 @@ public final class AISession: @unchecked Sendable {
             Logger.warning("AISession", "switchModel: 无法解析模型引用 \(reference)")
             return false
         }
-        return switchModel(
-            provider: resolved.provider,
-            modelId: resolved.modelId,
-            reference: reference,
-            expectedGeneration: generation
-        )
+        return switchModel(resolved, expectedGeneration: generation)
     }
 
-    /// 使用已经解析过的 provider/model 更新会话，避免运行期故障切换时再次读取旧注册表。
     @discardableResult
-    public func switchModel(
-        provider: any ModelProvider,
-        modelId: String,
-        reference: String,
-        expectedGeneration: UInt64? = nil
-    ) -> Bool {
-        guard agentMask?.agent?.isEndpointConfigurationCleared != true else {
+    public func switchModel(_ selected: ResolvedModel, expectedGeneration: UInt64? = nil) -> Bool {
+        guard agentMask?.agent?.isEndpointConfigurationCleared != true,
+              selected.provider.modelSpec(for: selected.modelId) != nil else {
             return false
         }
         let generation = expectedGeneration ?? modelSelection.generation
-        guard provider.modelSpec(for: modelId) != nil else {
-            Logger.warning("AISession", "switchModel: provider 中不存在模型 \(modelId)")
-            return false
-        }
-
         let didSwitch = $modelSelection.mutate { selection -> Bool in
             if selection.generation != generation || agentMask?.agent?.isEndpointConfigurationCleared == true {
                 return false
             }
             selection = ModelSelection(
-                provider: provider,
-                modelId: modelId,
+                model: selected,
                 generation: selection.generation &+ 1
             )
-            uiState.set(SessionUIState.activeModelKey, value: reference)
+            uiState.set(SessionUIState.activeModelKey, value: selected.reference)
             return true
         }
         guard didSwitch else {
             Logger.info(
                 "AISession",
-                "switchModel ignored stale generation: sessionId=\(id), reference=\(reference)"
+                "switchModel ignored stale generation: sessionId=\(id), reference=\(selected.reference)"
             )
             return false
         }
 
         updatedAt = Date()
-        Logger.info("AISession", "switchModel: sessionId=\(id) → \(reference)")
+        Logger.info("AISession", "switchModel: sessionId=\(id) → \(selected.reference)")
         AppAgentDebugLog.shared.record(
             .info,
-            message: "会话切换模型 → \(reference)",
+            message: "会话切换模型 → \(selected.reference)",
             sessionId: id,
-            provider: provider.name,
-            apiProtocol: provider.apiProtocol.rawValue,
-            modelId: modelId
+            provider: selected.providerName,
+            apiProtocol: selected.provider.apiProtocol.rawValue,
+            modelId: selected.modelId
         )
         return true
     }
@@ -718,8 +700,7 @@ public final class AISession: @unchecked Sendable {
 
     private func resetModelSelection(_ selection: inout ModelSelection) {
         selection = ModelSelection(
-            provider: nil,
-            modelId: nil,
+            model: nil,
             generation: selection.generation &+ 1
         )
         if let _: String = uiState.get(SessionUIState.activeModelKey) {

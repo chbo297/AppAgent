@@ -43,3 +43,42 @@ public struct RetryPolicy: Sendable {
         return max(0, capped + jitter)
     }
 }
+
+
+/// Server retry instructions carried alongside the status and error body.
+public struct HTTPRetryAdvice: Sendable {
+    let delay: TimeInterval?
+    let shouldRetry: Bool?
+
+    init(_ response: HTTPURLResponse, now: Date = Date()) {
+        delay = Self.serverDelay(from: response, now: now)
+        shouldRetry = response.value(forHTTPHeaderField: "x-should-retry").flatMap { value in
+            Bool(value.lowercased())
+        }
+    }
+
+    /// Retry-After may be seconds or an HTTP date. Some gateways return milliseconds.
+    private static func serverDelay(from response: HTTPURLResponse, now: Date = Date()) -> TimeInterval? {
+        if let raw = response.value(forHTTPHeaderField: "retry-after-ms"), let ms = Double(raw),
+           ms.isFinite, ms > 0 {
+            return ms / 1000
+        }
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After") else {
+            return nil
+        }
+        let seconds: TimeInterval?
+        if let value = Double(raw) {
+            seconds = value
+        } else {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+            seconds = formatter.date(from: raw)?.timeIntervalSince(now)
+        }
+        guard let seconds, seconds.isFinite, seconds > 0 else {
+            return nil
+        }
+        return seconds
+    }
+}

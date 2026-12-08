@@ -202,9 +202,7 @@ extension ModelProviderCentral {
         if let reference = settings.primaryModelRef,
            let resolved = resolve(modelReference: reference) {
             _ = agent.applyProviderUpdate(
-                provider: resolved.provider,
-                modelId: resolved.modelId,
-                reference: reference,
+                resolved,
                 modelPolicy: settings.modelPolicy
             )
         }

@@ -166,7 +166,7 @@ enum OpenAIResponsesMapper {
         activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
     ) throws -> [ProviderStreamEvent] {
         let payload = sseEvent.data.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let error = parseProviderSSEErrorPayload(payload, eventType: sseEvent.event) {
+        if let error = parseProviderErrorPayload(payload, eventType: sseEvent.event) {
             activeToolCalls.removeAll()
             throw error
         }
@@ -178,7 +178,15 @@ enum OpenAIResponsesMapper {
 
         guard let data = payload.data(using: .utf8),
               let event = try? JSONDecoder().decode(ResponsesStreamEvent.self, from: data) else {
-            return []
+            let type = (try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])?["type"] as? String
+            switch type ?? sseEvent.event {
+            case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta",
+                 "response.function_call_arguments.done", "response.completed", "response.incomplete", "response.output_text.delta":
+                activeToolCalls.removeAll()
+                throw ModelError.decodingError("无法解析 Responses 事件 \(type ?? sseEvent.event)")
+            default:
+                return []
+            }
         }
 
         switch event.type {
@@ -187,33 +195,28 @@ enum OpenAIResponsesMapper {
                 return [.textDelta(delta)]
             }
 
-        case "response.output_item.added":
+        case "response.output_item.added", "response.output_item.done":
             if let item = event.item, item.type == "function_call" {
-                let index = event.outputIndex ?? activeToolCalls.count
-                // 空串按「没给」处理，别让 `"call_id": ""` 挤掉还能用的 `id`
-                // ——chat/completions 那边就是空串覆盖把整条工具调用弄丢的。
-                let callId = [item.callId, item.id].compactMap { $0 }.first { !$0.isEmpty }
-                activeToolCalls[index] = (
-                    id: callId ?? "call_\(index)",
-                    name: item.name ?? "",
-                    arguments: item.arguments ?? ""
-                )
+                guard let index = event.outputIndex else {
+                    throw ModelError.malformedToolCall("Responses 工具调用缺少 output_index")
+                }
+                try store(item, at: index, in: &activeToolCalls)
             }
 
-        case "response.function_call_arguments.delta":
-            if let index = event.outputIndex, let delta = event.delta {
-                var active = activeToolCalls[index] ?? (id: "call_\(index)", name: "", arguments: "")
-                active.arguments += delta
-                activeToolCalls[index] = active
+        case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+            guard let index = event.outputIndex else {
+                throw ModelError.malformedToolCall("Responses 工具参数缺少 output_index")
             }
-
-        case "response.function_call_arguments.done":
-            // Backfill the full arguments string if we never saw incremental deltas.
-            if let index = event.outputIndex, let arguments = event.arguments {
-                var active = activeToolCalls[index] ?? (id: "call_\(index)", name: "", arguments: "")
-                if active.arguments.isEmpty { active.arguments = arguments }
-                activeToolCalls[index] = active
+            var call = activeToolCalls[index] ?? (id: "", name: "", arguments: "")
+            if event.type == "response.function_call_arguments.done" {
+                guard let arguments = event.arguments else {
+                    throw ModelError.malformedToolCall("Responses 最终参数缺少 arguments")
+                }
+                call.arguments = arguments
+            } else if let delta = event.delta {
+                call.arguments += delta
             }
+            activeToolCalls[index] = call
 
         case "response.completed", "response.incomplete":
             var events: [ProviderStreamEvent] = []
@@ -237,6 +240,15 @@ enum OpenAIResponsesMapper {
                 events.append(contentsOf: names.map { ProviderStreamEvent.discardedToolCall(name: $0) })
                 events.append(.done(stopReason: .maxTokens))
             } else {
+                if let output = event.response?.output {
+                    activeToolCalls.removeAll()
+                    for (index, item) in output.enumerated() where item.type == "function_call" {
+                        guard item.arguments != nil else {
+                            throw ModelError.malformedToolCall("Responses 最终工具调用缺少 arguments")
+                        }
+                        try store(item, at: index, in: &activeToolCalls)
+                    }
+                }
                 let hadToolCalls = !activeToolCalls.isEmpty
                 events.append(contentsOf: try flushToolCalls(&activeToolCalls))
                 events.append(.done(stopReason: hadToolCalls ? .toolUse : .endTurn))
@@ -250,17 +262,34 @@ enum OpenAIResponsesMapper {
         return []
     }
 
+    private static func store(
+        _ item: ResponsesOutputItem, at index: Int,
+        in calls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
+    ) throws {
+        let previous = calls[index]
+        if let previous, !previous.id.isEmpty, let id = item.callId, previous.id != id {
+            throw ModelError.malformedToolCall("Responses 同一 output_index 的 call_id 冲突")
+        }
+        calls[index] = (id: item.callId ?? previous?.id ?? "",
+                        name: item.name ?? previous?.name ?? "",
+                        arguments: item.arguments ?? previous?.arguments ?? "")
+    }
+
     private static func flushToolCalls(
         _ activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
     ) throws -> [ProviderStreamEvent] {
         defer {
             activeToolCalls.removeAll()
         }
+        var callIDs = Set<String>()
         return try activeToolCalls
             .sorted { $0.key < $1.key }
             .map { _, toolCall -> ProviderStreamEvent in
-                guard !toolCall.name.isEmpty else {
-                    throw ModelError.malformedToolCall("Responses 工具调用缺少名称")
+                guard !toolCall.name.isEmpty, !toolCall.id.isEmpty else {
+                    throw ModelError.malformedToolCall("Responses 工具调用缺少名称或 call_id")
+                }
+                guard callIDs.insert(toolCall.id).inserted else {
+                    throw ModelError.malformedToolCall("Responses 重复的 call_id")
                 }
                 return .toolCall(AIAgentMessage.ToolCall(
                     id: toolCall.id,
@@ -316,14 +345,26 @@ private struct ResponsesStreamEvent: Decodable {
 
 private struct ResponsesOutputItem: Decodable {
     let type: String?
-    let id: String?
     let callId: String?
     let name: String?
     let arguments: String?
 
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        type = try fields.decodeIfPresent(String.self, forKey: .type)
+        guard type == "function_call" else {
+            callId = nil
+            name = nil
+            arguments = nil
+            return
+        }
+        callId = try fields.decodeIfPresent(String.self, forKey: .callId)
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        arguments = try fields.decodeIfPresent(String.self, forKey: .arguments)
+    }
+
     enum CodingKeys: String, CodingKey {
         case type
-        case id
         case callId = "call_id"
         case name
         case arguments
@@ -332,11 +373,13 @@ private struct ResponsesOutputItem: Decodable {
 
 private struct ResponsesResponseObject: Decodable {
     let status: String?
+    let output: [ResponsesOutputItem]?
     let usage: ResponsesUsage?
     let incompleteDetails: ResponsesIncompleteDetails?
 
     enum CodingKeys: String, CodingKey {
         case status
+        case output
         case usage
         case incompleteDetails = "incomplete_details"
     }

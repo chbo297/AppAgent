@@ -28,6 +28,23 @@ public struct ModelPolicy: Sendable, Codable, Equatable {
     }
 }
 
+/// The registration that routed a request. One transport may serve several registrations.
+public struct ResolvedModel: Sendable {
+    public let providerName: String
+    public let modelId: String
+    public let provider: any ModelProvider
+
+    public init(providerName: String? = nil, modelId: String, provider: any ModelProvider) {
+        self.providerName = providerName ?? provider.name
+        self.modelId = modelId
+        self.provider = provider
+    }
+
+    public var reference: String {
+        "\(providerName)/\(modelId)"
+    }
+}
+
 /// Model Provider 总站 — 所有 ModelProvider 实例的注册中心。
 ///
 /// Providers are registered with a unique name (e.g., "bdllm", "anthropic")
@@ -76,9 +93,9 @@ public actor ModelProviderCentral {
     /// The reference is split on the first "/" only, so model IDs containing "/"
     /// are supported (e.g., "provider/model/v2" resolves provider "provider" with model "model/v2").
     ///
-    /// - Returns: A tuple of `(provider, modelId)` if both the provider name and model ID match,
+    /// - Returns: The registered route if both the provider name and model ID match,
     ///   or `nil` otherwise.
-    public func resolve(modelReference: String) -> (provider: any ModelProvider, modelId: String)? {
+    public func resolve(modelReference: String) -> ResolvedModel? {
         let parts = modelReference.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
             Logger.warning("ModelProviderCentral", "resolve: invalid reference format '\(modelReference)', expected 'providerName/modelId'")
@@ -98,16 +115,16 @@ public actor ModelProviderCentral {
             return nil
         }
 
-        return (provider: provider, modelId: modelId)
+        return ResolvedModel(providerName: providerName, modelId: modelId, provider: provider)
     }
 
     /// Resolve the default provider and model, ordered by `APIProtocol` case declaration order.
     /// Used as a fallback when no model is explicitly configured.
-    public func resolveDefault() -> (provider: any ModelProvider, modelId: String)? {
+    public func resolveDefault() -> ResolvedModel? {
         for proto in APIProtocol.allCases {
-            for (_, provider) in providers where provider.apiProtocol == proto {
-                if let model = provider.models.first {
-                    return (provider: provider, modelId: model.id)
+            for name in registeredNames {
+                if let provider = providers[name], provider.apiProtocol == proto, let model = provider.models.first {
+                    return ResolvedModel(providerName: name, modelId: model.id, provider: provider)
                 }
             }
         }
