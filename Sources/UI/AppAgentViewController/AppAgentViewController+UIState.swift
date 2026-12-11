@@ -7,7 +7,7 @@
 //  只有一个出口：`notifyUIStateChangeIfNeeded`。所有几何写入路径最后都汇到这里，
 //  再按几何判等去重，所以多调几次无害、少调一次才要命。发射点有四类：
 //    1. `applyInputBarFrame` —— 输入栏、面板容器、键盘避让（reason 由调用方给）
-//    2. 面板可见区变化冒泡 —— 竖向拖拽拉高面板（`chatPanelHeightPan`）
+//    2. 面板滚动控件停稳 —— 竖向移动的最终遮挡（`chatPanelHeightPan`）
 //    3. 侧栏 / 语音浮层 / 决策卡片的显隐
 //    4. `AgentUI.show()/hide()`（`visibility`）
 //
@@ -27,8 +27,8 @@ extension AppAgentViewController {
     var uiBinding: SessionUIBinding {
         SessionUIBinding(
             isUIVisible: isUIVisible,
-            isChatPanelExpanded: !isChatPanelCollapsed,
-            isWorkspaceExpanded: workspace?.isExpanded ?? false,
+            isChatPanelExpanded: !isChatPanelCollapsed && !chatPanelContainer.isHidden,
+            isWorkspaceExpanded: !isChatPanelCollapsed && workspace?.isExpanded == true,
             isApplicationActive: isApplicationActive
         )
     }
@@ -43,7 +43,7 @@ extension AppAgentViewController {
     /// 输入栏收成了小球（对话面板随之收起）。界面隐藏时是下次显示的样子。
     private var isChatPanelCollapsed: Bool {
         uiOwner.map { owner in
-            owner.showMode == .collapsed
+            owner.displayState == .collapsed
         } ?? inputBar.isCollapsed
     }
 
@@ -69,6 +69,10 @@ extension AppAgentViewController {
         reason: AppAgentUIChangeReason,
         animation: AppAgentUIAnimation = .immediate
     ) {
+        // UIKit 可能在移动途中顺带布局根视图。最终遮挡由同一批移动的 idle 回调发布。
+        if reason == .layout, lastReportedUIState != nil, chatPanelCoordinator.dragScrollView.isMovementActive {
+            return
+        }
         syncSessionUIBinding()
         guard uiDelegate != nil || workspace != nil, isViewLoaded else {
             return
@@ -100,7 +104,7 @@ extension AppAgentViewController {
             animation: ambientKeyboardAnimation ?? animation,
             isWindowVisible: isUIVisible,
             isInputBarCollapsed: isChatPanelCollapsed,
-            isWorkspaceExpanded: workspace?.isExpanded ?? false,
+            isWorkspaceExpanded: !isChatPanelCollapsed && workspace?.isExpanded == true,
             keyboardHeight: isHidden ? 0 : inputBarBottomAvoidanceHeight,
             areas: isHidden ? [] : currentOccludingAreas()
         )

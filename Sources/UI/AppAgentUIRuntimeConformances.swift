@@ -31,7 +31,7 @@ extension AppAgentChatScrollTrace: AppAgentRuntimeOwned {}
 extension AppAgentActivityView: AppAgentRuntimeOwned {}
 extension AppAgentRunStageStripView: AppAgentRuntimeOwned {}
 extension AppAgentDecisionCardView: AppAgentRuntimeOwned {}
-extension AppAgentDecisionPresenter: AppAgentRuntimeOwned {}
+extension AppAgentDecisionCardController: AppAgentRuntimeOwned {}
 extension ChatMessageCell: AppAgentRuntimeOwned {}
 extension ChatMessageHeightCache: AppAgentRuntimeOwned {}
 extension AppAgentSessionSidebarView: AppAgentRuntimeOwned {}

@@ -233,7 +233,10 @@ public final class AISessionManager: @unchecked Sendable {
                 throw SessionLifecycleError.notFound(id)
             }
             try await storage.purgeArchived(id: id)
-            notifyLifecycle(.purged, sessionIDs: [id])
+            defer {
+                notifyLifecycle(.purged, sessionIDs: [id])
+            }
+            try ChatFile.removeFiles(for: id)
         }
     }
 
@@ -497,7 +500,7 @@ public final class AISessionManager: @unchecked Sendable {
             turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),
             chatPanel: snapshot.chatPanel ?? .half,
-            workspace: workspace
+            workspace: workspace, selectedWorkspaceRunID: snapshot.selectedWorkspaceRunID
         )
         // 进程死过一次：标「上次中断」，不自动重放有副作用的工具。
         session.markUnfinishedTurnsAsInterrupted()
@@ -546,7 +549,8 @@ public final class AISessionManager: @unchecked Sendable {
                                        executionPolicy: old.executionPolicy,
                                        ownerAgentID: old.ownerAgentID,
                                        permissionGrants: old.permissionGrants,
-                                       chatPanel: old.chatPanel, workspace: old.workspace)
+                                       chatPanel: old.chatPanel, workspace: old.workspace,
+                                       selectedWorkspaceRunID: old.selectedWorkspaceRunID)
             try await storage.save(session: next)
             session.rename(title)
         }
@@ -585,9 +589,19 @@ public final class AISessionManager: @unchecked Sendable {
                 try source.lifecycle.suspend(source)
                 sources.append(source)
             }
-            let merged = try SessionHistoryMerge.merge(sources.map { $0.toSnapshot() })
+            let mergedID = generateSessionID(agentId: agent?.id ?? "unknown")
+            var committed = false
+            defer {
+                if !committed {
+                    try? ChatFile.removeFiles(for: mergedID)
+                }
+            }
+            let snapshots = sources.map {
+                $0.toSnapshot()
+            }
+            let merged = try SessionHistoryMerge.merge(snapshots, into: mergedID)
             let snapshot = SessionSnapshot(
-                id: generateSessionID(agentId: agent?.id ?? "unknown"), title: title,
+                id: mergedID, title: title,
                 createdAt: Date(), updatedAt: Date(), messages: merged.messages,
                 metadata: ["mergedSourceSessionIDs": sourceIDs.joined(separator: ",")],
                 turnRecords: merged.records,
@@ -596,7 +610,10 @@ public final class AISessionManager: @unchecked Sendable {
             )
             let result = await materialize(snapshot)
             try await storage.save(session: result.toSnapshot())
-            $sessions.mutate { $0[result.id] = result }
+            committed = true
+            $sessions.mutate {
+                $0[result.id] = result
+            }
             notifyLifecycle(.merged, sessionIDs: [result.id] + sourceIDs)
             return result
         }

@@ -1038,7 +1038,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             return UIKitInspectionError.outsideScope.localizedDescription
         }
         var out = "path=\(path)\n"
-        if context.presentation == .implementation {
+        if context.perspective == .implementation {
             out += "class=\(type(of: view))\n"
         } else {
             out += "kind=\(HostUINaming.view(view, context: context))\n"
@@ -1050,7 +1050,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         out += "alpha=\(view.alpha) hidden=\(view.isHidden) userInteractionEnabled=\(view.isUserInteractionEnabled)\n"
         out += "backgroundColor=\(view.backgroundColor.map { "\($0)" } ?? "nil")\n"
         out += "cornerRadius=\(view.layer.cornerRadius) tag=\(view.tag)\n"
-        if context.presentation == .implementation {
+        if context.perspective == .implementation {
             out += "superclass=\(view.superclass.map { "\($0)" } ?? "nil")\n"
         }
         let parent = view.superview.flatMap { HostInspectionUIKit.includes($0, context: context) ? $0 : nil }
@@ -1418,7 +1418,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             return
         }
         let pad = String(repeating: "  ", count: indent)
-        let title = context.presentation == .implementation ? " title=\(vc.title ?? "nil")" : ""
+        let title = context.perspective == .implementation ? " title=\(vc.title ?? "nil")" : ""
         out += "\(pad)- \(HostUINaming.page(vc, context: context))\(title)\n"
         for child in vc.children {
             describe(viewController: child, indent: indent + 1, context: context, into: &out)
@@ -1589,7 +1589,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         }
         let pad = String(repeating: "  ", count: indent)
         var line = "\(pad)- \(HostUINaming.page(vc, context: context))"
-        if context.presentation == .implementation, let title = vc.title, !title.isEmpty {
+        if context.perspective == .implementation, let title = vc.title, !title.isEmpty {
             line += " title=\"\(clip(title))\""
         }
         guard vc.isViewLoaded else {

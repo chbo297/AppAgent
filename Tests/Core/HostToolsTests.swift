@@ -285,6 +285,34 @@ final class HostToolsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("notes/todo.txt").path))
     }
 
+    func testFileListRespectsPagingAndSingleFileSearchReadsContent() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: root)
+        }
+        for name in ["202601", "202602", "202603"] {
+            try "first\nneedle".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let tool = FileTool(registry: FileResourceRegistry(agentWorkspaceURL: root))
+        let session = makeSession()
+        var args: [String: JSONValue] = ["op": .string("list"), "uri": .string("agent://workspace"),
+                                         "order": .string("name_desc"), "limit": .number(1)]
+        let first = try await tool.execute(arguments: args, session: session)
+        XCTAssertEqual(json(first)?["entries"]?.arrayValue?.first?["name"]?.stringValue, "202603")
+        XCTAssertEqual(json(first)?["next_offset"]?.numberValue, 2)
+        args["offset"] = .number(3)
+        let last = try await tool.execute(arguments: args, session: session)
+        XCTAssertEqual(json(last)?["entries"]?.arrayValue?.first?["name"]?.stringValue, "202601")
+        XCTAssertNil(json(last)?["next_offset"])
+        let result = try await tool.execute(arguments: [
+            "op": .string("search"), "uri": .string("agent://workspace/202602"), "pattern": .string("needle")
+        ], session: session)
+        XCTAssertEqual(json(result)?["count"]?.numberValue, 1)
+        XCTAssertEqual(json(result)?["matches"]?.arrayValue?.first?["line"]?.numberValue, 2)
+    }
+
     func testSandboxRejectsEscapeAndAbsolute() async throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("aa-sandbox-\(UUID().uuidString)", isDirectory: true)

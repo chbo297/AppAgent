@@ -36,6 +36,13 @@ public struct AppOpenEntryTool: ToolProtocol {
         self.provider = provider
     }
 
+    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+        guard let key = arguments["entryKey"]?.stringValue, !key.isEmpty else {
+            return nil
+        }
+        return provider.chatAction(for: key, parameters: arguments["parameters"]?.objectValue ?? [:])
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         // No entryKey → list available entries
         guard let entryKey = arguments["entryKey"]?.stringValue, !entryKey.isEmpty else {

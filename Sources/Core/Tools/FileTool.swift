@@ -10,18 +10,24 @@ public struct FileTool: ToolProtocol {
     public let description = """
         Access registered AppAgent and host file resources through logical URIs. \
         Use op='catalog' first to discover resources. Use list, read, search, write, \
-        delete, or reveal_path with a URI such as agent://workspace/notes.txt or host://source/.
+        delete, reveal_path, or export to attach files to the current reply. Use a URI such as agent://workspace/notes.txt or host://source/.
         """
     public let parameters = Tool.Schema(
         properties: [
             "op": .string(
                 description: "Operation.",
-                enumValues: ["catalog", "list", "read", "search", "write", "delete", "reveal_path"],
+                enumValues: ["catalog", "list", "read", "search", "write", "delete", "reveal_path", "export"],
                 defaultValue: .string("catalog")
             ),
             "uri": .string(
-                description: "Logical resource URI. Omit only for catalog."
+                description: "Logical resource URI. For a single export, pass the exact verified URI here, including when requesting a ZIP."
             ),
+            "uris": .array(
+                description: "Export only. Use instead of uri only when the user explicitly requests multiple items. Include only their verified URIs.",
+                items: .string()
+            ),
+            "name": .string(description: "Optional delivered file name."),
+            "archive": .boolean(description: "ZIP the selected input. For one file, keep the same uri and set archive=true. Directories and multiple items are zipped automatically."),
             "pattern": .string(
                 description: "Content substring or filename glob for search."
             ),
@@ -31,16 +37,17 @@ public struct FileTool: ToolProtocol {
                 defaultValue: .string("content")
             ),
             "content": .string(description: "UTF-8 content for write."),
+            "order": .string(description: "Directory list order by filename.",
+                             enumValues: ["name_asc", "name_desc"]),
             "offset": .integer(
-                description: "One-based line offset for read.",
+                description: "One-based offset for list entries or read lines.",
                 minimum: 1,
                 defaultValue: .number(1)
             ),
             "limit": .integer(
-                description: "Maximum lines or results.",
+                description: "Page size: list defaults to 20 entries, read to 500 lines, search to 50 matches.",
                 minimum: 1,
-                maximum: 2000,
-                defaultValue: .number(500)
+                maximum: 2000
             ),
             "scope": HostInspectionScope.parameter
         ],
@@ -62,7 +69,7 @@ public struct FileTool: ToolProtocol {
         switch rawOp {
         case "catalog", "list", "read", "search":
             return .safe
-        case "write":
+        case "write", "export":
             return .moderate
         case "delete", "reveal_path":
             return .sensitive
@@ -78,6 +85,13 @@ public struct FileTool: ToolProtocol {
         let op = arguments["op"]?.stringValue ?? "catalog"
         if op == "catalog" {
             return catalog()
+        }
+        if op == "export" {
+            do {
+                return try export(arguments, session: session)
+            } catch {
+                return .error(error.localizedDescription)
+            }
         }
         guard let uri = arguments["uri"]?.stringValue, !uri.isEmpty else {
             return .error("'uri' is required for op='\(op)'. Use op='catalog' to discover resources.")
@@ -139,7 +153,7 @@ public struct FileTool: ToolProtocol {
 
         switch op {
         case "list":
-            return list(resource: resolved.descriptor, relativePath: resolved.relativePath, gate: hostGate)
+            return list(resource: resolved.descriptor, relativePath: resolved.relativePath, arguments: arguments, gate: hostGate)
         case "read":
             return read(
                 resource: resolved.descriptor,
@@ -170,14 +184,72 @@ public struct FileTool: ToolProtocol {
         }
     }
 
+    private func export(_ arguments: [String: JSONValue], session: AISession) throws -> Tool.Output {
+        // Responses-compatible providers may send placeholders for unused optional fields.
+        let options = arguments.filter {
+            !$0.value.isNull
+        }
+        let single = options["uri"]?.stringValue ?? ""
+        let items = options["uris"]?.arrayValue ?? []
+        guard (options["uri"] == nil || options["uri"]?.stringValue != nil),
+              (options["uris"] == nil || options["uris"]?.arrayValue != nil) else {
+            throw FileExport.Failure("Expected uri to be a string and uris to be an array of URI strings.")
+        }
+        var selection = try items.map { item in
+            guard let uri = item.stringValue, !uri.isEmpty else {
+                throw FileExport.Failure("Each item in uris must be a nonempty URI.")
+            }
+            return uri
+        }
+        if !single.isEmpty {
+            guard selection.allSatisfy({ item in
+                item == single
+            }) else {
+                throw FileExport.Failure("Conflicting selections. For one file send only uri. For a batch send only uris.")
+            }
+            selection = [single]
+        }
+        guard !selection.isEmpty else {
+            throw FileExport.Failure("Select a file with uri or a batch with uris.")
+        }
+        guard options["archive"] == nil || options["archive"]?.boolValue != nil,
+              options["name"] == nil || options["name"]?.stringValue != nil else {
+            throw FileExport.Failure("Invalid export name or archive flag.")
+        }
+        let name = options["name"]?.stringValue ?? ""
+        let sources = try selection.map { uri -> FileExport.Source in
+            guard let resource = registry.resolve(uri),
+                  resource.descriptor.operations.contains(.read) else {
+                throw FileExport.Failure("Unknown or unreadable file resource. Use the exact URI returned by list or search.")
+            }
+            let descriptor = resource.descriptor
+            let resolver = SandboxPathResolver(sandboxRoot: descriptor.rootURL)
+            guard let paths = resolver.paths(for: resource.relativePath),
+                  let relative = resolver.relativePath(of: paths.logical) else {
+                throw FileExport.Failure("Invalid resource path.")
+            }
+            let prefix = descriptor.key.replacingOccurrences(of: "://", with: "/")
+            return FileExport.Source(resolver: resolver, path: relative.isEmpty ? "." : relative,
+                                     archivePath: relative.isEmpty ? prefix : prefix + "/" + relative,
+                                     allowsListing: descriptor.operations.contains(.list))
+        }
+        let file = try FileExport.run(sources: sources, name: name.isEmpty ? nil : name,
+                                      archive: options["archive"]?.boolValue ?? false, sessionID: session.id)
+        return .file(file)
+    }
+
     private func catalog() -> Tool.Output {
         let items = registry.resources.values.sorted { $0.uri < $1.uri }.map { resource in
-            JSONValue.object([
+            var operations = resource.operations.map(\.rawValue)
+            if resource.operations.contains(.read) {
+                operations.append("export")
+            }
+            return JSONValue.object([
                 "uri": .string(resource.uri),
                 "summary": .string(resource.summary),
                 "owner": .string(resource.owner.rawValue),
-                "operations": .array(resource.operations.map { .string($0.rawValue) }.sorted {
-                    $0.stringValue ?? "" < $1.stringValue ?? ""
+                "operations": .array(operations.sorted().map {
+                    .string($0)
                 })
             ])
         }
@@ -219,6 +291,7 @@ public struct FileTool: ToolProtocol {
     private func list(
         resource: FileResourceDescriptor,
         relativePath: String,
+        arguments: [String: JSONValue],
         gate: HostStorageGate?
     ) -> Tool.Output {
         guard let paths = safePaths(resource: resource, relativePath: relativePath) else {
@@ -232,42 +305,59 @@ public struct FileTool: ToolProtocol {
             return .error("Path is not a directory.")
         }
         let resolver = SandboxPathResolver(sandboxRoot: resource.rootURL)
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: paths.resolved,
-            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        let result: [JSONValue] = entries.sorted {
-            $0.lastPathComponent < $1.lastPathComponent
-        }.compactMap { entry -> JSONValue? in
+        guard let offset = ToolArgumentValues.integer(arguments, "offset", default: 1),
+              let limit = ToolArgumentValues.integer(arguments, "limit", default: 20, range: 1...2000) else {
+            return .error("Invalid list offset or limit.")
+        }
+        let order = arguments["order"]?.stringValue ?? "name_asc"
+        guard ["name_asc", "name_desc"].contains(order) else {
+            return .error("List order must be name_asc or name_desc.")
+        }
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: paths.resolved, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else {
+            return .error("Directory could not be read.")
+        }
+        let ordered = entries.sorted {
+            order == "name_desc" ? $0.lastPathComponent > $1.lastPathComponent : $0.lastPathComponent < $1.lastPathComponent
+        }
+        var result: [JSONValue] = []
+        var count = 0
+        for entry in ordered {
             let logical = paths.logical.appendingPathComponent(entry.lastPathComponent)
             guard let resolved = resolver.validatedURL(logical),
                   let relative = resolver.relativePath(of: logical) else {
-                return nil
+                continue
             }
             // Hide protected entries by name, not just by content.
             if let gate, gate.denial(logical: logical, resolved: resolved, operation: .list) != nil {
-                return nil
+                continue
+            }
+            count += 1
+            guard count >= offset, result.count < limit else {
+                continue
             }
             let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
             var item: [String: JSONValue] = [
-                "uri": .string(resource.uri + "/" + relative),
+                "uri": .string(resource.logicalURI(for: relative)),
                 "name": .string(entry.lastPathComponent),
                 "is_dir": .bool(values?.isDirectory ?? false)
             ]
             if let size = values?.fileSize, values?.isDirectory == false {
                 item["size"] = .number(Double(size))
             }
-            return JSONValue.object(item)
+            result.append(.object(item))
         }
-        let displayURI = relativePath == "."
-            ? resource.uri
-            : resource.uri + "/" + relativePath
-        return .json(.object([
+        let displayURI = resource.logicalURI(for: relativePath)
+        var page: [String: JSONValue] = [
             "uri": .string(displayURI),
             "entries": .array(result),
-            "count": .number(Double(result.count))
-        ]))
+            "count": .number(Double(count))
+        ]
+        if offset <= count && result.count <= count - offset {
+            page["next_offset"] = .number(Double(offset + result.count))
+        }
+        return .json(.object(page))
     }
 
     private func read(
@@ -282,12 +372,15 @@ public struct FileTool: ToolProtocol {
               let limit = ToolArgumentValues.integer(arguments, "limit", default: 500, range: 1...2000) else {
             return .error("'offset' and 'limit' must be valid positive integers.")
         }
+        if (try? paths.resolved.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            return .error("URI is a directory. Use op=list with offset and limit.")
+        }
         guard let data = FileManager.default.contents(atPath: paths.resolved.path) else {
             return .error("File does not exist or could not be read.")
         }
         guard let content = String(data: data, encoding: .utf8) else {
             return .json(.object([
-                "uri": .string(resource.uri + "/" + relativePath),
+                "uri": .string(resource.logicalURI(for: relativePath)),
                 "binary": .bool(true),
                 "size": .number(Double(data.count))
             ]))
@@ -296,7 +389,7 @@ public struct FileTool: ToolProtocol {
         let start = offset - 1
         guard start < lines.count else {
             return .json(.object([
-                "uri": .string(resource.uri + "/" + relativePath),
+                "uri": .string(resource.logicalURI(for: relativePath)),
                 "content": .string(""),
                 "total_lines": .number(Double(lines.count))
             ]))
@@ -306,7 +399,7 @@ public struct FileTool: ToolProtocol {
             "\(start + index + 1)|\(line)"
         }
         return .json(.object([
-            "uri": .string(resource.uri + "/" + relativePath),
+            "uri": .string(resource.logicalURI(for: relativePath)),
             "content": .string(numbered.joined(separator: "\n")),
             "total_lines": .number(Double(lines.count)),
             "lines_returned": .number(Double(end - start))
@@ -332,31 +425,48 @@ public struct FileTool: ToolProtocol {
         guard target == "content" || target == "files" else {
             return .error("'target' must be 'content' or 'files'.")
         }
-        guard let enumerator = FileManager.default.enumerator(
-            at: paths.resolved,
-            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return .error("Resource directory could not be enumerated.")
+        let enumerator: FileManager.DirectoryEnumerator?
+        let candidates: AnySequence<URL>
+        guard let type = try? paths.resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey]),
+              type.isRegularFile == true || type.isDirectory == true else {
+            return .error("Search requires an existing file or directory.")
+        }
+        if type.isRegularFile == true {
+            enumerator = nil
+            candidates = AnySequence([paths.resolved])
+        } else {
+            guard let iterator = FileManager.default.enumerator(
+                at: paths.resolved, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return .error("Resource directory could not be enumerated.")
+            }
+            enumerator = iterator
+            candidates = AnySequence(iterator.lazy.compactMap {
+                $0 as? URL
+            })
         }
         let resolver = SandboxPathResolver(sandboxRoot: resource.rootURL)
         var matches: [JSONValue] = []
         let loweredPattern = pattern.lowercased()
-        for case let fileURL as URL in enumerator {
+        for fileURL in candidates {
             guard matches.count < limit else {
                 break
             }
-            guard let safeURL = resolver.validatedURL(fileURL),
-                  let relative = resolver.relativePath(of: fileURL) else {
-                enumerator.skipDescendants()
+            let suffix = fileURL.pathComponents.dropFirst(paths.resolved.pathComponents.count)
+            let logical = suffix.reduce(paths.logical) {
+                $0.appendingPathComponent($1)
+            }
+            guard let safeURL = resolver.validatedURL(logical),
+                  let relative = resolver.relativePath(of: logical) else {
+                enumerator?.skipDescendants()
                 continue
             }
             let values = try? safeURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
             if let gate {
-                let logical = resource.rootURL.appendingPathComponent(relative)
                 if gate.denial(logical: logical, resolved: safeURL, operation: .list) != nil {
                     if values?.isDirectory == true {
-                        enumerator.skipDescendants()
+                        enumerator?.skipDescendants()
                     }
                     continue
                 }
@@ -366,8 +476,8 @@ public struct FileTool: ToolProtocol {
                 }
             }
             if target == "files" {
-                if matchGlob(fileURL.lastPathComponent.lowercased(), pattern: loweredPattern) {
-                    matches.append(.string(resource.uri + "/" + relative))
+                if matchGlob(logical.lastPathComponent.lowercased(), pattern: loweredPattern) {
+                    matches.append(.string(resource.logicalURI(for: relative)))
                 }
                 continue
             }
@@ -382,7 +492,7 @@ public struct FileTool: ToolProtocol {
                 }
                 if line.lowercased().contains(loweredPattern) {
                     matches.append(.object([
-                        "uri": .string(resource.uri + "/" + relative),
+                        "uri": .string(resource.logicalURI(for: relative)),
                         "line": .number(Double(lineNumber + 1)),
                         "content": .string(String(line.prefix(500)))
                     ]))
@@ -425,7 +535,7 @@ public struct FileTool: ToolProtocol {
             try content.write(to: current.resolved, atomically: true, encoding: .utf8)
             return .json(.object([
                 "success": .bool(true),
-                "uri": .string(resource.uri + "/" + relativePath),
+                "uri": .string(resource.logicalURI(for: relativePath)),
                 "bytes_written": .number(Double(content.utf8.count))
             ]))
         } catch {
@@ -455,7 +565,7 @@ public struct FileTool: ToolProtocol {
             try FileManager.default.removeItem(at: paths.logical)
             return .json(.object([
                 "success": .bool(true),
-                "uri": .string(resource.uri + "/" + relativePath)
+                "uri": .string(resource.logicalURI(for: relativePath))
             ]))
         } catch {
             return .error("Failed to delete file: \(error.localizedDescription)")
@@ -470,7 +580,7 @@ public struct FileTool: ToolProtocol {
             return .error("Invalid resource path.")
         }
         return .json(.object([
-            "uri": .string(resource.uri + "/" + relativePath),
+            "uri": .string(resource.logicalURI(for: relativePath)),
             "path": .string(paths.logical.path),
             "note": .string("Use this physical path only for the current local process; logical URIs remain the stable address.")
         ]))

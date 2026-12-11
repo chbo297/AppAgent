@@ -48,11 +48,15 @@ final class H5Browser: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     var navigationFinished = false
     var navigationError: Error?
 
-    init(content: AppAgentWorkspaceH5Content, state: [String: String] = [:]) throws {
+    init(content: AppAgentWorkspaceH5Content, state: [String: String] = [:],
+         images: AppAgentWorkspaceImageSchemeHandler? = nil) throws {
         handler = AppAgentWorkspaceSchemeHandler(content: content)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(handler, forURLScheme: AppAgentWorkspaceSchemeHandler.scheme)
+        if let images {
+            configuration.setURLSchemeHandler(images, forURLScheme: AppAgentWorkspaceImageSchemeHandler.scheme)
+        }
         configuration.userContentController.addUserScript(WKUserScript(
             source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: state),
             injectionTime: .atDocumentStart, forMainFrameOnly: true
@@ -182,7 +186,66 @@ extension H5Tests {
         return try content(files: files, slot: slot)
     }
 
+    static func verify(_ html: String, steps: [[String: Any]]) throws -> JSONValue {
+        let values = try JSONDecoder().decode([JSONValue].self, from: JSONSerialization.data(withJSONObject: steps))
+        var result: Result<JSONValue, Error>?
+        Task { @MainActor in
+            do {
+                let workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
+                let layout: [String: Any] = ["width": 400, "height": 800, "epoch": 1, "active": true, "hasSlot": false]
+                result = .success(try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: values))
+            } catch {
+                result = .failure(error)
+            }
+        }
+        let end = Date().addingTimeInterval(15)
+        while result == nil && Date() < end {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard let result else {
+            throw AppAgentWorkspaceH5Error.invalid("Verification test timed out")
+        }
+        return try result.get()
+    }
+
     static func webKitTests() {
+        run("verify/body drag preserves a usable wrapped summary and verifies content transitions") {
+            let html = """
+                <details id="sheet" data-appagent-sheet open>
+                <summary><span style="display:block;height:60px">Nearby</span>
+                <input id="query" oninput="output.textContent=this.value"><button id="clear" onclick="query.value='';output.textContent='Cleared'">Clear</button>
+                </summary><div id="body" style="height:100px">Drag here</div></details>
+                <span id="output"></span><script>hostApp.invoke("optional", {})</script>
+                """
+            let report = try verify(html, steps: [
+                ["action": "dragDown", "target": "#body", "observe": "#sheet", "property": "open", "equals": false],
+                ["action": "assert", "target": "#body", "property": "visible", "equals": false],
+                ["action": "assert", "target": "#query", "property": "visible", "equals": true],
+                ["action": "input", "target": "#query", "value": "Library", "observe": "#output", "property": "text", "equals": "Library"],
+                ["action": "tap", "target": "#clear", "observe": "#output", "property": "text", "equals": "Cleared"],
+                ["action": "dragUp", "target": "summary span", "observe": "#sheet", "property": "open", "equals": true]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true)
+                        && report.objectValue?["skippedNativeDuringLoad"] == .array([.string("invoke")]), "\(report)")
+        }
+        run("verify/decorative handle fails with unchanged measured height") {
+            let report = try verify("<aside style='height:140px'><div>Handle</div></aside>", steps: [
+                ["action": "dragDown", "target": "div", "observe": "aside", "property": "height", "change": "decrease"]
+            ])
+            let step = report.objectValue?["steps"]?.arrayValue?.first?.objectValue
+            try require(report.objectValue?["passed"] == .bool(false) && step?["before"] == .number(140)
+                        && step?["after"] == .number(140), "\(report)")
+        }
+        run("verify/host action cannot pass on an optimistic DOM update") {
+            do {
+                _ = try verify("<button onclick=\"hostApp.send('open',{});this.textContent='Done'\">Go</button>", steps: [
+                    ["action": "tap", "target": "button", "property": "text", "equals": "Done"]
+                ])
+                throw AppAgentWorkspaceH5Error.invalid("Expected a blocked native action")
+            } catch {
+                try require(error.localizedDescription.contains("was not executed"), error.localizedDescription)
+            }
+        }
         run("webkit/real custom-scheme HTML, external JS/CSS/SVG, initial bridge state") {
             let browser = try H5Browser(content: page("""
                 <link rel="stylesheet" href="assets/main.css">
@@ -219,6 +282,335 @@ extension H5Tests {
             schemeTests(webView: browser.webView)
             bridgeTests(browser)
             cspTests(browser)
+        }
+        run("sheet/custom bottom sheet follows the finger, settles and cancels") {
+            let browser = try H5Browser(content: page("""
+                <details id="sheet" open style="position:fixed;bottom:0;padding-bottom:16px">
+                    <summary style="display:block;height:44px"><span id="grip">Places</span></summary>
+                    <div id="rows" style="max-height:180px;overflow-y:auto"><p style="height:500px">Body</p></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    const bind = appAgent.workspace.enableSheetSwipe;
+                    if (!bind(sheet) || !bind(sheet) || bind(grip)) {
+                        return false;
+                    }
+                    function touch(type, y, target = grip) {
+                        const event = new Event(type, {bubbles: true, cancelable: true});
+                        const point = {identifier: 1, clientX: 10, clientY: y};
+                        event.touches = type === "touchstart" || type === "touchmove" ? [point] : [];
+                        event.changedTouches = [point];
+                        target.dispatchEvent(event);
+                        return event.defaultPrevented;
+                    }
+                    const top = () => sheet.getBoundingClientRect().top;
+                    const expanded = top();
+                    touch("touchstart", 30);
+                    if (!touch("touchmove", 70) || top() !== expanded + 40) {
+                        return false;
+                    }
+                    touch("touchcancel", 70);
+                    if (!sheet.open || top() !== expanded) {
+                        return false;
+                    }
+                    touch("touchstart", 30);
+                    touch("touchmove", 130);
+                    if (!touch("touchend", 130) || sheet.open) {
+                        return false;
+                    }
+                    const collapsed = top();
+                    touch("touchstart", 140);
+                    touch("touchmove", 90);
+                    if (top() !== collapsed - 50) {
+                        return false;
+                    }
+                    touch("touchmove", 136);
+                    touch("touchend", 136);
+                    if (sheet.open || top() !== collapsed) {
+                        return false;
+                    }
+                    touch("touchstart", 140);
+                    touch("touchmove", 40);
+                    touch("touchend", 40);
+                    touch("touchstart", 30, rows);
+                    if (touch("touchmove", 120, rows) || touch("touchend", 120, rows)) {
+                        return false;
+                    }
+                    rows.scrollTop = 60;
+                    return sheet.open && top() === expanded && rows.scrollTop === 60;
+                })()
+                """)
+        }
+        run("sheet/plain HTML disclosure keeps browser interaction") {
+            let browser = try H5Browser(content: page("""
+                <details id="plain"><summary>More</summary><p>Body</p></details>
+                """))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    const summary = plain.firstElementChild;
+                    for (const [type, y] of [["touchstart", 80], ["touchmove", 45], ["touchend", 20]]) {
+                        const event = new Event(type, {
+                            bubbles: true, cancelable: true
+                        });
+                        const point = {
+                            identifier: 1, clientX: 5, clientY: y
+                        };
+                        event.touches = type === "touchend" ? [] : [point];
+                        event.changedTouches = [point];
+                        summary.dispatchEvent(event);
+                        if (event.defaultPrevented || plain.open) {
+                            return false;
+                        }
+                    }
+                    summary.click();
+                    return plain.open;
+                })()
+                """)
+        }
+        run("images/pending avatar does not occupy the page action channel") {
+            var pending: CheckedContinuation<Data?, Never>?
+            let images = AppAgentWorkspaceImageSchemeHandler { _ in
+                await withCheckedContinuation { continuation in
+                    pending = continuation
+                }
+            }
+            let browser = try H5Browser(content: page("<img id='avatar'><button id='search'>Search</button>"), images: images)
+            defer {
+                pending?.resume(returning: nil)
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                avatar.src = "app-host-image://asset/user-avatar";
+                search.onclick = () => hostApp.invoke("open_page", {}).then(r => window.opened = r.ok);
+                null
+                """)
+            try browser.wait("image lookup") {
+                pending != nil
+            }
+            _ = try browser.evaluate("search.click(); null")
+            try browser.wait("search action while avatar pending") {
+                !browser.messages(ofType: "invoke").isEmpty
+            }
+            guard let id = browser.messages(ofType: "invoke").last?["callID"] as? Int else {
+                throw H5TestFailure(description: "missing action ID")
+            }
+            _ = try browser.evaluate("window.__appAgentInvokeResult(\(id), {ok: true}); null")
+            try browser.waitForJS("window.opened === true && !avatar.complete")
+        }
+        run("images/named runtime image loads and missing or invalid images fall back") {
+            var names: Set<String> = []
+            let images = AppAgentWorkspaceImageSchemeHandler { name in
+                names.insert(name)
+                guard name == "user-avatar" else {
+                    return nil
+                }
+                return Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+            }
+            let browser = try H5Browser(content: page("""
+                <img id="avatar" src="app-host-image://asset/user-avatar">
+                <img id="missing" src="app-host-image://asset/unavailable" onerror="this.hidden=true">
+                <img id="invalid" src="app-host-image://asset/sub/user-avatar" onerror="this.hidden=true">
+                """), images: images)
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.waitForJS("avatar.naturalWidth === 1 && missing.hidden && invalid.hidden")
+            try require(names == ["user-avatar", "unavailable"])
+        }
+        run("sheet/grabber moves one stop at a time and updates position-specific content") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                    .panel { height: 44vh; min-height: 300px; }
+                    #sheet {
+                        --appagent-sheet-summary-height: 65px;
+                        --appagent-sheet-mid-height: 44vh;
+                        --appagent-sheet-max-height: 72vh;
+                    }
+                    #sheet:not([open][data-appagent-sheet-size="large"]) .extra { display: none; }
+                </style>
+                <details id="sheet" class="panel" data-appagent-sheet="attached" data-appagent-sheet-size="medium" open>
+                    <summary id="grip">Places</summary><div id="rows"><p>Nearby</p><p class="extra">All places</p></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    const top = () => sheet.getBoundingClientRect().top;
+                    const extraShown = () => rows.querySelector(".extra").getBoundingClientRect().height > 0;
+                    function touch(type, y) {
+                        const event = new Event(type, {bubbles: true, cancelable: true});
+                        const point = {identifier: 1, clientX: 60, clientY: y};
+                        event.touches = type === "touchend" || type === "touchcancel" ? [] : [point];
+                        event.changedTouches = [point];
+                        grip.dispatchEvent(event);
+                    }
+                    function drag(dy, end = "touchend") {
+                        touch("touchstart", 180);
+                        touch("touchmove", 180 + dy);
+                        touch(end, 180 + dy);
+                    }
+                    const middle = top();
+                    drag(45, "touchcancel");
+                    if (top() !== middle || extraShown()) {
+                        return false;
+                    }
+                    drag(75);
+                    const collapsed = top();
+                    if (sheet.open || Math.abs(innerHeight - collapsed - 65) > 1 || collapsed <= middle || extraShown()) {
+                        return false;
+                    }
+                    drag(-75);
+                    if (!sheet.open || top() !== middle || extraShown()) {
+                        return false;
+                    }
+                    touch("touchstart", 180);
+                    touch("touchmove", 150);
+                    if (Math.abs(top() - (middle - 30)) > 1) {
+                        return false;
+                    }
+                    touch("touchend", 112);
+                    if (top() >= middle || !extraShown() || sheet.getBoundingClientRect().bottom !== innerHeight) {
+                        return false;
+                    }
+                    grip.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowDown", bubbles: true}));
+                    return top() === middle && !extraShown();
+                })()
+                """)
+        }
+        run("sheet/progressive updates bind a replacement grip before its first drag") {
+            let browser = try H5Browser(content: page("<main id='root'></main>"))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                root.innerHTML = '<details id="sheet" data-appagent-sheet open><summary>Places</summary><div>Nearby</div></details>';
+                null
+                """)
+            try browser.waitForJS("sheet.firstElementChild.style.touchAction === 'none'")
+            _ = try browser.evaluate("""
+                sheet.firstElementChild.outerHTML = '<summary id="newGrip">Updated</summary>';
+                null
+                """)
+            try browser.waitForJS("newGrip.style.touchAction === 'none'")
+            try browser.assertJS("""
+                (() => {
+                    for (const [type, y] of [["touchstart", 80], ["touchmove", 110], ["touchend", 140]]) {
+                        const event = new Event(type, {bubbles: true, cancelable: true});
+                        const point = {identifier: 1, clientX: 10, clientY: y};
+                        event.touches = type === "touchend" ? [] : [point];
+                        event.changedTouches = [point];
+                        newGrip.dispatchEvent(event);
+                    }
+                    return !sheet.open;
+                })()
+                """)
+        }
+        run("sheet/attached panel meets the bottom and its content scrolls within the design height") {
+            let browser = try H5Browser(content: page("""
+                <details id="sheet" data-appagent-sheet="attached" open style="--appagent-sheet-max-height:40vh">
+                <summary>Places</summary><div id="rows"><p style="height:1400px">Distances</p></div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    document.documentElement.style.setProperty("--appagent-safe-bottom", "34px");
+                    const rect = sheet.getBoundingClientRect();
+                    rows.scrollTop = 100;
+                    const contentFits = rect.bottom === innerHeight && Math.abs(rect.height - innerHeight * 0.4) <= 1
+                        && rows.getBoundingClientRect().bottom === innerHeight - 34 && rows.scrollTop === 100;
+                    sheet.open = false;
+                    return contentFits && sheet.getBoundingClientRect().bottom === innerHeight
+                        && sheet.querySelector("summary").getBoundingClientRect().bottom === innerHeight - 34;
+                })()
+                """)
+        }
+        run("sheet/page CSS controls the panel material and corners") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                details {
+                    background: linear-gradient(white, transparent);
+                    border-radius: 34px;
+                }
+                </style>
+                <details data-appagent-sheet><summary>Places</summary><div>Nearby</div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    const style = getComputedStyle(document.querySelector("details"));
+                    return style.backgroundImage.includes("linear-gradient")
+                        && style.borderTopLeftRadius === "34px" && style.position === "fixed";
+                })()
+                """)
+        }
+        run("sheet/first-write markup respects safe edges, native controls and available height") {
+            let browser = try H5Browser(content: page("""
+                <span id="titleChip" data-appagent-top>Route</span>
+                <details id="sheet" data-appagent-sheet><summary><span id="handle">Three stops</span></summary>
+                <div id="rows"><p style="height:1600px">Distances</p></div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.assertJS("""
+                (() => {
+                    const layout = {
+                        epoch: 1, active: true, hasSlot: true, width: innerWidth, height: innerHeight,
+                        insets: {top: 54, left: 30, right: 18, bottom: 34},
+                        overlays: [{kind: "inputBar", rect: {x: 0, y: innerHeight - 100, width: innerWidth, height: 50}}]
+                    };
+                    window.__appAgentWorkspaceLayout(layout);
+                    const bounds = () => sheet.getBoundingClientRect();
+                    if (sheet.open || bounds().height !== 48 || bounds().bottom !== innerHeight - 108
+                        || titleChip.getBoundingClientRect().top < 54 + 56 || bounds().left < 30
+                        || bounds().right > innerWidth - 18) {
+                        return false;
+                    }
+                    const collapsedTop = bounds().top;
+                    for (const [type, y] of [["touchstart", 90], ["touchmove", 55], ["touchend", 20]]) {
+                        const event = new Event(type, {bubbles: true, cancelable: true});
+                        const point = {identifier: 5, clientX: 12, clientY: y};
+                        event.touches = type === "touchend" ? [] : [point];
+                        event.changedTouches = [point];
+                        handle.dispatchEvent(event);
+                        if (type === "touchmove" && bounds().top !== collapsedTop - 35) {
+                            return false;
+                        }
+                    }
+                    rows.scrollTop = 80;
+                    if (!sheet.open || rows.scrollTop !== 80 || bounds().height > innerHeight * 0.6 + 1) {
+                        return false;
+                    }
+                    sheet.querySelector("summary").click();
+                    layout.insets = {top: 0, left: 45, right: 45, bottom: 21};
+                    layout.overlays = [{kind: "ball", rect: {x: 8, y: 160, width: 48, height: 48}}];
+                    window.__appAgentWorkspaceLayout(layout);
+                    return !sheet.open && bounds().bottom === innerHeight - 29
+                        && titleChip.getBoundingClientRect().top === 64 && bounds().left >= 45;
+                })()
+                """)
         }
         run("bridge/auto passthrough: transparent areas reach the slot view, painted elements keep touches") {
             let browser = try H5Browser(content: page("""
@@ -264,6 +656,35 @@ extension H5Tests {
             try require(policy.resolve(.touch(point: CGPoint(x: 200, y: 320), size: size, occlusions: [])) == .slot, "pointer-events:none → slot")
             try require(policy.resolve(.touch(point: CGPoint(x: 200, y: 30), size: size, occlusions: [])) == .web, "card keeps touches")
             try require(policy.resolve(.touch(point: CGPoint(x: 60, y: 760), size: size, occlusions: [])) == .web, "button keeps touches")
+
+            // 面板遮挡移动但网页布局未变：发布布局事件，无需扫描 DOM 或重发区域。
+            let measurements = try browser.evaluate("""
+            (() => {
+                let scans = 0;
+                let events = 0;
+                function observeLayout() {
+                    events++;
+                }
+                const original = document.createTreeWalker;
+                document.createTreeWalker = function (...args) {
+                    scans++;
+                    return original.apply(this, args);
+                };
+                window.addEventListener("appagent:layout", observeLayout);
+                try {
+                    const current = window.appAgent.workspace.layout;
+                    for (let y = 0; y < 12; y++) {
+                        const rect = {x: 8, y, width: 40, height: 40};
+                        window.__appAgentWorkspaceLayout({...current, overlays: [{kind: "ball", rect}]});
+                    }
+                    return [events, scans];
+                } finally {
+                    window.removeEventListener("appagent:layout", observeLayout);
+                    document.createTreeWalker = original;
+                }
+            })()
+            """)
+            try require(measurements as? [Int] == [12, 0], "overlay events and touch scans: \(String(describing: measurements))")
 
             // 页面自己上报后接管：之后的内容变化既不撤销页面的区域，也不再自动上报。
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[0, 100, 400, 100]]) === true")
@@ -523,13 +944,15 @@ extension H5Tests {
             let count = browser.messages(ofType: "setTouchRegions").count
             _ = try browser.evaluate("""
             window.layoutEvents.length = 0;
+            const previous = window.appAgent.workspace.layout;
+            window.__appAgentWorkspaceLayout({...previous, inputMode: 'ball', overlays: []});
             document.getElementById('fixture').textContent = 'changed';
             window.dispatchEvent(new Event('scroll'));
             null
             """)
             try browser.waitForJS("window.layoutEvents.length > 0")
             try require(browser.messages(ofType: "setTouchRegions").count == count,
-                        "content changes must not revoke page-owned regions")
+                        "overlay and content changes must not revoke page-owned regions")
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[50, 60, 70, 80]]) === true")
             try require(browser.messages(ofType: "setTouchRegions").last?["rects"] as? [[Int]] == [[50, 60, 70, 80]])
         }

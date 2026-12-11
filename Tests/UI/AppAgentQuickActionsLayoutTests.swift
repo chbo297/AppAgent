@@ -99,7 +99,7 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
     @MainActor
     func testPanelKeepsOriginalButtonAndCancelsOnAnchorMove() throws {
         let controller = AppAgentViewController()
-        controller.registersDecisionPresenter = false
+        controller.registersDecisionCardController = false
         controller.view.frame = bounds
         controller.view.layoutIfNeeded()
         let ball = CGRect(x: 326, y: 740, width: 56, height: 56)
@@ -160,7 +160,7 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
     @MainActor
     func testSettingsRowFollowsHostSwitch() {
         let controller = AppAgentViewController()
-        controller.registersDecisionPresenter = false
+        controller.registersDecisionCardController = false
         controller.quickActions = [
             AppAgentQuickAction(title: "宿主设置", imageProvider: {
                 nil

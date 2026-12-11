@@ -14,7 +14,7 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
         documentURL = URL(string: "\(Self.scheme)://\(documentID)/index.html")!
         let origin = "\(Self.scheme)://\(documentID)"
         policy = "default-src 'none'; script-src \(origin) 'unsafe-inline'; "
-            + "style-src \(origin) 'unsafe-inline'; img-src \(origin) data:; "
+            + "style-src \(origin) 'unsafe-inline'; img-src \(origin) data: \(AppAgentWorkspaceImageSchemeHandler.scheme):; "
             + "connect-src \(origin); font-src 'none'; media-src 'none'; "
             + "frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; "
             + "base-uri 'none'; form-action 'none'"
@@ -27,6 +27,7 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
         html, body {
             background: \(background); min-height: 100%;
         }
+        \(AppAgentWorkspaceSheet.styleSheet(reservingTopControl: true))
         </style></head>
         """
         resources = content.resources.mapValues { text in
@@ -77,6 +78,52 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private static func escapedPolicy(_ policy: String) -> String {
         AppAgentWorkspaceH5Content.escape(policy)
+    }
+}
+
+/// A page may display a host-provided image by name. No file path or remote URL is accepted.
+@MainActor
+public final class AppAgentWorkspaceImageSchemeHandler: NSObject, WKURLSchemeHandler {
+    public nonisolated static let scheme = "app-host-image"
+    private let resolve: @MainActor (String) async -> Data?
+    private var pending: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    public init(resolve: @escaping @MainActor (String) async -> Data?) {
+        self.resolve = resolve
+    }
+
+    public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        guard let url = urlSchemeTask.request.url, urlSchemeTask.request.httpMethod == "GET" else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        let name = url.lastPathComponent
+        guard !name.isEmpty, name.utf8.count <= 64, name.utf8.allSatisfy({ byte in
+            (97...122).contains(byte) || (48...57).contains(byte) || byte == 45
+        }), url.absoluteString == Self.scheme + "://asset/" + name else {
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+        let key = ObjectIdentifier(urlSchemeTask)
+        pending[key] = Task { [weak self] in
+            let data = await self?.resolve(name)
+            guard self?.pending.removeValue(forKey: key) != nil, !Task.isCancelled else {
+                return
+            }
+            guard let data, !data.isEmpty, data.count <= 512 * 1024,
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                       headerFields: ["Content-Type": "image/png", "Cache-Control": "no-store"]) else {
+                urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
+                return
+            }
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(data)
+            urlSchemeTask.didFinish()
+        }
+    }
+
+    public func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        pending.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
     }
 }
 

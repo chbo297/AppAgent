@@ -78,7 +78,7 @@ extension AppAgentViewController {
             keyboardHeight: inputBarBottomAvoidanceHeight,
             storedExpandedWidth: storedExpandedInputBarWidth,
             storedCollapsedPlacement: storedCollapsedInputBarPlacement,
-            hostReservedBottomLift: hostReservedBottomLift
+            hostReservedBottomLift: effectiveHostReservedBottomHeight
         )
         context.expandedBarHeight = inputBar.expandedHeight(
             forWidth: AppAgentInputBarFramePolicy.preferredExpandedWidth(context)
@@ -95,11 +95,11 @@ extension AppAgentViewController {
         return hostReservedBottomHeight.isFinite ? max(0, hostReservedBottomHeight) : 0
     }
 
-    /// 宿主底部预留高度变化时，输入栏与停在 peek 的面板一起移动所用的时长。
+    /// 宿主底部预留高度变化时，输入栏与对话面板一起移动所用的时长。
     static let hostReservedBottomChangeDuration: TimeInterval = 0.2
 
     /// 生效的预留高度可能变了（宿主页面切换、配套页面展开 / 收起）：已上屏时在一个 UIView 动画块里重排，
-    /// 输入栏 frame、面板容器和 peek 展示高度都在块内写入，共用同一条曲线移动；首帧前只标记布局。
+    /// 输入栏、面板容器和当前档位的展示高度共用同一条动画曲线；首帧前只标记布局。
     func relayoutForHostReservedBottomChange() {
         guard isViewLoaded else {
             return
@@ -116,23 +116,6 @@ extension AppAgentViewController {
                 self.view.layoutIfNeeded()
             }
         )
-    }
-
-    /// 展开态输入栏此刻实际让出的宿主预留高度：面板收在 peek 时让满，向 half 展开的过程中
-    /// 随面板底部延伸同步降为 0，回到安全区位置。键盘弹起时 frame 策略不用这个值。
-    var hostReservedBottomLift: CGFloat {
-        effectiveHostReservedBottomHeight * chatPanelView.compactProgress
-    }
-
-    /// 面板收起进度变化让 `hostReservedBottomLift` 变了时重排输入栏（由那次布局通知宿主），返回是否重排。
-    func relayoutInputBarIfReservedLiftChanged(reason: AppAgentUIChangeReason) -> Bool {
-        guard abs(hostReservedBottomLift - appliedHostReservedBottomLift) > 0.01 else {
-            return false
-        }
-        // 先记下，layoutInputBar 因容器无效提前返回时也不会反复触发。
-        appliedHostReservedBottomLift = hostReservedBottomLift
-        layoutInputBar(reason: reason)
-        return true
     }
 
     var inputBarContainerAvailableFrame: CGRect {
@@ -189,12 +172,6 @@ extension AppAgentViewController {
     ) {
         let oldFrame = inputBar.frame
         let didChange = didInputBarFrameChange(from: oldFrame, to: targetFrame)
-        appliedHostReservedBottomLift = hostReservedBottomLift
-        // 面板可见区的变化会从面板侧冒泡回这里，让它沿用本次的原因，而不是一律记成竖向拖拽。
-        currentUIChangeReason = reason
-        defer {
-            currentUIChangeReason = nil
-        }
         if didChange {
             if quickActionsView != nil {
                 inputBar.cancelQuickActionsPress()
@@ -209,14 +186,10 @@ extension AppAgentViewController {
             inputBarExpandedFrame: AppAgentInputBarFramePolicy.preferredExpandedFrame(inputBarLayoutContext),
             animation: animation
         )
-        // 面板布局可能刚发布了新的收起进度（如延迟发布的档位变化）：按新进度补一次落位。
-        if relayoutInputBarIfReservedLiftChanged(reason: reason) {
-            return
-        }
         // 故意**不**按 `didChange` 短路：键盘顶起时 inputBar 可能没动、面板容器却整体上移了，
         // 那也是宿主要知道的遮挡变化。重复通知由状态判等去重。
         notifyUIStateChangeIfNeeded(reason: reason, animation: animation.uiAnimation)
-        updateDecisionPresentationEligibility()
+        updateDecisionCardEligibility()
     }
 
     func didInputBarFrameChange(from oldFrame: CGRect, to newFrame: CGRect) -> Bool {
@@ -228,6 +201,8 @@ extension AppAgentViewController {
     }
 
     func expandInputBar(animation: AppAgentInputBarFrameAnimation) {
+        let savedPanel = currentSession?.chatPanel
+        chatPanelContainer.isHidden = false
         isDraggingExpandedInputBar = false
         isDraggingCollapsedInputBar = false
         resetExpandedResizeInteractionTracking()
@@ -238,9 +213,13 @@ extension AppAgentViewController {
             animation: animation,
             reason: .expand
         )
+        if let savedPanel {
+            applySessionChatPanel(savedPanel, animated: false)
+        }
     }
 
     func collapseInputBar(animated: Bool) {
+        viewIfLoaded?.endEditing(true)
         // 收成小球时附件输入态一并结束，面板不留在屏幕上。
         inputBar.hideAttachmentPanel(showKeyboard: false)
         isDraggingExpandedInputBar = false
@@ -253,6 +232,7 @@ extension AppAgentViewController {
             animation: animated ? .standard : .immediate,
             reason: .collapse
         )
+        chatPanelContainer.isHidden = false
     }
 
     // MARK: 拖拽约束（inputBar delegate 拖拽期间调用）

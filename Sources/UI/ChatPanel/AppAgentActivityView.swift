@@ -46,6 +46,8 @@ final class AppAgentActivityView: UIView {
     private let headerControl = UIControl()
     private let chevronLabel = UILabel()
     private let titleLabel = UILabel()
+    private var waitingTimeline: AppAgentActivityTimeline?
+    private var waitTimer: Timer?
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let bodyStack = UIStackView()
     let detailScrollView = UIScrollView()
@@ -147,6 +149,50 @@ final class AppAgentActivityView: UIView {
         ])
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateWaitTimer()
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                waitingTimeline = nil
+                updateWaitTimer()
+            }
+        }
+    }
+
+    private func updateWaitTimer() {
+        guard window != nil, let waitingTimeline, !isHidden else {
+            waitTimer?.invalidate()
+            waitTimer = nil
+            return
+        }
+        updateTitle(waitingTimeline.headerTitle())
+        guard waitTimer == nil else {
+            return
+        }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                if let timeline = self.waitingTimeline {
+                    self.updateTitle(timeline.headerTitle())
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        waitTimer = timer
+    }
+
+    private func updateTitle(_ title: String) {
+        titleLabel.text = title
+        headerControl.accessibilityLabel = title.isEmpty ? "处理过程" : title
+    }
+
     private func configureDetailLabel(_ label: UILabel) {
         label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         label.textColor = AppAgentAppearance.secondaryText
@@ -189,10 +235,11 @@ final class AppAgentActivityView: UIView {
         chevronLabel.text = expanded ? "▾" : "▸"
         // 产品要求去掉「处理过程」标题：正常完成轮只留放大的三角，失败/工具失败仍给状态文案。
         let title = timeline.headerTitle()
-        titleLabel.text = title
+        updateTitle(title)
+        waitingTimeline = timeline.isRunning && timeline.stage == .requesting ? timeline : nil
+        updateWaitTimer()
         titleLabel.isHidden = title.isEmpty
         titleLabel.textColor = timeline.failedStage == nil ? AppAgentAppearance.secondaryText : .systemRed
-        headerControl.accessibilityLabel = title.isEmpty ? "处理过程" : title
         headerControl.accessibilityValue = expanded ? "已展开" : "已收起"
         headerControl.accessibilityHint = expanded ? "收起过程输出" : "展开过程输出"
         if timeline.isRunning { spinner.startAnimating() } else { spinner.stopAnimating() }

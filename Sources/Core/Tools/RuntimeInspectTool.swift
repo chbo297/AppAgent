@@ -217,7 +217,7 @@ public struct RuntimeInspectTool: ToolProtocol {
         let context = try await HostInspectionAccess.context(
             arguments: arguments, session: session, tool: name,
             isMutation: safetyLevel(for: arguments) != .safe
-        ).presenting(facet == .ui ? .product : .implementation)
+        ).withPerspective(facet == .ui ? .product : .implementation)
         switch op {
         case "ui_hierarchy":
             // 默认只给摘要。全量在真实 app 里几十 KB，一次就能把上下文吃光，

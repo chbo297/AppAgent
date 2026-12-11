@@ -246,7 +246,7 @@ public enum AppAgentDiagnostics {
         lines.append("AppAgentRunLog.isInstalled: \(AppAgentRunLog.shared.isInstalled)")
         lines.append("AppAgentRunLog.directory: \(AppAgentRunLog.shared.directory.path)")
         lines.append("")
-        lines.append("# 模型调用记录")
+        lines.append("# 本进程内存中的模型调用记录（历史进程见 run-logs）")
         lines.append("总数: \(events.count)")
         for kind in ["request", "success", "failure", "retry", "fallback", "info"] {
             let count = events.filter { $0.kind.rawValue == kind }.count
@@ -346,22 +346,7 @@ public enum AppAgentDiagnostics {
             .appendingPathComponent("appagent-diagnostics-\(stamp).zip")
         try? FileManager.default.removeItem(at: dest)
 
-        var coordinatorError: NSError?
-        var copyError: Error?
-        var produced = false
-        NSFileCoordinator().coordinate(
-            readingItemAt: directory, options: .forUploading, error: &coordinatorError
-        ) { temporary in
-            do {
-                try FileManager.default.copyItem(at: temporary, to: dest)
-                produced = true
-            } catch {
-                copyError = error
-            }
-        }
-        if let coordinatorError { throw coordinatorError }
-        if let copyError { throw copyError }
-        guard produced else { throw ExportError.packagingFailed("zip 未生成") }
+        try DirectoryArchive.write(directory, to: dest)
         return dest
     }
 }

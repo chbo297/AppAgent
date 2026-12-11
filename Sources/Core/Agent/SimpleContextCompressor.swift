@@ -248,6 +248,7 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
         keep: Int,
         currentTurnID: Int? = nil,
         allowsImages: Bool = true,
+        resumedImageID: String? = nil,
         sourceMessages: [AIAgentMessage]? = nil
     ) -> [AIAgentMessage] {
         var remaining = max(0, keep)
@@ -259,7 +260,8 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
                 message.role == .user && message.turnID != turnID
             } ?? false
             let content = message.content.map { part -> AIAgentMessage.Content in
-                if case .attachment(let attachment) = part, attachment.image != nil, dropsUserImages || !allowsImages {
+                if case .attachment(let attachment) = part, attachment.image != nil,
+                   !allowsImages || (dropsUserImages && attachment.id != resumedImageID) {
                     modified = true
                     let guidance = allowsImages
                         ? "Use session op=read_image with this ID to view it."
@@ -308,6 +310,31 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
             }
         }
         return result
+    }
+
+    /// Keep tool call/result pairs in history while loading procedural instructions only for the active turn.
+    static func compactingEarlierSkillLoads(_ messages: [AIAgentMessage], currentTurnID: Int) -> [AIAgentMessage] {
+        var loads: [String: String] = [:]
+        return messages.map { message in
+            guard message.turnID != currentTurnID else {
+                return message
+            }
+            var replaced = false
+            let parts = message.content.map { part -> AIAgentMessage.Content in
+                if case .toolUse(let call) = part, call.name == "skill",
+                   call.arguments["op"]?.stringValue == "load", call.arguments["file_path"] == nil,
+                   let name = call.arguments["name"]?.stringValue {
+                    loads[call.id] = name
+                }
+                if case .toolResult(let result) = part, let name = loads.removeValue(forKey: result.toolCallId),
+                   !result.isError {
+                    replaced = true
+                    return .toolResult(.init(toolCallId: result.toolCallId, content: "Loaded skill: " + name + ". Reload if needed."))
+                }
+                return part
+            }
+            return replaced ? replacingContent(of: message, with: parts) : message
+        }
     }
 
     private static func replacingContent(

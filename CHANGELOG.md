@@ -7,12 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0] - Unreleased
 
+### Added
+- 宿主工具可为成功调用提供原生操作行或摘要卡。用户可在原回复中再次执行，操作随会话保存并遵守当前权限。
+- 前台 Workspace 网页可调用 `appAgent.ui.setDisplayState("expanded" | "collapsed")` 并读取执行回执。宿主可按已安装的补丁槽投递生命周期事件。
+- 宿主通过 `setDisplayState` 整体收放 app agent。展开恢复会话面板档位及 Workspace 开关，浏览 Workspace 可单独让出对话面板。
+- Workspace 网页调用 `switchView` 时会校验前台页面与会话绑定。已暂停的页面会收到失败回执。
+- 聊天从发送时起显示阶段图标与模型轮数，等待响应时显示本次请求已等的秒数，执行工具时显示工具名。
+- SDK 提供可编辑的提醒确认卡和本地通知排程。宿主可在用户确认后保存提醒，支持提前提醒及到点再提醒一次。
+- 模型配置页提供 OpenAI、Claude 与自定义接口三种入口，可直接探测和测速，模型列表标明默认与备选。
+- 宿主可通过 AppAgentUIDelegate 限制浮层的屏幕方向。长按语音面板从出现到关闭始终保持打开时的界面方向。
+- Workspace 支持在临时 WebKit 页面中检查交互前后的状态。通用滑动面板支持正文拖动、嵌套滚动和自适应收起高度。
+- Workspace 可在写入首屏时将聊天收成小球。绘制期间，H5 右上角同步显示本轮聊天摘要和实时输出，生成时标题显示「正在生成」和循环的三个点，结束后自动消失。
+- 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
+
 ### Changed
+- SDK 的 SwiftPM 与 EasyBox 接入均使用 Swift 6 语言模式，iOS 最低版本保持 15。宿主命令通知仍同步返回，后台线程提交会得到原有的错误回执。
+- 上下拖动对话面板时，宿主和工作区网页在停稳后收到最终遮挡。重新展开同一会话时复用已有消息行，后台内容变化后再刷新。
+- 输入框获得焦点时显示「发消息...」，空输入框在键盘收起时可长按说话。发送按钮直接提交文字和附件，模型按需调用技能。
+- 普通截图的全屏、局部及所有 scope 均免 SDK 内省授权。scope 仅选择目标，允许混合 SDK/宿主视图与毛玻璃背景像素，统一使用 UIKit 层级渲染；保留 scene、取消、图像与落盘边界，其他工具权限不变。
+- App 暂时失活或切到后台时，Workspace 保留已展开的页面和原生插槽，恢复后继续使用原页面。宿主插槽可在失活时保存交互状态。
+- 切换或关闭会话面板后原任务继续执行。切回后可查看实时进度，停止按钮只控制当前会话。
+- Workspace 开关展开时，实心色块在边框内居中，四边等距。
+- 简答留在对话，多维比较、图解和交互结果优先用会话 Workspace，可使用宿主插槽、H5 或两者组合。成功交付展示的回答在正文左下角显示无圆底的工作区图标，可切回该回答的内容。
+- 启用运行日志后，默认控制台只显示警告和错误，各级日志照常落盘。移除语音手势和快捷操作长按的临时控制台输出。
+- Workspace H5 桥 v4 支持具名插槽命令、能力查询和原生事件订阅。宿主可将选定事件交给所属会话的下一次模型请求。
+- 工作区浮动按钮可拖至系统安全区四边。停靠边和沿边位置随会话及页面快照保存。
+- Workspace 内容写入后立即返回会话回执。前台诊断由查看操作返回，页面动作超时会取消尚在等待的宿主任务。面板遮挡变化继续通知网页，保留有效的触摸区域。
+- Workspace 的 H5 底部面板独立于消息桥实现。预览和已保存页面复用声明式面板及拖动手势，保留自定义页面的手动绑定入口。
+- 宿主开页回执使用布尔字段 `revealHostInterface`，控制台标签为 `HostUIHandoff`。检查结果的产品或实现视角由 `HostInspectionPerspective` 指定，决策卡片入口统一为 `AppAgentDecisionCardController` 和 `showDecisionCard`。
+- 宿主开页工具可通过当前会话的受理回执收起工作区和聊天面板，保留会话内容。
+- 对话提问默认展开「自定义输入」，点整行即可开始输入。切换到预设选项后，本题草稿保留，切回即可续写。修复键盘布局刷新导致编辑焦点和草稿丢失的问题。
 - Workspace v3 支持回复中的「浏览」、模型立即切换和网页 switchView。输入栏收球时保留原对话档位；页面通过 layout 快照获取系统安全区和实时遮挡矩形。
 - 用户上传的图片随会话保存。后续轮次和切换模型后可按附件 ID 重读。
 - 工作区网页打开宿主页面时等宿主受理再收起工作区和输入栏；宿主拒绝时保留当前页面。
 - 对话面板顶栏的会话设置按钮改用横向三点图标。
-- 对话面板旋转时同步更新嵌入面板尺寸、消息列表视口和当前档位的展示高度。键盘与附件输入期间只保留收起和半屏两档，进入输入态时保留当前展示高度。附件切到文字输入后保持可见，待键盘完全展开再用 0.2 秒淡出并收起。附件面板默认最多占可用高度的一半，横屏上拉时功能行渐隐并露出相册标题栏。
+- 对话面板旋转时同步更新嵌入面板尺寸、消息列表视口和当前档位的展示高度。三个档位统一从输入栏底边向上展开。键盘或附件改变输入栏位置时，最小态仍由输入栏完全盖住，半屏展开可用距离的一半，全屏到顶部安全区。面板竖向收起时保持不透明，到达最小态后仍显示拖拽提示条。输入栏默认贴底时，半屏和全屏的消息列表与背景一起铺至窗口底边。附件切到文字输入后保持可见，待键盘完全展开再用 0.2 秒淡出并收起。附件面板默认最多占可用高度的一半，横屏上拉时功能行渐隐并露出相册标题栏。
 - 附件选择面板与对话面板共用宽屏限宽布局，旋转和分屏时照片网格随面板宽度重排。
 - 输入栏收成小球时只有对话面板淡出，工作区不再跟着淡出消失：它按会话数据继续显示，用户点工作区左上角的收起按钮才收起。
   对话面板收起、只剩工作区展开时会话仍在前台，`canAffectHostUI` 随之成立。
@@ -55,11 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   对话列表滚动诊断 `ChatScrollTrace` 改由 `Logger.logsChatScroll` 开启（默认关闭）。
   过程区刷新只走 `runActivity` 通知一条路径，并按 100 ms 合并，思考 token 不再逐个重建整行、重测行高。
 - **Breaking**：宿主入口统一使用名为 `main` 的 `AIAgent.default`。`AIAgentCentral` 保留在 SDK 内部管理未来的多 Agent 注册、创建、查找和删除，当前不向宿主模块开放多 Agent 创建。宿主在首个会话前配置默认实例；Agent 定义和宿主定义共同生效，会话仍可独立创建。
-- Skills 支持首轮摘要和用户显式选择。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
+- Skills 支持首轮摘要。宿主自定义界面可通过 Core 接口指定本轮技能。`session.userInvocableSkills()` 列出可选项，`sendMessage(_:attachments:skillName:)` 提交选中的技能。技能工具按所属 Agent 解析技能目录，正文和单个参考文件分别读取。
 - **Breaking（0.1.0，未发布）**：原生公开 UI 从 `AppAgentOverlay` / `AppAgentViewController` / `AppAgentWorkspace`
-  收口为 `@MainActor AgentUI` / `AgentWorkspaceUI`，不留旧别名；VC/window 为内部实现。`try await AgentUI.start(in:showMode:)`
+  收口为 `@MainActor AgentUI` / `AgentWorkspaceUI`，不留旧别名；VC/window 为内部实现。`try await AgentUI.start(in:displayState:)`
   返回隐藏 UI，默认 Agent / 初始有效 Session 由 Core 复用与准备；会话只读绑定经 `try ui.setSession(session)`
-  校验同 Agent 的精确 active 顶层实例，UI 无 newSession。整套 show/hide 含小球、不停 run / 删数据；隐藏时 setShowMode 不自动显示。
+  校验同 Agent 的精确 active 顶层实例，UI 无 newSession。整套 show/hide 含小球、不停 run / 删数据；隐藏时 setDisplayState 不自动显示。
   quickActions / delegate / navigationAccessory / onNavigationAccessoryTapped / invalidateHostReservedBottomHeight 直接经 ui；
   ui.workspace 默认纯 H5、可选 configure(host:)，isEnabled 只控制 UI，数据仍归 SessionWorkspace；工作区导航独立于宿主导航。
   仅记录破坏性变更，未打 tag 或发布；完整契约见 `docs/UICustomization.md`。
@@ -129,12 +158,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page_navigate / page_scroll，常驻）与 `app_runtime_inspect`（内存对象读取、反射、写属性，debug 组），
   共用一个 provider。看界面的 `ui_hierarchy` / `view_tree` / `view_info` 两边都有：`app_ui` 用产品语言（页面名、
   用途、控件类别与文字，宿主没说明的页面才退回标题或类名），`app_runtime_inspect` 给类名并附页面说明。
-  新增 `HostInspectionContext.presentation`（`.product` / `.implementation`，默认 `.implementation`）和
+  新增 `HostInspectionContext.perspective`（`.product` / `.implementation`，默认 `.implementation`）和
   `HostPageCatalog.describer`（宿主登记页面名与用途，返回 `HostPageDescription`）。
 - 删除 `app_hook_capture`、`HookCaptureStore` 及诊断包里的 `msg-capture/`：桥消息采集口径属于宿主，由宿主自己实现。
 - 决策卡片去掉倒计时，也去掉到时自动跳过：用户不选就一直等，会话保持「等用户选择」挂起。
   删除 `DecisionRequest.countdown` / `clarificationCountdown`。等待改挂在进程级
-  `AppAgentDecisionPresenter.shared` 上，面板只 `attach(_:present:dismiss:)` 负责展示（原
+  `AppAgentDecisionCardController.shared` 上，面板只 `attach(_:showCard:dismiss:)` 负责展示（原
   `init(present:dismiss:)` 删除）。面板被释放或换绑 agent 时请求不再被结清成拒绝，下一个面板 attach
   或切回该会话时重新贴出卡片。
 - 切会话、换绑 agent、释放对话面板不再停掉正在跑的那一轮。之前它们会取消流消费者，取消顺着
@@ -322,6 +351,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - OpenAI Responses 保留工具的可选参数，避免模型补填无关字段并使业务写入失败。
+- 截取刚显示的视图时，若 UIKit 首次未能绘制，会在屏幕更新后对同一视图再试一次，支持带毛玻璃的页面。
+- 修正真机回归用例对沙盒路径、资源目录、聊天面板、页面安全区域和回放失败状态的预期。网页和毛玻璃截图用例等待首次布局或显示提交完成。
+- 修复 GPT-5 系列通过 Chat Completions 发送首条消息时的输出参数错误。上游报告不支持的参数时直接按请求错误处理。
 - 对话面板不再显示运行时事实帧（`--- CONTEXT BEGIN/END ---`）：它排在本轮用户消息之前，
   组装时曾落进上一轮（尤其是被打断、没有回复的那一轮）被当成 agent 正文。现按 `messageType == .context` 跳过。
 - 设置页探查 / 实测结果回来刷新模型列表时，若用户正在拖拽排序，先结束这次拖拽再刷新，

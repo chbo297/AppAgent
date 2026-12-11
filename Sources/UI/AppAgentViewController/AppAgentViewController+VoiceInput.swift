@@ -67,6 +67,16 @@ extension AppAgentViewController {
 
 extension AppAgentViewController: AppAgentVoiceInputCoordinatorDelegate {
     func voiceInput(_ coordinator: AppAgentVoiceInputCoordinator, didBeginAt location: CGPoint) {
+        let scene = viewIfLoaded?.window?.windowScene
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macCatalyst 26.0, *) {
+            voiceInputOrientation = scene?.effectiveGeometry.interfaceOrientation ?? .unknown
+        } else {
+            voiceInputOrientation = scene?.interfaceOrientation ?? .unknown
+        }
+        #else
+        voiceInputOrientation = scene?.interfaceOrientation ?? .unknown
+        #endif
         voiceInputOverlayView.show(startLocation: location, animated: false)
         notifyUIStateChangeIfNeeded(reason: .visibility)
     }
@@ -91,8 +101,11 @@ extension AppAgentViewController: AppAgentVoiceInputCoordinatorDelegate {
     }
 
     func voiceInputDidFinish(_ coordinator: AppAgentVoiceInputCoordinator) {
-        voiceInputOverlayView.hide(animated: true)
-        notifyUIStateChangeIfNeeded(reason: .visibility)
+        let animated = viewIfLoaded?.window?.isHidden == false
+        voiceInputOverlayView.hide(animated: animated) { [weak self] in
+            self?.voiceInputOrientation = nil
+            self?.notifyUIStateChangeIfNeeded(reason: .visibility)
+        }
     }
 }
 

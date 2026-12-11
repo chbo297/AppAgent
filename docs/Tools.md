@@ -4,7 +4,7 @@ AppAgent tools conform to `ToolProtocol`. Tools are registered in `ToolCentral` 
 
 ## Host inspection boundary
 
-`app_runtime_inspect`, `screenshot`, `app_hotfix`, `app_user_defaults` and host
+`app_runtime_inspect`, `app_hotfix`, `app_user_defaults` and host
 resources accessed through `file` default to `scope: "host"`. Omit the parameter
 for normal work.
 `detail: "full"` expands detail, not scope.
@@ -32,9 +32,16 @@ For embedded/custom SDK UI, use `HostInspectionUIKit.markAppAgentOwned(_:)`
 on its root; ordinary UIKit descendants inherit that ownership. Shared helper
 libraries such as BOUIKit are not excluded wholesale.
 
-Screenshots capture one target, not a composite of every window. Limited scopes
-reject mixed-ownership subtrees and backdrop effects whose pixels cannot be
-isolated; choose a safe subtree instead. Hotfix slots retain their original scope
+Screenshots are exempt from SDK inspection approval for every target and scope.
+`target: "app"` selects one window/view using `scope` (host by default) and `path`;
+scope is not a pixel boundary. Mixed App/SDK views, blur and backdrop pixels are
+allowed, with UIKit hierarchy rendering used to preserve their appearance.
+`target: "workspace"` captures this session's visible workspace; `target: "screen"`
+composes the active scene's visible windows. These composite targets do not save
+files. Cancellation, scene binding, image limits and screenshot storage boundaries
+remain enforced; saving still respects readOnly. Special host restrictions use the
+existing explicit `toolExecutionGate`, not a default screenshot approval gate.
+Hotfix slots retain their original scope
 and scene constraints when re-enabled, but never retain approval from an old turn.
 
 Default storage filtering protects SDK preferences, raw sessions, memory/skills
@@ -62,6 +69,33 @@ by `device_info` still includes AppAgent and other SDKs—there is no fabricated
 “SDK-subtracted” value. Public native provider APIs are trusted integration APIs,
 not substitutes for the tool authorization path.
 
+## Files in assistant replies
+
+Use `file.list` to page through a resource directory. It returns 20 entries by
+default, accepts a one-based `offset` and a `limit`, and returns `next_offset`
+when another page exists. For timestamp-prefixed names, `order: "name_desc"`
+lists the newest first. `file.search` accepts either a directory or a single file.
+
+On iOS, `host://sandbox/` addresses the app data container, including Documents,
+Library and tmp. To deliver generated text, write it using `file.write` first.
+Then call `file` with `op="export"` and `uri="agent://workspace/report.text"`.
+For a ZIP of that file, keep the same verified `uri` and add `archive: true`.
+Use `uris` only when the user explicitly requests multiple items, listing only
+the verified selections. Directories and batches always produce a ZIP.
+Use `name` to choose the delivered file name.
+
+Export copies original bytes into session storage. Each source and directory entry
+must resolve within the resource and the iOS data container. The file system must
+permit the read. There is currently no additional sensitive-file filter for export.
+Normal file operations retain their existing scope rules.
+
+A host tool can return `try session.exportFile(data: encoded, named: "state.json")`
+or `try session.exportFile(at: temporaryURL)`. Its tool result records an attachment
+with the current turn and sends a short receipt to the model. The chat displays a
+file card or an image thumbnail. File taps open the system share sheet. Image taps
+open the full-screen image viewer, with pinch to zoom and an action to share the original file. Archives and restored sessions retain these
+files. Merged sessions own independent copies.
+
 ## Opening a product entry
 
 Call `open_entry` with `{}` to discover entries. `available_entries` lists each
@@ -74,6 +108,12 @@ when the object is omitted. Nested objects, arrays and scalars retain their JSON
 On acceptance the tool returns `success: true`, `submitted: true` and
 `completion: "unconfirmed"`. Check host state before retrying. The provider throws
 if it cannot accept the request. Pending presentation alone is no reason to retry.
+
+## Actions in a chat reply
+
+A tool can implement `chatAction(for:)` to offer a native button for specific repeatable arguments. An `AppEntryOpeningProvider` can opt in through `chatAction(for:parameters:)`. Use a short verb and object for the title. A subtitle or optional thumbnail asset in the host application adds a summary. Return nil for discovery, intermediate work, one-time mutations, and calls that may require the user to choose a different target.
+
+The SDK keeps the last eligible successful call with the turn, including its namespaced tool name and executable arguments. Restoring history only renders it. A tap rechecks the installed tool, host declaration, permissions and execution policy before running it without a model request. The host decides whether a parameter refers to a fixed object or a value such as the current location.
 
 ## ToolProtocol
 
@@ -346,10 +386,12 @@ carries a compact index of model-invocable skills (up to 4 KiB). The model can
 load a matching name directly or use `catalog` and `list` to browse further.
 Read a single reference with `skill(op: "load", name: ..., file_path: ...)`.
 
-Use `await session.userInvocableSkills()` for a skill picker and pass its selected
-name to `session.sendMessage("Summarize these notes", skillName: "summarize")`.
-In the UIKit composer, enter the request or add an attachment, then long-press
-Send and choose the skill. A tap sends the draft normally.
+The UIKit composer sends the draft and attachments directly. The model chooses
+whether to load a skill for the request.
+
+Hosts that provide their own skill picker can list choices with
+`await session.userInvocableSkills()` and pass the selected name to
+`session.sendMessage("Summarize these notes", skillName: "summarize")`.
 The first request and any tool continuations in that turn receive the instructions
 as user-role context. An unavailable selection ends the turn with an error before
 the model request.

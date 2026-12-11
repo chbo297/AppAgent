@@ -109,6 +109,10 @@ struct HostTool: ToolProtocol {
         base.waitsForUser
     }
 
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+        base.chatAction(for: arguments)
+    }
+
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         base.safetyLevel(for: arguments)
     }

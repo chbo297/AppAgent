@@ -68,6 +68,36 @@ final class ChatMessageAssemblerTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testRestoredReplyKeepsItsActionAndCellReuseDoesNotTriggerIt() throws {
+        let input = [user("附近美食", turn: 1)]
+        let action = ChatAction(toolName: "host_search", arguments: ["query": .string("美食")],
+                                presentation: ChatActionPresentation(title: "再次搜索", subtitle: "美食"))
+        var turn = record(turn: 1, stage: .finished, outcome: .empty)
+        turn.chatAction = action
+        let reply = try XCTUnwrap(ChatMessageAssembler.assemble(input, turnRecords: records([turn])).last)
+        XCTAssertEqual(reply.chatAction, action)
+        XCTAssertTrue(reply.text.isEmpty)
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        var taps = 0
+        cell.onChatAction = {
+            taps += 1
+        }
+        cell.configure(with: reply)
+        cell.configure(with: reply)
+        XCTAssertEqual(taps, 0)
+        let button = try XCTUnwrap(cell.actionButton)
+        XCTAssertEqual(button.configuration?.subtitle, "美食")
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(taps, 1)
+        cell.setChatActionAvailable(false)
+        XCTAssertFalse(button.isEnabled)
+        cell.prepareForReuse()
+        cell.configure(with: ChatMessage(role: .assistant, text: "完成"))
+        XCTAssertNil(cell.actionButton)
+        XCTAssertEqual(taps, 1)
+    }
+
     /// 工具结果在 wire 上是 user 角色，但绝不能渲染成用户气泡。
     func testToolResultsNeverBecomeUserBubbles() {
         let messages: [AIAgentMessage] = [

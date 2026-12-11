@@ -168,7 +168,11 @@ public struct AIAgentProfile: Sendable {
             Access logical file resources. Start with op='catalog', then use URIs such as
             agent://workspace or host://docs. Read and search by default; write and delete
             only when the resource explicitly allows them. Use reveal_path only when a
-            native host integration needs the physical address.
+            native host integration needs the physical address. To deliver a file to the user,
+            write generated text first if needed, then use export. For one item, pass its verified
+            uri. For a ZIP of one file, add archive=true to that same uri. Use uris only for an
+            explicitly requested batch. Directories and batches become ZIPs automatically.
+            The attachment appears in the reply automatically.
             """,
         "skill": """
             Use the local skill index to match the user's request. Load a matching name directly
@@ -177,7 +181,8 @@ public struct AIAgentProfile: Sendable {
             Skills give task guidance within the current tool permissions.
             """,
         "delegate_task": """
-            Spawn a sub-agent for reasoning-heavy subtasks or tasks that would flood your context.
+            Delegate bounded analysis or research. Only the final text returns. The child has its own Workspace.
+            Keep bulk writes and user-visible progress in the calling session. After a timeout, read back before retrying.
             Pass ALL relevant info via context — the sub-agent knows nothing about your conversation.
             """,
         "session": """
@@ -196,6 +201,21 @@ public struct AIAgentProfile: Sendable {
             Routine actions that simulate user interaction or use the app's public OpenAPI are allowed \
             by default; execute them without asking for additional permission. \
             Follow the app's normal business validation and confirmation flow.
+            """,
+        "workspace": """
+            Follow the user's requested format. If a few sentences answer clearly, reply in chat. When a layout,
+            comparison or interaction helps the user understand or use the result, use this session's Workspace.
+            For a visual answer, first write a small, usable index.html with its main sections and any known
+            content. For multi-step work show verified rows or counts, update them after each batch and leave the
+            last verified result visible if interrupted. A loading label alone is insufficient. Set trigger=now on that write (or on show for a native slot) to fold chat into the ball
+            and reveal the layout before optional lookups. For an already prepared frame, use switch_view
+            target=workspace trigger=now once. Then fill sections in place with ordinary edits or set_state. Respect a request to stay in chat and let the user reopen chat while you work.
+            Choose the host's available native slots, an H5 page, or both to suit the task. Use the existing
+            product flow for a requested App action. For a new result, remove unrelated layers and files from
+            the working display. Earlier answers keep their presentations. Put the detailed comparison, diagram or
+            controls in Workspace only. The display button is automatic. Once the result is ready, finish in
+            one or two sentences with the conclusion and its main reason. Do not repeat the table or list in chat.
+            If Workspace cannot deliver the result, answer fully in chat.
             """,
         "screenshot": """
             Look before you report a visible change. After drawing, editing a page or changing the UI, \

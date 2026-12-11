@@ -10,7 +10,7 @@ import UIKit
 /// 会话内容的容器：铺满对话界面，放在输入栏之下，里面从下到上是工作区容器和对话面板容器。
 ///
 /// 对话面板和工作区都属于当前会话，但各自显隐：面板有自己的三档，输入栏收成小球时只有面板淡出
-/// （`AppAgentChatPanelContainerView`）；工作区按会话数据显示或隐藏，不随小球收起，用户点它的收起按钮才收。
+/// （`AppAgentChatPanelContainerView`）；整体收球时撤下工作区，展开后按会话的显示开关恢复。
 /// 容器自身不改透明度，空白处命中穿透到宿主。
 final class AppAgentSessionContainerView: UIView {
     private weak var workspaceView: UIView?

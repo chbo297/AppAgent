@@ -7,7 +7,7 @@ import XCTest
 final class AppAgentQuickActionsCustomizationTests: XCTestCase {
     private func controller() -> AppAgentViewController {
         let controller = AppAgentViewController()
-        controller.registersDecisionPresenter = false
+        controller.registersDecisionCardController = false
         controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         controller.view.layoutIfNeeded()
         controller.inputBar.setInputBarFrame(CGRect(x: 326, y: 740, width: 56, height: 56), animation: .immediate)
@@ -49,6 +49,7 @@ final class AppAgentQuickActionsCustomizationTests: XCTestCase {
 
     func testSelectionDismissesBeforeCallbackAndCancelDoesNotCall() throws {
         let controller = controller()
+        let restingShadow = controller.inputBar.layer.shadowOpacity
         var received: [Date] = []
         controller.quickActions = [AppAgentQuickAction(
             title: "入口",
@@ -57,11 +58,12 @@ final class AppAgentQuickActionsCustomizationTests: XCTestCase {
             },
             handler: { [weak controller] date in
                 XCTAssertNil(controller?.quickActionsView)
-                XCTAssertEqual(controller?.inputBar.layer.borderWidth, 1)
+                XCTAssertEqual(controller?.inputBar.layer.shadowOpacity, restingShadow)
                 received.append(date)
             }
         )]
         controller.showQuickActions(animated: false)
+        XCTAssertEqual(controller.inputBar.layer.shadowOpacity, 0)
         let layout = try XCTUnwrap(controller.quickActionsView?.layout)
         let point = CGPoint(x: layout.cardFrame.midX, y: layout.cardFrame.minY + layout.rowFrame(at: 1).midY)
         let before = Date()

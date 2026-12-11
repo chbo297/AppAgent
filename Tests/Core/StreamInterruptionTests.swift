@@ -158,6 +158,19 @@ final class StreamInterruptionTests: XCTestCase {
 
     // MARK: - 看门狗本身
 
+    func testNetworkRequestHasBoundedTimeForBufferedContent() {
+        var snapshot = StreamIdleGuard.Activity.Snapshot()
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 25)
+        snapshot.networkStarted = true
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        snapshot.lastLineAt = Date()
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        snapshot.firstContentAt = snapshot.startedAt.addingTimeInterval(2)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 25)
+        snapshot.firstContentAt = snapshot.startedAt.addingTimeInterval(32)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 64)
+    }
+
     func testIdleGuardTurnsSilenceIntoStreamStalled() async throws {
         let upstreamCancelled = Locked(wrappedValue: false)
         let upstream = AsyncThrowingStream<Int, Error> { continuation in
@@ -200,6 +213,44 @@ final class StreamInterruptionTests: XCTestCase {
             received.append(value)
         }
         XCTAssertEqual(received, [1, 2, 3, 4, 5], "每 60ms 有进展就不该被 500ms 的上界误杀")
+    }
+
+    func testToolArgumentFramesAreProgressBeforeTheToolCallIsComplete() async throws {
+        let activity = StreamIdleGuard.Activity()
+        let upstream = AsyncThrowingStream<ProviderStreamEvent, Error> { continuation in
+            Task {
+                do {
+                    try await StreamIdleGuard.Activity.$current.withValue(activity) {
+                        let trace = ProviderWireTrace(requestID: "arguments", apiProtocol: .openaiCompletions, secrets: [])
+                        var decoder = ProviderSSEStreamDecoder(apiProtocol: .openaiCompletions, trace: trace)
+                        for fragment in ["{", "\"a\"", ":", "1", "}"] {
+                            let call: [String: Any] = ["index": 0, "function": ["name": "test", "arguments": fragment]]
+                            let chunk = ["choices": [["delta": ["tool_calls": [call]]]]]
+                            let data = try JSONSerialization.data(withJSONObject: chunk)
+                            _ = try decoder.processLine("data: " + String(decoding: data, as: UTF8.self))
+                            XCTAssertTrue(try decoder.processLine("").isEmpty)
+                            try await Task.sleep(nanoseconds: 90_000_000)
+                        }
+                        _ = try decoder.processLine(#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
+                        for event in try decoder.finish() {
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+        var names: [String] = []
+        for try await event in StreamIdleGuard.wrap(upstream, idleLimit: 0.30, activity: activity) {
+            if case .toolCall(let call) = event {
+                names.append(call.name)
+            }
+        }
+        XCTAssertEqual(names, ["test"])
+        XCTAssertNotNil(activity.state.wrappedValue.lastLineAt)
+        XCTAssertNotNil(activity.state.wrappedValue.lastEventAt)
     }
 
     func testIdleGuardDisabledWhenLimitIsNotPositive() async throws {

@@ -15,6 +15,9 @@ public protocol AppEntryOpeningProvider: Sendable {
     /// List all openable entries (so the LLM knows what's available).
     func availableEntries() async -> [AppEntry]
 
+    /// Opt individual entries and parameter combinations into manual reopening.
+    func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation?
+
     /// Submit a request to open a specific entry.
     ///
     /// A normal return means the host accepted/submitted the request. It does not
@@ -23,6 +26,12 @@ public protocol AppEntryOpeningProvider: Sendable {
     /// throw solely because presentation is pending or its completion is unknown;
     /// reporting failure at that point can cause a duplicate request on retry.
     func openEntry(entryKey: String, parameters: [String: JSONValue]) async throws
+}
+
+extension AppEntryOpeningProvider {
+    public func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation? {
+        nil
+    }
 }
 
 /// Describes an openable product entry within the host app.

@@ -95,11 +95,21 @@ public enum ChatMessageAssembler {
             // ② 带阶段信息的一轮（指示条要有地方挂）；
             // ③ 失败的一轮（得让人看见卡在哪一步）。
             let hasStageInfo = timeline.stage != nil || timeline.failedStage != nil
-            guard !text.isEmpty || !timeline.isEmpty || isStreamingTurn || hasStageInfo else { continue }
+            let action: ChatAction?
+            switch record?.outcome {
+            case .answered, .empty:
+                action = record?.chatAction
+            default:
+                action = nil
+            }
+            let hasAttachments = action != nil || !turn.files.isEmpty || !turn.assistantImages.isEmpty
+            guard !text.isEmpty || hasAttachments || !timeline.isEmpty || isStreamingTurn || hasStageInfo else {
+                continue
+            }
 
             // 已经结束、却既没正文也没过程的一轮：按终局给一句占位，否则界面上是彻底的
             // 静默（模型回了空内容 / 说要调工具却没给调用 / 用户按了停止，都会长这样）。
-            if text.isEmpty, !isStreamingTurn {
+            if text.isEmpty, !hasAttachments, record?.workspacePresentation == nil, !isStreamingTurn {
                 text = placeholder(for: record?.outcome, hasActivity: !timeline.isEmpty) ?? text
             }
 
@@ -142,9 +152,15 @@ public enum ChatMessageAssembler {
                 // 或本轮结束就自动折叠成一行摘要，除非用户自己点开过。
                 isActivityExpanded: !collapsedTurnIDs.contains(turn.key)
                     && (autoExpandWhileStreaming || expandedTurnIDs.contains(turn.key)),
-                suppressResolvedActivity: suppressResolved
+                suppressResolvedActivity: suppressResolved,
+                attachments: turn.assistantImages
             )
-            reply.offersWorkspace = isAnsweredTurn && record?.offersWorkspace == true
+            reply.chatAction = action
+            reply.files = turn.files
+            reply.reminderIDs = record?.reminderIDs ?? []
+            if isAnsweredTurn, record?.offersWorkspace == true {
+                reply.workspaceRunID = record?.runID
+            }
             out.append(reply)
         }
 
@@ -159,6 +175,7 @@ public enum ChatMessageAssembler {
     /// 两条路径的口径因此不可能各说各话。
     static func apply(_ record: AIAgentTurnRecord?, to timeline: inout AppAgentActivityTimeline) {
         guard let record = record else { return }
+        timeline.requestStartedAt = record.requestStartedAt
         timeline.setStage(record.stage)
         for (index, text) in (record.notices ?? []).enumerated() {
             timeline.appendNotice(text, index: index)
@@ -204,6 +221,8 @@ public enum ChatMessageAssembler {
     struct Turn {
         var key: Int
         var userText: String?
+        var files: [ChatFile] = []
+        var assistantImages: [AIAgentMessage.Attachment] = []
         /// 用户随提问附带的图片 / 文件，跟着用户气泡展示。
         var userAttachments: [AIAgentMessage.Attachment] = []
         /// agent 在工具调用前的中间发言（属于过程，不是最终答案）。
@@ -223,7 +242,7 @@ public enum ChatMessageAssembler {
 
         var isEmpty: Bool {
             userText == nil && interimTexts.isEmpty && finalText.isEmpty
-                && activityContents.isEmpty
+                && activityContents.isEmpty && assistantImages.isEmpty
         }
     }
 
@@ -297,11 +316,18 @@ public enum ChatMessageAssembler {
                     // 直接覆盖会丢正文，所以按段落接起来。
                     turn.finalText += "\n\n" + text
                 }
-            case .toolUse, .toolResult:
+            case .toolResult(let result):
+                if let file = result.file {
+                    turn.files.append(file)
+                }
                 turn.activityContents.append(("\(message.id)-\(index)", content))
-            case .hostContext, .attachment:
-                // 宿主状态/事件消息只进模型的逻辑历史，**不进展示层**：既不是用户气泡，
-                // 也不是过程明细。用户附件随用户气泡展示（见 `group`），不会走到这里。
+            case .toolUse:
+                turn.activityContents.append(("\(message.id)-\(index)", content))
+            case .attachment(let attachment):
+                if message.role == .assistant, attachment.kind == .image {
+                    turn.assistantImages.append(attachment)
+                }
+            case .hostContext:
                 break
             }
         }
@@ -374,6 +400,8 @@ public enum ChatMessageAssembler {
         case .text(let text): return text
         case .json(let value): return jsonText(value)
         case .error(let message): return message
+        case .file:
+            return output.stringValue
         case .image(let image): return "🖼 \(image.caption)"
         }
     }

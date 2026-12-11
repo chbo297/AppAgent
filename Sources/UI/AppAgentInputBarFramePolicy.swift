@@ -55,7 +55,7 @@ enum AppAgentInputBarFramePolicy {
         let storedCollapsedPlacement: CGPoint?
 
         /// 展开态此刻要让出的宿主预留高度（≥ 0），叠加在系统安全区之上、不属于安全区；
-        /// 由控制器按对话面板收起进度折算（peek 让满、half 及以上为 0）。键盘避让时不叠加。
+        /// 各面板档位使用同一高度。键盘避让时不叠加。
         var hostReservedBottomLift: CGFloat = 0
 
         /// 展开态的完整高度（输入栏按草稿行数给出，单行即 `barHeight`）。

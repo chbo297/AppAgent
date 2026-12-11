@@ -36,7 +36,7 @@ public enum HostPageCatalog {
     }
 }
 
-/// 运行时内省输出里页面和视图的称呼，按 `HostInspectionContext.presentation` 区分。
+/// 运行时内省输出里页面和视图的称呼，按 `HostInspectionContext.perspective` 区分。
 @MainActor
 enum HostUINaming {
 
@@ -44,7 +44,7 @@ enum HostUINaming {
     static func page(_ controller: UIViewController, context: HostInspectionContext) -> String {
         let className = String(describing: type(of: controller))
         let description = HostPageCatalog.description(of: controller)
-        switch context.presentation {
+        switch context.perspective {
         case .implementation:
             guard let description else {
                 return className
@@ -71,7 +71,7 @@ enum HostUINaming {
     /// 没有任何文字的宿主自定义视图才带类名。implementation 用类名。
     static func view(_ view: UIView, context: HostInspectionContext) -> String {
         let className = String(describing: type(of: view))
-        guard context.presentation == .product else {
+        guard context.perspective == .product else {
             return className
         }
         let role = role(of: view, className: className)

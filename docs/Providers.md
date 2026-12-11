@@ -81,7 +81,10 @@ that marker: hosts may import legacy defaults only when it is false, never merel
 configuration is unusable. Successful changes emit `didChangeNotification` without credentials or
 other `userInfo`; observers should reload the store.
 
-The settings page displays the saved URL, masked API key and selected models. “Clear model
+The settings page offers OpenAI (Responses), Claude (Anthropic Messages), and a custom endpoint.
+The official presets supply the URL. A custom endpoint keeps its URL, host headers, model capabilities,
+token limits and fallback order. Each service has its own draft while the editor is open.
+Save publishes the selected service through the same single-endpoint store used by hosts. “Clear model
 configuration” requires confirmation and invalidates discovery and availability probes. Its existing
 `onSave` callback fires only after successful persistence, including an **empty** settings value for
 clear. Always apply that value; filtering the callback by `isUsable` would leave the runtime configured:
@@ -303,9 +306,11 @@ Both paths post a user-visible notice on the turn (`AIAgentEvent.notice`, persis
 `AIAgentTurnRecord.notices`). Retry and fallback discard the failed attempt's partial text and
 unexecuted calls before sending the next request.
 
-### Output limit (`max_tokens`)
+### Output limit
 
-`max_tokens` caps one response, not the conversation. When a response stops with `.maxTokens`:
+AppAgent caps each response using the configured output budget. Anthropic Messages uses `max_tokens`,
+OpenAI Responses uses `max_output_tokens`, and Chat Completions uses `max_completion_tokens` for
+GPT-5 models and `max_tokens` for other compatible models. When a response stops with `.maxTokens`:
 
 - Complete tool calls received before the cut are executed normally; half-written ones are
   discarded by the mapper and reported as `.discardedToolCall(name:)`, so the resume note can
@@ -318,5 +323,5 @@ unexecuted calls before sending the next request.
   thinking) stop early. The turn then finishes with the text so far and a notice. Continuations
   are joined directly, dropping a 2–40 character overlap at the seam.
 
-Measured through an OpenAI-compatible gateway (2026-11): `gpt-5.6-sol` and the Claude models ignore `max_tokens`; GLM, Kimi,
-MiniMax and DeepSeek honor it.
+On the tested OpenAI-compatible gateway, GLM, Kimi, MiniMax and DeepSeek honored `max_tokens`.
+The gateway rejected that field for `gpt-5.6-sol` with HTTP 400 and `unsupported_parameter`.

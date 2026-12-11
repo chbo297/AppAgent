@@ -121,6 +121,28 @@ final class PromptCachingConfigurationTests: XCTestCase {
         }
     }
 
+    func testChatCompletionsOutputLimitMatchesModelFamily() async throws {
+        let cases = [
+            ("gpt-5.6-sol", "max_completion_tokens"),
+            ("openai/gpt-5-mini", "max_completion_tokens"),
+            ("GLM-5.4", "max_tokens")
+        ]
+        for (model, expectedKey) in cases {
+            let settings = AppAgentEndpointSettings(
+                baseURL: "https://prompt-caching-config.invalid/v1",
+                apiKey: "synthetic-test-key",
+                enabledModels: [.init(modelId: model, apiProtocol: .openaiCompletions)],
+                maxTokens: 777
+            )
+            let provider = try XCTUnwrap(settings.makeProviders().first?.provider)
+            let body = try await requestBody(provider: provider, modelId: model)
+            XCTAssertEqual(body[expectedKey] as? Int, 777, model)
+            XCTAssertEqual(body.keys.filter { key in
+                ["max_tokens", "max_completion_tokens"].contains(key)
+            }.count, 1, model)
+        }
+    }
+
     func testCapabilityDoesNotChangeOtherProtocols() async throws {
         for apiProtocol: APIProtocol in [.anthropicMessages, .openaiCompletions] {
             let provider = EndpointProviderFactory.makeProvider(

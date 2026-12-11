@@ -28,6 +28,47 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.pendingDecisions[backgroundSession.id]?.count, 1)
     }
 
+    func testKeyboardLayoutPreservesPendingAnswerUntilSubmission() async throws {
+        let demo = await AppAgentFailureDemo.make()
+        let controller = AppAgentViewController()
+        controller.agent = demo.agent
+        controller.switchSession(to: demo.session.id)
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+
+        let question = DecisionRequest.clarification(question: "怎么去？", choices: ["步行"])
+        var answers: [DecisionOutcome] = []
+        for _ in 0..<2 {
+            XCTAssertTrue(controller.enqueueDecision(
+                question, sessionId: demo.session.id, requestId: UUID()
+            ) { answer in
+                answers.append(answer)
+            })
+        }
+        let card = controller.chatPanelView.decisionCard
+        let scroll = try XCTUnwrap(card.subviews.compactMap { view in
+            view as? UIScrollView
+        }.first)
+        let editor = try XCTUnwrap(scroll.subviews.compactMap { view in
+            view as? UITextView
+        }.first)
+        let submit = try XCTUnwrap(card.subviews.first { view in
+            view.accessibilityIdentifier == "appagent.decision.confirm"
+        } as? UIButton)
+
+        editor.text = "骑车"
+        card.textViewDidChange(editor)
+        controller.layoutInputBar(reason: .keyboard)
+        XCTAssertEqual(editor.text, "骑车")
+        XCTAssertTrue(submit.isEnabled)
+        try invokeRegisteredAction(submit)
+        XCTAssertEqual(answers, [.answer("骑车")])
+        XCTAssertFalse(card.isHidden)
+        XCTAssertEqual(editor.text, "")
+        XCTAssertFalse(submit.isEnabled)
+    }
+
     func testNewSessionCompletionDoesNotSwitchReboundAgent() async throws {
         let own = await AppAgentFailureDemo.make()
         let replacement = await AppAgentFailureDemo.make()
@@ -44,6 +85,73 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         XCTAssertEqual(own.agent.allSessions.count, 2)
         XCTAssertTrue(controller.currentSession === replacement.session,
                       "旧 agent 的新建结果不能把换绑后的面板切回去")
+    }
+
+    func testAutoRevealRestoresWaitingRoundWithoutAnotherModelEvent() async throws {
+        let demo = await AppAgentFailureDemo.make(stepDelay: 10_000_000_000)
+        await demo.prepare(.firstRequest)
+        let controller = AppAgentViewController()
+        controller.agent = demo.agent
+        controller.switchSession(to: demo.session.id)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            demo.session.cancel()
+        }
+        controller.view.layoutIfNeeded()
+        controller.setChatPanelDetent(.peek, animated: false)
+        XCTAssertTrue(controller.chatPanelCoordinator.isFullyCollapsed)
+
+        // 隔离动画期间错过全部阶段通知的情况。模拟模型保持静默，展开只能从执行记录恢复。
+        demo.session.uiState.onChange = nil
+        controller.sendMessage(text: "等待模型")
+        let placeholder = try XCTUnwrap(controller.chatMessages.last?.activity)
+        XCTAssertTrue(placeholder.showsStageStrip)
+        XCTAssertEqual(placeholder.headerTitle(), "第 1 轮 · 准备请求…")
+        for _ in 0..<200 {
+            if controller.chatMessages.last?.activity?.stage == .requesting {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(controller.chatPanelCoordinator.currentDetent, .half)
+        let waiting = try XCTUnwrap(controller.chatMessages.last?.activity)
+        XCTAssertEqual(waiting.stage, .requesting)
+        XCTAssertNotNil(waiting.requestStartedAt)
+        XCTAssertTrue(waiting.showsStageStrip)
+        XCTAssertEqual(demo.provider.requestCount, 1)
+
+        func waitingLabel(in view: UIView) -> UILabel? {
+            if let label = view as? UILabel, label.text?.hasPrefix("第 1 轮 · 等待模型响应") == true {
+                return label
+            }
+            return view.subviews.lazy.compactMap {
+                waitingLabel(in: $0)
+            }.first
+        }
+        let label = try XCTUnwrap(waitingLabel(in: controller.chatPanelView))
+        XCTAssertNotNil(label.window)
+        func containsRequestIcon(_ view: UIView) -> Bool {
+            guard !view.isHidden else {
+                return false
+            }
+            if view.accessibilityIdentifier == "appagent.runStage.requesting" {
+                return true
+            }
+            return view.subviews.contains(where: containsRequestIcon)
+        }
+        XCTAssertTrue(containsRequestIcon(controller.chatPanelView))
+        let initial = label.text
+        for _ in 0..<30 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            if label.text != initial {
+                break
+            }
+        }
+        XCTAssertNotEqual(label.text, initial)
+        XCTAssertEqual(demo.provider.requestCount, 1)
     }
 
     func testReleasingChatDuringRequestDoesNotRetainController() async throws {
@@ -64,7 +172,7 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         XCTAssertGreaterThan(demo.provider.requestCount, 0)
         controller = nil
         XCTAssertNil(weakController.value, "等待流事件的消费者不能强持有面板")
-        XCTAssertFalse(consumer.isCancelled, "面板释放不能顺带取消这一轮")
+        XCTAssertTrue(consumer.isCancelled, "面板释放即结束观察")
         XCTAssertTrue(demo.session.isRunning, "面板释放后会话继续跑")
         demo.session.cancel()
         await consumer.value
@@ -100,7 +208,7 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         XCTAssertTrue(controller.pendingDecisions.isEmpty)
         XCTAssertTrue(controller.chatPanelView.decisionCard.isHidden)
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertGreaterThan(controller.decisionPresenter.pendingCount, 0, "换绑后请求必须继续等用户")
+        XCTAssertGreaterThan(controller.decisionCardController.pendingCount, 0, "换绑后请求必须继续等用户")
 
         controller.agent = own.agent
         controller.switchSession(to: own.session.id)
@@ -128,7 +236,7 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
 
         controller.agent = replacement.agent
         XCTAssertNil(demo.session.uiState.onChange)
-        XCTAssertFalse(consumer.isCancelled, "换绑只是不再展示，不能停掉旧会话的这一轮")
+        XCTAssertTrue(consumer.isCancelled, "换绑应立即解除旧订阅")
         XCTAssertTrue(demo.session.isRunning)
         XCTAssertNil(controller.currentStreamTask)
         controller.switchSession(to: replacement.session.id)

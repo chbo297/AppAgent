@@ -81,6 +81,12 @@ final class TurnJournal: @unchecked Sendable {
 
     var turnID: Int? { lock.read { _turnID } }
 
+    func attachChatAction(_ action: ChatAction) {
+        if let turnID {
+            session?.attachChatAction(action, turnID: turnID, runID: runID)
+        }
+    }
+
     func attach(agent: AIAgent) {
         lock.writeSync { _agent = agent }
     }
@@ -131,8 +137,9 @@ final class TurnJournal: @unchecked Sendable {
     /// 阶段信息对已被抢占的 run 没有意义，而终局必须留下交代。
     func advanceStage(_ stage: AIAgentRunStage) {
         guard let session, let turnID, isActive() else { return }
-        session.uiState.setRunStage(stage)
-        session.advanceTurnStage(turnID: turnID, stage: stage, runID: runID)
+        session.advanceTurnStage(turnID: turnID, stage: stage,
+                                 requestStartedAt: stage == .requesting ? Date() : nil, runID: runID)
+        session.uiState.setRunStage(stage, newRequest: stage == .requesting)
         persist(session, false)
     }
 
@@ -160,6 +167,7 @@ final class TurnJournal: @unchecked Sendable {
         }
         session.appendTurnNotice(turnID: turnID, text: text, runID: runID)
         persist(session, false)
+        session.uiState.notifyChange(SessionUIState.runActivityKey)
         continuation.yield(.notice(text))
     }
 

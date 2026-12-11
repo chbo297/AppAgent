@@ -17,7 +17,7 @@ final class AppAgentFailureDemoViewController: UIViewController {
             title: "关闭", style: .plain, target: self, action: #selector(close)
         )
         setPlaybackButton(running: true)
-        chat.registersDecisionPresenter = false
+        chat.registersDecisionCardController = false
         addChild(chat)
         chat.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(chat.view)

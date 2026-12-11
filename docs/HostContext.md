@@ -160,7 +160,7 @@ Manifest 描述“App 固有地具备什么能力”，不描述某一时刻的�
 
 ```json
 {
-  "pageId": "poi_detail",
+  "pageKind": "poi_detail",
   "productName": "地点详情页",
   "aliases": [
     "内容详情",
@@ -185,13 +185,13 @@ Manifest 描述“App 固有地具备什么能力”，不描述某一时刻的�
 
 每个页面需要同时保存：
 
-- `pageId`：产品定义的稳定标准名称。
+- `pageKind`：产品定义的业务页面类型。同类型的多个页面实例共享该值。
 - `productName`：给人和模型看的通俗名称。
 - `aliases`：产品、运营或用户可能使用的其他叫法。
 - `className`：代码中的类名。
 - `entryKey`：稳定的产品功能入口。一个入口可以打开一个页面，也可以启动多页面流程。
 
-不能直接使用类名作为产品页面 ID。类名可能因为代码重构变化，而产品页面的语义身份应该保持稳定。
+登记产品页面时使用稳定的业务类型名。宿主可以为未登记的控制器提供带前缀的具体类型，例如 `class:<运行时类名>`。业务对象标识随页面数据提供；类型匹配无需分配页面实例 ID。
 
 ### 4.3 Manifest 的生成方式
 
@@ -358,7 +358,7 @@ manifestSchemaVersion = 2
 ```text
 help      返回工具自身和可用查询方式
 list      返回能力、页面和工具的紧凑索引
-describe  根据 capabilityId、pageId 或 toolName 返回详细契约
+describe  根据 capabilityId、pageKind 或 toolName 返回详细契约
 ```
 
 详细实现文档仍然由按需文档系统提供。`app_discover` 的返回值应包含：
@@ -635,13 +635,13 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
   "page": {
     "stack": [
       {
-        "pageId": "map_home",
+        "pageKind": "home",
       "productName": "宿主首页",
         "className": "ExampleMainPage",
         "entryKey": "home"
       },
       {
-        "pageId": "poi_detail",
+        "pageKind": "poi_detail",
         "productName": "地点详情页",
         "className": "ExampleDetailPage",
         "entryKey": "place/detail"
@@ -659,7 +659,7 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
 ```json
 {
   "current": {
-    "pageId": "poi_detail",
+    "pageKind": "poi_detail",
     "productName": "地点详情页",
     "aliases": [
       "内容详情",
@@ -750,7 +750,7 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
     },
     {
       "type": "open_page",
-      "pageId": "poi_detail"
+      "pageKind": "poi_detail"
     }
   ]
 }
@@ -775,7 +775,7 @@ workspaces    = ws_1 可见 v3 12KB; ws_2 隐藏 v1 3KB
 ```json
 {
   "current": {
-    "pageId": "module_web",
+    "pageKind": "web",
     "className": "ModuleWebViewPage",
     "web": {
       "url": "https://example.invalid/page",
@@ -1285,7 +1285,7 @@ await session.removeHostStateProvider()
   它只随完整状态发给模型。
 - **事件**不是状态，比对不出来，由 `postEvent` 告诉 SDK，随下一帧发出、只发一次。
   自己实现来源的宿主可以调 `session.hostStateReporter.post(_:)`。
-- **`app_state` 工具**读的也是这个来源（`AppStateTool()`），宿主不用再实现第二个接口。
+- 无参 `app_state()` 从同一来源读取摘要。宿主可用 `AppStateTool(queryProvider:)` 注册只读字段及查询参数；按需查询返回结构化结果，自动上下文仍只发送摘要。
 - **来源解析**：Session Context 持有 `defaultContext` 的 live 引用，已有会话在 Agent 释放后仍使用该来源；
   新建的 detached mask 不带动态来源，需要显式传入 Session Context。每个会话的 reporter 独立保存模型基线与事件进度。
   `AIAgentContext.hostStateProvider` 每次赋值刷新 UUID 绑定身份（支持值类型，不要求 AnyObject）；只改 Profile 或请求模型不会重置。

@@ -8,7 +8,7 @@
 //
 //  两种形态，都没有倒计时，用户不答就一直等：
 //  - 授权类：只能在有效选项里选。
-//  - 提问类（clarification）：最后一项是「自己输入」，可以主动跳过。
+//  - 提问类（clarification）：最后一项是「自定义输入」，可以主动跳过。
 //  点选项只是选中，点「确定 / 提交」才生效，防误触。
 //
 
@@ -22,6 +22,12 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
     /// 卡片自然高度变了（展开长选项、出现输入框），面板据此重新布局。
     var onContentHeightChange: (() -> Void)?
 
+    var onCustomInputFocusChange: (() -> Void)?
+
+    var isEditingCustomAnswer: Bool {
+        customTextView.isFirstResponder
+    }
+
     private let scrollView = UIScrollView()
     private let titleLabel = UILabel()
     private let messageLabel = UILabel()
@@ -31,6 +37,7 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
     private let skipButton = UIButton(type: .system)
     private let confirmButton = UIButton(type: .system)
 
+    private var reminderForm: AppReminderForm?
     private var request: DecisionRequest?
     private var selectedIndex: Int?
 
@@ -127,15 +134,33 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
             rows.append(row)
         }
 
+        customTextView.resignFirstResponder()
         selectedIndex = nil
         customTextView.text = ""
         customPlaceholder.isHidden = false
         customTextView.isHidden = true
         skipButton.isHidden = !request.isSkippable
         confirmButton.setTitle(request.isSkippable ? "提交" : "确定", for: .normal)
-        // 开放式提问只有「自己输入」一项：直接选中露出输入框，但不抢键盘。
-        if rows.count == 1, rows[0].option.id == DecisionOption.customAnswerID {
-            select(index: 0, focus: false)
+
+        reminderForm?.removeFromSuperview()
+        reminderForm = nil
+        if case .reminder(let plan) = request {
+            let form = AppReminderForm(plan: plan)
+            form.didChange = { [weak self] in
+                self?.updateConfirmState()
+                self?.contentHeightChanged()
+            }
+            scrollView.addSubview(form)
+            reminderForm = form
+            confirmButton.setTitle("保存提醒", for: .normal)
+            skipButton.setTitle("取消", for: .normal)
+        } else {
+            skipButton.setTitle("跳过", for: .normal)
+        }
+
+        // 提问卡默认展开自定义输入，首次展示时保留键盘焦点。
+        if let customRow = rows.last, customRow.option.id == DecisionOption.customAnswerID {
+            select(index: customRow.tag, focus: false)
         }
         updateConfirmState()
         scrollView.contentOffset = .zero
@@ -152,26 +177,32 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
             return
         }
         selectedIndex = index
-        for row in rows {
-            row.isSelected = row.tag == index
-        }
         let isCustom = rows[index].option.id == DecisionOption.customAnswerID
+        for row in rows {
+            row.isSelected = !isCustom && row.tag == index
+        }
         let inputVisibilityChanged = customTextView.isHidden == isCustom
-        customTextView.isHidden = !isCustom
         if !isCustom {
             customTextView.resignFirstResponder()
         }
+        customTextView.isHidden = !isCustom
         updateConfirmState()
         if inputVisibilityChanged {
             contentHeightChanged()
         }
-        if isCustom, focus {
+        if isCustom, focus, !customTextView.isFirstResponder {
+            layoutIfNeeded()
+            let end = customTextView.endOfDocument
+            customTextView.selectedTextRange = customTextView.textRange(from: end, to: end)
             customTextView.becomeFirstResponder()
         }
     }
 
-    /// 当前选择能提交成什么；`nil` = 还不能提交（没选，或选了「自己输入」但没写字）。
+    /// 当前选择能提交成什么；`nil` = 还不能提交（没选，或选了「自定义输入」但没写字）。
     private func currentOutcome() -> DecisionOutcome? {
+        if let plan = reminderForm?.plan {
+            return plan.validationError(at: Date()) == nil ? .confirmedReminder(plan) : nil
+        }
         guard let request, let selectedIndex, request.options.indices.contains(selectedIndex) else {
             return nil
         }
@@ -205,7 +236,7 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
     }
 
     /// 选项 → 结果。放成 static 纯函数，方便单测锁住「选第几个 = 什么语义」。
-    /// `customText` 只在选中「自己输入」时有意义，空白视为没回答。
+    /// `customText` 只在选中「自定义输入」时有意义，空白视为没回答。
     nonisolated static func outcome(for request: DecisionRequest,
                                     optionIndex: Int,
                                     customText: String? = nil) -> DecisionOutcome {
@@ -225,6 +256,8 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
             default:
                 return .deny
             }
+        case .reminder:
+            return .deny
         case .clarification(_, let choices):
             if optionIndex < choices.count {
                 return .answer(choices[optionIndex])
@@ -236,8 +269,13 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
     // MARK: - Custom input
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        onCustomInputFocusChange?()
         layoutIfNeeded()
         scrollView.scrollRectToVisible(textView.frame, animated: true)
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onCustomInputFocusChange?()
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -293,13 +331,22 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         }
         y += messageHeight + Self.gap
 
+        if let form = reminderForm {
+            let size = form.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+                                                    withHorizontalFittingPriority: .required,
+                                                    verticalFittingPriority: .fittingSizeLevel)
+            if apply {
+                form.frame = CGRect(x: 0, y: y, width: width, height: size.height)
+            }
+            y += size.height + Self.gap
+        }
         for row in rows {
             let rowHeight = row.preferredHeight(width: width)
             if apply {
                 row.frame = CGRect(x: 0, y: y, width: width, height: rowHeight)
             }
             y += rowHeight + Self.gap
-            // 输入框紧跟在「自己输入」那一行下面。
+            // 输入框紧跟在「自定义输入」那一行下面。
             if row.option.id == DecisionOption.customAnswerID, !customTextView.isHidden {
                 if apply {
                     customTextView.frame = CGRect(x: 0, y: y, width: width, height: Self.customInputHeight)

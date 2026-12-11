@@ -165,7 +165,7 @@ final class AppAgentVoiceInputOverlayView: UIView {
         }
     }
 
-    func hide(animated: Bool) {
+    func hide(animated: Bool, completion: (() -> Void)? = nil) {
         // 立即禁用交互：淡出窗口期内再点“发送/取消”会重复触发收尾（如消息重复发送）。
         isUserInteractionEnabled = false
         if isEditingModeActive {
@@ -188,6 +188,7 @@ final class AppAgentVoiceInputOverlayView: UIView {
             self.exitEditModeIfNeeded()
             self.invalidateTranscriptMeasurementCache()
             self.updateTranscriptText()
+            completion?()
         }
         setOverlayVisible(false, animated: animated, completion: complete)
     }

@@ -55,4 +55,22 @@ final class AppAgentWindow: UIWindow, AgentUIWindow {
     }
 }
 
+/// UIKit 会改向全屏呈现的控制器查询转屏策略。AppAgent 自己的模态页面沿用窗口宿主的限制。
+extension UIViewController {
+    var appAgentOrientationOwner: AppAgentViewController? {
+        let window = viewIfLoaded?.window ?? presentingViewController?.viewIfLoaded?.window
+        return window?.rootViewController as? AppAgentViewController
+    }
+}
+
+class AppAgentNavigationController: UINavigationController {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        appAgentOrientationOwner?.orientationMaskOverride ?? super.supportedInterfaceOrientations
+    }
+
+    override var shouldAutorotate: Bool {
+        appAgentOrientationOwner?.autorotationOverride ?? super.shouldAutorotate
+    }
+}
+
 #endif

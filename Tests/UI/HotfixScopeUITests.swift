@@ -98,7 +98,7 @@ final class HotfixScopeUITests: XCTestCase {
             let reenabled = await provider.setEnabled(name: name, enabled: true, context: context)
             XCTAssertFalse(reenabled)
             let afterReplay = await provider.list(context: context)
-            XCTAssertEqual(afterReplay.first?.enabled, true)
+            XCTAssertEqual(afterReplay.first?.enabled, false)
             let removed = await provider.remove(name: name, context: context)
             XCTAssertTrue(removed)
         }

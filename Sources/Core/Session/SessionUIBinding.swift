@@ -13,10 +13,10 @@ import Foundation
 /// 会话一旦绑定，它的对话面板和工作区同时绑定在这套界面上，但两者各自展开 / 收起，互不牵连。
 /// 四个状态彼此独立，各自如实记录：
 /// - `isUIVisible`：对话界面整体在显示（含收成小球）。界面暂时隐藏时会话仍然绑定着。
-/// - `isChatPanelExpanded`：对话面板展开；false 表示输入栏收成了小球。界面隐藏期间记的是下次显示时的样子。
+/// - `isChatPanelExpanded`：对话面板展开；false 表示已收球或正在专注浏览工作区。界面隐藏期间记的是下次显示时的样子。
 ///   注意这和面板档位 `AISession.chatPanel` 不同：档位 `.collapsed` 是展开状态下的最低一档，仍然可见。
 /// - `isWorkspaceExpanded`：工作区展开（会话要显示工作区、有可显示的内容、工作区功能开着）。
-///   用户点工作区的收起按钮、顶栏开关或模型 `workspace hide` 才会收起，不随对话面板收起。
+///   整体收球时为 false。会话记录的开关保留。
 /// - `isApplicationActive`：App 处于 active。
 ///
 /// 由 AppAgent 的界面层在状态变化时写入，只在内存里，不落盘。读它不需要在主线程；要据此改界面时
@@ -39,13 +39,13 @@ public struct SessionUIBinding: Sendable, Equatable {
         isUIVisible && isApplicationActive && isChatPanelExpanded
     }
 
-    /// 工作区此刻在用户眼前：界面显示、App active、工作区展开。对话面板收成小球不影响它。
+    /// 工作区此刻在用户眼前：界面显示、App active、工作区展开。
     public var isWorkspaceVisible: Bool {
         isUIVisible && isApplicationActive && isWorkspaceExpanded
     }
 
     /// 会话在前台：对话面板和工作区至少有一个在用户眼前。只有前台会话可以改动当前界面；
-    /// 对话面板收成小球、只剩工作区展开时也算前台。
+    /// 专注浏览工作区时也算前台。
     public var isForeground: Bool {
         isChatPanelVisible || isWorkspaceVisible
     }

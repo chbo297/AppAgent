@@ -20,13 +20,48 @@ public struct SessionWorkspaceError: LocalizedError, Sendable {
     }
 }
 
+/// While a user browses an older answer, the running tools continue editing their own value.
+struct WorkspaceTurnDraft {
+    let runID: UUID
+    var detached: SessionWorkspace?
+    var hasPresentation = false
+    var keepHidden = false
+}
+
+/// A native slot can synchronously save state while unbinding. Identify its original window
+/// so a late write cannot land in the answer that just replaced it.
+private struct WorkspaceBinding: Sendable {
+    let session: ObjectIdentifier
+    let runID: UUID?
+    @TaskLocal static var current: WorkspaceBinding?
+}
+
 extension AISession {
+
+    func workspaceWindowContents() -> (SessionWorkspace, UUID?) {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        return (displayedWorkspace, selectedWorkspaceRunID)
+    }
+
+    func withWorkspaceBinding<T>(_ runID: UUID?, perform: () throws -> T) rethrows -> T {
+        let binding = WorkspaceBinding(session: ObjectIdentifier(self), runID: runID)
+        return try WorkspaceBinding.$current.withValue(binding) {
+            try AIAgentTurnRecord.$executingRunID.withValue(nil, operation: perform)
+        }
+    }
 
     /// `uiState.onChange` 在对话面板档位变化时带的 key。
     public static let chatPanelChangedKey = "chatPanel"
 
     /// 工作区数据变了（不论是不是当前会话）。object 为该 AISession。界面和宿主状态都听它。
     public static let workspaceDidChangeNotification = Notification.Name("AISessionWorkspaceDidChange")
+
+    /// Transient native slot event on the main thread. Filter by the owning session (object).
+    /// userInfo contains slot (String), name (String), and payload (JSONValue).
+    public static let workspaceSlotEventNotification = Notification.Name("AISessionWorkspaceSlotEvent")
 
     public func setChatPanel(_ panel: SessionChatPanel) {
         guard panel != chatPanel else {
@@ -77,26 +112,116 @@ extension AISession {
     /// 改本会话的工作区：改完整体校验，超限或 `change` 抛错就整笔不改。返回改后的数据。
     @discardableResult
     public func updateWorkspace(_ change: (inout SessionWorkspace) throws -> Void) throws -> SessionWorkspace {
-        let result: Result<(SessionWorkspace, Bool), Error> = $workspace.mutate { value in
-            var next = value
-            do {
-                try change(&next)
-            } catch {
-                return .failure(error)
+        workspaceLock.lock()
+        do {
+            if let binding = WorkspaceBinding.current, binding.session == ObjectIdentifier(self),
+               binding.runID != selectedWorkspaceRunID {
+                throw SessionWorkspaceError("workspace display has changed")
             }
+            let runID = AIAgentTurnRecord.executingRunID
+            if let runID, workspaceDraft?.runID != runID || Task.isCancelled {
+                throw SessionWorkspaceError("workspace run is no longer active")
+            }
+            let original = workspace
+            var next = original
+            try change(&next)
             if let violation = SessionWorkspaceLimits.violation(in: next) {
-                return .failure(SessionWorkspaceError(violation))
+                throw SessionWorkspaceError(violation)
             }
-            let changed = next != value
-            value = next
-            return .success((next, changed))
+            let changed = next != original
+            let detached = runID != nil && workspaceDraft?.detached != nil
+            if changed {
+                if runID != nil {
+                    if next.h5 != original.h5 || next.slots != original.slots || next.title != original.title {
+                        workspaceDraft?.hasPresentation = true
+                        if !detached {
+                            selectedWorkspaceRunID = runID
+                        }
+                    }
+                }
+                if next.isShown != original.isShown, runID != nil || selectedWorkspaceRunID == workspaceDraft?.runID {
+                    workspaceDraft?.keepHidden = !next.isShown
+                }
+                if detached {
+                    workspaceDraft?.detached = next
+                } else {
+                    displayedWorkspace = next
+                }
+            }
+            workspaceLock.unlock()
+            if changed && !detached {
+                workspaceDidChange()
+            }
+            return next
+        } catch {
+            workspaceLock.unlock()
+            throw error
         }
-        let (next, changed) = try result.get()
-        if changed {
-            persistSoon()
-            NotificationCenter.default.post(name: Self.workspaceDidChangeNotification, object: self)
+    }
+
+    var isEditingDisplayedWorkspace: Bool {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
         }
-        return next
+        guard let runID = AIAgentTurnRecord.executingRunID else {
+            return true
+        }
+        return workspaceDraft?.runID == runID && workspaceDraft?.detached == nil
+    }
+
+    func setWorkspaceVisibilityPreference(_ shown: Bool) {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        if let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID {
+            workspaceDraft?.keepHidden = !shown
+        }
+    }
+
+    func offerWorkspaceForCurrentTurn() -> Bool {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        guard let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
+              !Task.isCancelled, workspace.hasContent else {
+            return false
+        }
+        workspaceDraft?.hasPresentation = true
+        return true
+    }
+
+    /// Switch the session window to this answer, or collapse it when already selected.
+    @discardableResult
+    func toggleWorkspacePresentation(turnID: Int, runID: UUID, isSelected: Bool? = nil) -> Bool {
+        workspaceLock.lock()
+        guard let record = turnRecord(turnID: turnID), record.runID == runID, record.outcome == .answered,
+              var content = record.workspacePresentation, content.hasContent,
+              SessionWorkspaceLimits.violation(in: content) == nil else {
+            workspaceLock.unlock()
+            return false
+        }
+        if selectedWorkspaceRunID == runID && displayedWorkspace.hasContent {
+            displayedWorkspace.isShown = !(isSelected ?? displayedWorkspace.isShown)
+        } else {
+            if workspaceDraft != nil && workspaceDraft?.detached == nil {
+                workspaceDraft?.detached = displayedWorkspace
+            }
+            content.togglePosition = displayedWorkspace.togglePosition
+            content.isShown = true
+            displayedWorkspace = content
+            selectedWorkspaceRunID = runID
+        }
+        workspaceLock.unlock()
+        workspaceDidChange()
+        return true
+    }
+
+    func workspaceDidChange() {
+        persistSoon()
+        NotificationCenter.default.post(name: Self.workspaceDidChangeNotification, object: self)
     }
 
     /// 界面数据（面板、工作区）不走一轮结束时的自动保存，改完就存。页面 setState、插槽回写可能很密，

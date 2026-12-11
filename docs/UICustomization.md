@@ -12,23 +12,37 @@ import AppAgent
 
 let ui = try await AgentUI.start(
     in: windowScene,
-    showMode: .expanded
+    displayState: .expanded
 )
 
-// start returns HIDDEN, even with showMode: .expanded.
+// start returns HIDDEN, even with displayState: .expanded.
 ui.show()
 ```
 
-The signature is `static start(in: UIWindowScene, showMode: ShowMode = .expanded) async throws -> AgentUI`.
+The signature is `static start(in: UIWindowScene, displayState: DisplayState = .expanded) async throws -> AgentUI`.
 Every scene uses `AIAgent.default`. Apply host configuration before starting UI; `ui.agent` is that same object.
 
 `show()` / `hide()` control the **whole UI, including the floating ball**. Hiding neither deletes session/workspace data nor cancels a run.
-`ui.setShowMode(.collapsed, animated: true)` and `.expanded` select the ball or expanded UI; `animated` defaults to true.
-While hidden, this only stores the next mode: it never reveals UI. `ui.isVisible` and `ui.showMode` expose the two independent states.
+`ui.setDisplayState(.collapsed, animated: true)` and `.expanded` select the ball or expanded UI; `animated` defaults to true.
+Expanding restores the current session’s chat detent and workspace visibility without focusing the input.
+
+While hidden, this only stores the next mode: it never reveals UI. `ui.isVisible` and `ui.displayState` expose the two independent states.
 Showing another `AgentUI` hides the previous foreground UI. Empty areas pass touches to the host.
 
 **Hosts do not push, present or embed the internal controller.** Geometry, keyboard tracking and decision-card placement assume a dedicated window.
 For chat inside a host screen, build against `AISession` instead.
+
+## Host commands and H5
+
+A visible workspace document can call `await appAgent.ui.setDisplayState("expanded")` or pass `"collapsed"`. The result includes `ok` and the applied `state`, or an error `code`. The workspace stops accepting UI commands when it is hidden.
+
+Native integrations register supported operations at startup with `AgentUICommandChannel.shared.register(_:handler:)`. Use the process-local default notification center on the main thread. Observe `AppAgent.Command.Result` before posting `AppAgent.Command.Request`. Version 1 uses these user-info fields:
+
+```json
+{"version":"1","requestID":"<unique ID>","command":"ui.setDisplayState","arguments":{"state":"expanded"}}
+```
+
+The synchronous result notification carries the same `requestID`, `version` and a `result` dictionary. A missing receiver produces no notification. A sender requiring a receipt should report `unavailable` when posting returns without a matching result. Receivers reject unsupported versions and unknown commands. Each handler validates its own arguments and foreground requirements.
 
 ## Session binding stays in Core
 
@@ -121,11 +135,15 @@ func appAgentUIStateDidChange(_ state: AppAgentUIState) {
 
 All rects are in host **window** coordinates. State is de-duplicated by geometry, so the same picture is never reported twice. `ui.state` gives the same snapshot on demand.
 
-Three visibility flags are independent: `isWindowVisible` (whole UI incl. the ball), `isInputBarCollapsed` (chat panel collapsed
-into the ball) and `isWorkspaceExpanded` (the bound session's workspace). The workspace stays on screen while the chat panel is
-collapsed, until the user taps its collapse button. The bound session carries the same states plus app activity as
+The visibility flags report window visibility, the ball state and effective workspace visibility. The workspace is off screen when the agent is collapsed. The bound session carries the same states plus app activity as
 `session.uiBinding: SessionUIBinding?` (nil = not bound); `isForeground` is true when either the chat panel or the workspace is
 actually visible. See [Workspace](Workspace.md) «会话与界面的状态».
+
+## Interface orientation
+
+Implement `appAgentSupportedInterfaceOrientations()` on `AppAgentUIDelegate` to return the orientations the current host page allows, such as `.portrait` or `.landscape`. The default implementation returns `nil` and preserves UIKit’s defaults. On iOS 15, hosts may also implement `appAgentShouldAutorotate()`. When the host changes its policy, call `ui.invalidateHostInterfaceOrientations()`.
+
+The long-press voice panel keeps the interface orientation it opened in, including while editing the transcript. When the panel closes, AppAgent asks UIKit to re-evaluate the current host policy.
 
 ## Host navigation accessory and bottom reservation
 

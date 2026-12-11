@@ -24,6 +24,8 @@ public enum DecisionRequest: Sendable, Equatable {
     case toolAuthorization(tool: String, safetyLevel: Tool.SafetyLevel, detail: String?)
     /// Agent 需要用户澄清或在几个方案里挑一个。
     case clarification(question: String, choices: [String])
+    case reminder(AppReminderPlan)
+
     /// Explicit SDK access; an approval is capped to this turn, not the session.
     case appAgentInspection(scope: HostInspectionScope, isMutation: Bool)
     /// 调用需要宿主登记的一项权限（如「修改 App 运行时」）。可以单次、本会话或始终允许。
@@ -34,6 +36,8 @@ public enum DecisionRequest: Sendable, Equatable {
         switch self {
         case .privateNetworkAccess: return "允许访问内网？"
         case .toolAuthorization(let tool, _, _): return "允许执行 \(tool)？"
+        case .reminder(let plan):
+            return plan.title
         case .clarification: return "需要你确认"
         case .appAgentInspection: return "允许检查 AppAgent 自身？"
         case .permission(let permission, _, _):
@@ -49,6 +53,8 @@ public enum DecisionRequest: Sendable, Equatable {
         case .toolAuthorization(let tool, let level, let detail):
             let why = detail.map { "\n原因：\($0)" } ?? ""
             return "\(tool)（\(level.rawValue)）会改变状态或访问敏感数据。\(why)"
+        case .reminder:
+            return "确认时间后添加或更新提醒"
         case .clarification(let question, _):
             return question
         case .appAgentInspection(let scope, let isMutation):
@@ -70,14 +76,16 @@ public enum DecisionRequest: Sendable, Equatable {
                 DecisionOption(id: "allow_session", label: "本次会话都允许", style: .normal),
                 DecisionOption(id: "deny", label: "拒绝", style: .destructive)
             ]
+        case .reminder:
+            return []
         case .clarification(_, let choices):
-            // 最后一项永远是「自己输入」：模型给的选项未必覆盖用户真实想法。
+            // 最后一项永远是「自定义输入」：模型给的选项未必覆盖用户真实想法。
             // 没有 choices 时只剩这一项，即开放式提问。
             let listed = choices.enumerated().map { index, choice in
                 DecisionOption(id: "choice_\(index)", label: choice, style: .normal)
             }
             return listed + [
-                DecisionOption(id: DecisionOption.customAnswerID, label: "其他（自己输入）", style: .normal)
+                DecisionOption(id: DecisionOption.customAnswerID, label: "自定义输入", style: .normal)
             ]
         case .appAgentInspection:
             return [
@@ -96,10 +104,12 @@ public enum DecisionRequest: Sendable, Equatable {
 
     /// 是否允许用户跳过不答。授权类必须在有效选项里选一个，提问类可以跳过。
     public var isSkippable: Bool {
-        if case .clarification = self {
+        switch self {
+        case .clarification, .reminder:
             return true
+        default:
+            return false
         }
-        return false
     }
 }
 
@@ -108,7 +118,7 @@ public struct DecisionOption: Sendable, Equatable {
     public enum Style: Sendable, Equatable {
         case primary, normal, destructive
     }
-    /// 「自己输入」选项的 id。选中它时卡片展开输入框，结果是用户输入的文本。
+    /// 「自定义输入」选项的 id。选中它时卡片展开输入框，结果是用户输入的文本。
     public static let customAnswerID = "custom"
 
     public let id: String
@@ -131,6 +141,7 @@ public enum DecisionOutcome: Sendable, Equatable {
     case deny
     /// 澄清类问题的回答；`nil` = 用户跳过。
     case answer(String?)
+    case confirmedReminder(AppReminderPlan)
 }
 
 /// 谁能把请求呈现给用户。AppAgent 的面板实现它；宿主一般不需要。

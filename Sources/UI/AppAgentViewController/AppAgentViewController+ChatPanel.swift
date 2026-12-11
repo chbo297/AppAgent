@@ -25,18 +25,12 @@ extension AppAgentViewController {
         chatPanelView.onSessionListRequested = { [weak self] in
             self?.toggleSessionSidebar()
         }
-        // 面板可见区（展示位置 + 高度）变化的第二个来源：竖向拖拽不经过 inputBar 那条路，
-        // 只有面板自己知道。收起进度若改变了输入栏让出的预留高度，就在同一帧（同一动画上下文）
-        // 重排输入栏。正在 `applyInputBarFrame` 里时沿用那一次的原因，重排由它收尾补做。
-        chatPanelView.onViewportChanged = { [weak self] in
-            guard let self else { return }
-            if self.currentUIChangeReason == nil,
-               self.relayoutInputBarIfReservedLiftChanged(reason: .chatPanelHeightPan) {
-                return
+        chatPanelCoordinator.onMovementEnded = { [weak self] reason in
+            if let reason {
+                // 自动展开也补齐折叠态跳过的阶段通知，并保留本轮回复高度。
+                self?.refreshChatIfNeeded(reason: reason)
             }
-            self.notifyUIStateChangeIfNeeded(
-                reason: self.currentUIChangeReason ?? .chatPanelHeightPan
-            )
+            self?.notifyUIStateChangeIfNeeded(reason: .chatPanelHeightPan)
         }
         chatPanelView.onCollapseRequested = { [weak self] in
             self?.setChatPanelDetent(.peek, animated: true)
@@ -53,19 +47,26 @@ extension AppAgentViewController {
         chatPanelView.navigationBar.onWorkspaceTapped = { [weak self] in
             self?.onWorkspaceTapped?()
         }
-        chatPanelCoordinator.onWillRevealMessages = { [weak self] in
-            self?.prepareChatForPresentation()
-        }
         chatPanelCoordinator.onDetentSettled = { [weak self] detent in
             self?.chatPanelDidSettle(at: detent)
         }
-        chatPanelView.listView.onBrowseWorkspace = { [weak self] message in
-            guard let self, let session = currentSession, let id = message.turnID,
-                  let record = session.turnRecord(turnID: id), record.offersWorkspace == true,
-                  record.startedAt == message.activity?.startedAt else {
-                return
+        chatPanelView.listView.chatActionAvailable = { [weak self] action in
+            guard let session = self?.currentSession else {
+                return false
             }
-            try? uiOwner?.switchView(to: .workspace, for: session)
+            return action.isAvailable(in: session)
+        }
+        chatPanelView.listView.onChatAction = { [weak self] message in
+            self?.performChatAction(in: message)
+        }
+        chatPanelView.listView.onOpenReminder = { [weak self] id in
+            self?.uiDelegate?.appAgentOpenReminder(id)
+        }
+        chatPanelView.listView.workspaceButtonState = { [weak self] message in
+            self?.workspace?.buttonState(for: message) ?? (false, false)
+        }
+        chatPanelView.listView.onBrowseWorkspace = { [weak self] message in
+            self?.workspace?.togglePresentation(for: message)
         }
         // 过程区展开态由 ViewController 持有：列表每轮结束都会整体重建，
         // 只有把「用户点开了哪一轮」记在这边才不会被重建擦掉。
@@ -74,24 +75,46 @@ extension AppAgentViewController {
         }
     }
 
-    /// 重新进入同一个页面也属于重新浏览；先读取权威终局，再释放留白。
-    /// 普通布局、键盘变化和运行通知不走这里，也不清除已展示的 reasoning / 展开选择。
-    func prepareChatForPresentation() {
-        guard isViewLoaded else { return }
+    private func performChatAction(in message: ChatMessage) {
+        guard chatActionTask == nil, let session = currentSession, let turnID = message.turnID,
+              let action = message.chatAction, session.turnRecord(turnID: turnID)?.chatAction == action else {
+            return
+        }
+        chatActionTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else {
+                return
+            }
+            async let tapInterval: Void? = try? Task.sleep(nanoseconds: 350_000_000)
+            let error = await LLMExecutor.performChatAction(action, session: session)
+            _ = await tapInterval
+            guard !Task.isCancelled, let self, self.currentSession === session else {
+                return
+            }
+            self.chatActionTask = nil
+            if let error {
+                let alert = UIAlertController(title: action.presentation.title, message: error,
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "好", style: .default))
+                self.present(alert, animated: true)
+            }
+        }
+    }
+
+    /// 保留会话绑定和现有行。只有展示数据或过程区设置变化才重新组装。
+    func refreshChatIfNeeded(reason: AppAgentChatReloadReason = .browsing) {
+        guard isViewLoaded, let session = currentSession,
+              lastChatContent != ChatContentVersion(session) else {
+            return
+        }
         // 发送消息会先插入乐观占位再自动展开；此时 Core 可能尚未建立本轮记录。
         // 不能用上一轮快照覆盖刚插入的提问与占位。
         if let latest = chatMessages.last,
            latest.role == .assistant, latest.status == .streaming, latest.turnID == nil {
             guard let start = latest.activity?.startedAt,
-                  let session = currentSession,
                   let record = session.turnRecord(turnID: session.currentTurnID),
                   record.startedAt >= start else { return }
         }
-        if currentSession != nil {
-            reloadFromSession(reason: .browsing)
-        } else {
-            chatPanelView.listView.beginNewPresentation()
-        }
+        reloadFromSession(reason: reason)
     }
 
     /// 新建一个会话并切换过去；未绑定 agent 时无操作。
@@ -114,32 +137,37 @@ extension AppAgentViewController {
         )
     }
 
-    /// 【inputBar frame 接线点】同步 ChatPanel 的横向 frame、alpha，以及键盘触发的整体上移。
+    /// 三个档位共享输入栏底边，收成小球的过渡仍使用展开位置作为面板锚点。
     func applyChatPanelContainerLayout(
         inputBarFrame: CGRect,
         inputBarExpandedFrame: CGRect,
         animation: AppAgentInputBarFrameAnimation
     ) {
-        let keyboardLift = chatPanelKeyboardLift(for: inputBarExpandedFrame)
-
-        // 面板几何与键盘、inputBar 实时宽度都无关：键盘只把整个容器上移（下面的 `shiftedBounds`），
-        // inputBar 手势中的可变宽度只驱动容器横向平移；面板宽度只跟静止展开宽度走（宽屏有最大宽度）。
-        // 宿主底部预留高度只抬高 peek 档（紧凑框对齐抬高后的输入栏）；面板仍铺到屏幕底部，
-        // 展开时底部延伸、输入栏同步回到安全区位置。
-        chatPanelCoordinator.updateLayout(
-            bounds: view.bounds,
-            safeAreaInsets: view.safeAreaInsets,
-            expandedInputBarWidth: inputBarExpandedFrame.width,
-            inputBarHeight: inputBarExpandedFrame.height,
-            hostReservedBottomHeight: effectiveHostReservedBottomHeight
+        // 默认贴底时，画布覆盖输入栏下面的安全区，最小档仍按输入栏自身高度裁切。
+        let anchor = inputBarFrame.width > AppAgentInputBarMetrics.collapsedMinWidth
+            ? inputBarFrame : inputBarExpandedFrame
+        let safeBottom = view.bounds.maxY - view.safeAreaInsets.bottom
+        let restsAtBottom = inputBarBottomAvoidanceHeight == 0 && abs(anchor.maxY - safeBottom) < 0.5
+        let bottomInset = restsAtBottom ? max(0, view.bounds.maxY - anchor.maxY) : 0
+        let handleHeight = AppAgentChatPanelGeometry.dragHandleAreaHeight
+        let canvasHeight = view.bounds.height + max(0, handleHeight - view.safeAreaInsets.top)
+        let canvas = CGRect(
+            x: view.bounds.minX,
+            y: anchor.maxY + bottomInset - canvasHeight,
+            width: view.bounds.width,
+            height: canvasHeight
         )
-        // 宿主要求了底部避让（超过 1 像素）时，输入栏下方让出的那段不挡宿主的点击和滑动。
-        let pixel = 1 / max(1, view.traitCollection.displayScale)
-        chatPanelView.passesTouchesBelowViewport = effectiveHostReservedBottomHeight > pixel
-
-        let shiftedBounds = view.bounds.offsetBy(dx: 0, dy: -keyboardLift)
+        var canvasInsets = view.safeAreaInsets
+        canvasInsets.top = view.bounds.minY + view.safeAreaInsets.top - canvas.minY
+        canvasInsets.bottom = bottomInset
+        chatPanelCoordinator.updateLayout(
+            bounds: canvas,
+            safeAreaInsets: canvasInsets,
+            expandedInputBarWidth: inputBarExpandedFrame.width,
+            inputBarHeight: anchor.height
+        )
         let layout = AppAgentChatPanelContainerLayout(
-            bounds: shiftedBounds,
+            bounds: canvas,
             inputBarFrame: inputBarFrame,
             inputBarExpandedFrame: inputBarExpandedFrame
         )
@@ -147,9 +175,9 @@ extension AppAgentViewController {
         let revealingChat = chatPanelContainer.alpha <= 0.01 && chatPanelContainer.isVisuallyHidden
             && layout.panelAlpha > 0.01
         if revealingChat {
-            prepareChatForPresentation()
+            refreshChatIfNeeded()
         }
-        // 收起成小球时只有面板淡出；工作区留在会话容器里继续显示，等用户点它的收起按钮。
+        // 收球时面板跟随输入栏淡出，工作区由绑定状态驱动。
         chatPanelContainer.apply(layout, animation: animation)
         if revealingChat {
             chatPanelView.listView.restoreWorkspaceReadingPosition()
@@ -157,7 +185,7 @@ extension AppAgentViewController {
 
         // 决策卡片要停在 inputBar 上方：面板 viewport 会一直延伸到 inputBar 底下那一段。
         let panelBottomInView = chatPanelContainer.frame.maxY
-        chatPanelView.decisionCardBottomInset = max(0, panelBottomInView - inputBarFrame.minY + 8)
+        chatPanelView.decisionCardBottomInset = max(0, panelBottomInView - inputBar.frame.minY + 8)
     }
 
     /// 工作区容器挂进会话容器，位于对话面板之下。由 `AgentWorkspaceUI` 在要显示工作区时调用。
@@ -166,13 +194,6 @@ extension AppAgentViewController {
         addChild(container)
         sessionContainer.installWorkspace(container.view)
         container.didMove(toParent: self)
-    }
-
-    /// inputBar 展开态相对无键盘静止位置（含此刻让出的宿主预留高度）实际上移的距离；其他输入框触发键盘时结果为 0。
-    private func chatPanelKeyboardLift(for inputBarExpandedFrame: CGRect) -> CGFloat {
-        let restingInputBarBottom = view.bounds.maxY - max(0, view.safeAreaInsets.bottom)
-            - hostReservedBottomLift
-        return max(0, restingInputBarBottom - inputBarExpandedFrame.maxY)
     }
 
     /// 按会话保存的档位摆面板。输入框收成小球时面板看不见，只记下档位，展开时就在这一档。
@@ -194,6 +215,9 @@ extension AppAgentViewController {
 
     /// 用户把面板拖停在某一档（或新消息自动展开）后写回当前会话。
     func chatPanelDidSettle(at detent: AppAgentChatPanelDetent) {
+        guard !inputBar.isCollapsed, !chatPanelContainer.isHidden else {
+            return
+        }
         let panel: SessionChatPanel
         switch detent {
         case .peek:
@@ -226,16 +250,17 @@ extension AppAgentViewController {
 
     /// 发送分发：UI 调试模式走模拟回路，否则走真实 session；两者使用同一个 ChatPanel 列表。
     /// 输入栏里待发送的图片 / 文件随这一条一起发出（打字发送与语音转文字都走这里）。
-    func dispatchOutgoingMessage(text: String, skillName: String? = nil) {
+    func dispatchOutgoingMessage(text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = inputBar.attachments
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             return
         }
+        chatPanelContainer.isHidden = false
         if usesFixedDebugReply {
             sendFixedDebugReply(to: trimmed, attachments: attachments)
         } else {
-            sendMessage(text: trimmed, attachments: attachments, skillName: skillName)
+            sendMessage(text: trimmed, attachments: attachments)
         }
     }
 

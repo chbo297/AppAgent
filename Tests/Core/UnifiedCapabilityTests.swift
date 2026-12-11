@@ -9,7 +9,7 @@ final class UnifiedCapabilityTests: XCTestCase {
         addTeardownBlock {
             try? FileManager.default.removeItem(at: url)
         }
-        return url
+        return url.resolvingSymlinksInPath().standardizedFileURL
     }
 
     private func json(_ output: Tool.Output) -> JSONValue? {
@@ -26,7 +26,17 @@ final class UnifiedCapabilityTests: XCTestCase {
         let session = AISession(id: UUID().uuidString)
 
         let catalog = try await tool.execute(arguments: ["op": .string("catalog")], session: session)
-        XCTAssertEqual(json(catalog)?["count"]?.numberValue, 4)
+        var expectedResources: Set<String> = ["agent://workspace", "agent://sessions", "agent://memory", "agent://skills"]
+        #if os(iOS)
+        if FileResourceRegistry.appDataContainer != nil {
+            expectedResources.insert("host://sandbox")
+        }
+        #endif
+        let reportedURIs = json(catalog)?["resources"]?.arrayValue?.compactMap { entry in
+            entry["uri"]?.stringValue
+        }
+        XCTAssertEqual(Set(try XCTUnwrap(reportedURIs)), expectedResources)
+        XCTAssertEqual(json(catalog)?["count"]?.numberValue, Double(expectedResources.count))
         let resources = json(catalog)?["resources"]?.arrayValue ?? []
         XCTAssertTrue(
             resources.contains {
@@ -116,9 +126,10 @@ final class UnifiedCapabilityTests: XCTestCase {
 
         let manager = SkillsManager(userSkillsURL: root.appendingPathComponent("skills"))
         let metadata = await manager.listSkills()
-        XCTAssertEqual(metadata.count, 1)
-        XCTAssertEqual(metadata.first?.name, "sample")
-        XCTAssertEqual(metadata.first?.linkedFiles, ["references/api.md"])
+        XCTAssertEqual(metadata.map(\.name), ["design-to-page", "sample"])
+        XCTAssertEqual(metadata.last?.linkedFiles, ["references/api.md"])
+        let design = await manager.skill(named: "design-to-page")
+        XCTAssertTrue(design?.content.contains("viewport proportions") == true)
 
         let loaded = await manager.skill(named: "sample")
         XCTAssertEqual(loaded?.content, "# Body\nUse the reference when needed.")

@@ -134,7 +134,24 @@ public final class AISession: @unchecked Sendable {
 
     /// 本会话的工作区数据，**随快照落盘**。后台会话也能改；界面只在它是当前会话时按它刷新。
     @TrackedLocked
-    public internal(set) var workspace = SessionWorkspace()
+    internal var displayedWorkspace = SessionWorkspace()
+
+    /// Serializes the visible selection, the current tool run and publication into turn history.
+    let workspaceLock = NSRecursiveLock()
+    @TrackedLocked internal var selectedWorkspaceRunID: UUID?
+    var workspaceDraft: WorkspaceTurnDraft?
+
+    public var workspace: SessionWorkspace {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        if let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
+           let detached = workspaceDraft?.detached {
+            return detached
+        }
+        return displayedWorkspace
+    }
 
     /// 本会话和对话界面的绑定状态（连同写入方）。只在内存里，由 AppAgent 界面层写入，
     /// 不影响任何数据写入。公开读取见 `uiBinding`。
@@ -216,6 +233,14 @@ public final class AISession: @unchecked Sendable {
 
     // MARK: - Computed Properties
 
+    var messageRevision: UInt64 {
+        $messages.revision
+    }
+
+    var turnRecordRevision: UInt64 {
+        $turnRecords.revision
+    }
+
     /// Whether the executor is currently running.
     public var isRunning: Bool { executor.isRunning }
 
@@ -224,7 +249,7 @@ public final class AISession: @unchecked Sendable {
     /// Whether any persistable property has been modified since last `clearDirty()`.
     public var isDirty: Bool {
         _title.isDirty || _updatedAt.isDirty || _messages.isDirty || _turnRecords.isDirty
-            || _permissionGrants.isDirty || _chatPanel.isDirty || _workspace.isDirty
+            || _permissionGrants.isDirty || _chatPanel.isDirty || _displayedWorkspace.isDirty || _selectedWorkspaceRunID.isDirty
     }
 
     /// Clear dirty flags after successful persistence.
@@ -235,7 +260,8 @@ public final class AISession: @unchecked Sendable {
         _turnRecords.clearDirty()
         _permissionGrants.clearDirty()
         _chatPanel.clearDirty()
-        _workspace.clearDirty()
+        _displayedWorkspace.clearDirty()
+        _selectedWorkspaceRunID.clearDirty()
     }
 
     public init(id: String,
@@ -252,7 +278,7 @@ public final class AISession: @unchecked Sendable {
          metadata: [String: String]? = nil,
          permissionGrants: Set<String> = [],
          chatPanel: SessionChatPanel = .half,
-         workspace: SessionWorkspace = SessionWorkspace()) {
+         workspace: SessionWorkspace = SessionWorkspace(), selectedWorkspaceRunID: UUID? = nil) {
         self.id = id
         self.createdAt = createdAt
         self.metadata = metadata
@@ -267,12 +293,30 @@ public final class AISession: @unchecked Sendable {
         // agent 的来回就会被划到旧的一轮里去。
         self._currentTurnID = Locked(wrappedValue: max(messages.compactMap(\.turnID).max() ?? 0,
                                                        turnRecords.map(\.turnID).max() ?? 0))
-        self._turnRecords = TrackedLocked(
-            wrappedValue: Dictionary(turnRecords.map { ($0.turnID, $0) }, uniquingKeysWith: { _, last in last })
-        )
+        var records: [Int: AIAgentTurnRecord] = [:]
+        for var record in turnRecords {
+            if let presentation = record.workspacePresentation,
+               record.outcome != .answered || record.runID == nil || !presentation.hasContent
+                || SessionWorkspaceLimits.violation(in: presentation) != nil {
+                record.workspacePresentation = nil
+            }
+            records[record.turnID] = record
+        }
+        self._turnRecords = TrackedLocked(wrappedValue: records)
         self._permissionGrants = TrackedLocked(wrappedValue: permissionGrants, isEqual: ==)
         self._chatPanel = TrackedLocked(wrappedValue: chatPanel, isEqual: ==)
-        self._workspace = TrackedLocked(wrappedValue: workspace, isEqual: ==)
+        let selectedRecord = selectedWorkspaceRunID.flatMap { runID in
+            records.values.first { record in
+                record.runID == runID
+            }
+        }
+        var restoredWorkspace = workspace
+        if let selectedRecord, !selectedRecord.isFinished {
+            restoredWorkspace.isShown = false
+        }
+        self._displayedWorkspace = TrackedLocked(wrappedValue: restoredWorkspace, isEqual: ==)
+        let restoredSelection = selectedRecord?.workspacePresentation == nil ? nil : selectedWorkspaceRunID
+        self._selectedWorkspaceRunID = TrackedLocked(wrappedValue: restoredSelection, isEqual: ==)
         self._toolPolicy = Locked(wrappedValue: nil)
         self._decisionResponders = Locked(wrappedValue: .default)
         self.uiState = SessionUIState()
@@ -522,8 +566,13 @@ public final class AISession: @unchecked Sendable {
     public func clearHistory() {
         uiState.clearRunActivities()
         messages = []
+        workspaceLock.lock()
         currentTurnID = 0
         turnRecords = [:]
+        selectedWorkspaceRunID = nil
+        workspaceDraft = nil
+        workspaceLock.unlock()
+        workspaceDidChange()
         updatedAt = Date()
     }
 
@@ -538,6 +587,13 @@ public final class AISession: @unchecked Sendable {
     /// `runID` 把记录绑到这次运行：clearHistory 归零编号后，旧 run 的迟到写入
     /// 与复用同号的新记录 runID 对不上，会被下面的归属校验丢弃。
     func openTurnRecord(turnID: Int, modelRef: String?, runID: UUID? = nil) {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        workspaceDraft = runID.map { id in
+            WorkspaceTurnDraft(runID: id)
+        }
         $turnRecords.mutate {
             $0[turnID] = AIAgentTurnRecord(
                 turnID: turnID, stage: .preparing, modelRef: modelRef, roundCount: 0, runID: runID
@@ -562,6 +618,32 @@ public final class AISession: @unchecked Sendable {
         }
     }
 
+    func attachChatAction(_ action: ChatAction, turnID: Int, runID: UUID) {
+        $turnRecords.mutate { records in
+            guard var record = records[turnID], record.runID == runID, !record.isFinished else {
+                return
+            }
+            record.chatAction = action
+            records[turnID] = record
+        }
+    }
+
+    public func attachReminder(_ id: UUID) {
+        let turn = currentTurnID
+        let run = AIAgentTurnRecord.executingRunID
+        $turnRecords.mutate { records in
+            guard var record = records[turn], turnRecord(record, isOwnedBy: run), !record.isFinished else {
+                return
+            }
+            var ids = record.reminderIDs ?? []
+            if !ids.contains(id) {
+                ids.append(id)
+            }
+            record.reminderIDs = ids
+            records[turn] = record
+        }
+    }
+
     /// 记一条给用户的过程说明；终局之后的迟到说明不再写入。
     func appendTurnNotice(turnID: Int, text: String, runID: UUID? = nil) {
         $turnRecords.mutate {
@@ -573,28 +655,17 @@ public final class AISession: @unchecked Sendable {
         }
     }
 
-    func offerWorkspaceForCurrentTurn() -> Bool {
-        guard let runID = AIAgentTurnRecord.executingRunID, !Task.isCancelled else {
-            return false
-        }
-        let id = currentTurnID
-        return $turnRecords.mutate { records in
-            guard var record = records[id], record.runID == runID, !record.isFinished else {
-                return false
-            }
-            record.offersWorkspace = true
-            records[id] = record
-            return true
-        }
-    }
-
     /// 推进阶段。记录已经有终局了就不再动它（终局是不可逆的）。
-    func advanceTurnStage(turnID: Int, stage: AIAgentRunStage, modelRef: String? = nil, runID: UUID? = nil) {
+    func advanceTurnStage(turnID: Int, stage: AIAgentRunStage, modelRef: String? = nil,
+                          requestStartedAt: Date? = nil, runID: UUID? = nil) {
         $turnRecords.mutate {
             guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), record.outcome == nil else {
                 return
             }
             record.stage = stage
+            if let requestStartedAt {
+                record.requestStartedAt = requestStartedAt
+            }
             if let modelRef = modelRef { record.modelRef = modelRef }
             $0[turnID] = record
         }
@@ -602,15 +673,37 @@ public final class AISession: @unchecked Sendable {
 
     /// 关一轮：写入终局。**一轮只能通过这里结束**，重复调用只有第一次生效。
     func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil, runID: UUID? = nil) {
+        workspaceLock.lock()
+        var published = false
+        var hidDraft = false
         $turnRecords.mutate {
-            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID) else {
+            guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), record.outcome == nil else {
                 return
             }
-            guard record.outcome == nil else { return }
-            record.outcome = outcome
+            if let draft = workspaceDraft, draft.runID == runID {
+                var result = draft.detached ?? displayedWorkspace
+                if outcome == .answered || outcome == .empty, draft.hasPresentation, result.hasContent {
+                    result.isShown = !draft.keepHidden
+                    result.togglePosition = displayedWorkspace.togglePosition
+                    record.workspacePresentation = result
+                    displayedWorkspace = result
+                    selectedWorkspaceRunID = runID
+                    published = true
+                } else if selectedWorkspaceRunID == draft.runID, displayedWorkspace.isShown,
+                          outcome != .answered, outcome != .empty {
+                    displayedWorkspace.isShown = false
+                    hidDraft = true
+                }
+                workspaceDraft = nil
+            }
+            record.outcome = published ? .answered : outcome
             record.endedAt = Date()
             if let stage = stage { record.stage = stage }
             $0[turnID] = record
+        }
+        workspaceLock.unlock()
+        if published || hidDraft {
+            workspaceDidChange()
         }
     }
 
@@ -782,7 +875,9 @@ public final class AISession: @unchecked Sendable {
                         guard !Task.isCancelled, matchesDecisionPolicyChain(chain),
                               decisionBoundariesAllow(request, chain: chain) else { return fallback }
                         if latest == .deny { return .deny }
-                        if case .clarification = request { return latest ?? outcome }
+                        if request.isSkippable {
+                            return latest ?? outcome
+                        }
                         if let latest, !Self.isApproval(latest) {
                             return .deny
                         }
@@ -834,7 +929,7 @@ public final class AISession: @unchecked Sendable {
                 continue
             }
             if outcome == .deny { return .deny }
-            if case .clarification = request {
+            if request.isSkippable {
                 if selected == nil { selected = outcome }
             } else {
                 guard Self.isApproval(outcome) else {
@@ -860,7 +955,8 @@ public final class AISession: @unchecked Sendable {
     private static func fallbackOutcome(for request: DecisionRequest) -> DecisionOutcome {
         switch request {
         case .privateNetworkAccess, .toolAuthorization, .appAgentInspection, .permission: return .deny
-        case .clarification: return .answer(nil)
+        case .clarification, .reminder:
+            return .answer(nil)
         }
     }
 
@@ -872,7 +968,11 @@ public final class AISession: @unchecked Sendable {
 
     /// Create a snapshot for persistence.
     public func toSnapshot() -> SessionSnapshot {
-        SessionSnapshot(
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        return SessionSnapshot(
             id: id,
             title: title,
             createdAt: createdAt,
@@ -884,7 +984,7 @@ public final class AISession: @unchecked Sendable {
             ownerAgentID: agentMask?.agent?.id,
             permissionGrants: permissionGrants.isEmpty ? nil : permissionGrants.sorted(),
             chatPanel: chatPanel,
-            workspace: workspace
+            workspace: displayedWorkspace, selectedWorkspaceRunID: selectedWorkspaceRunID
         )
     }
 }

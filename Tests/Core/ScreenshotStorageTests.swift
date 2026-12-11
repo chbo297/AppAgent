@@ -15,6 +15,7 @@ final class ScreenshotStorageTests: XCTestCase {
             .resolvingSymlinksInPath().standardizedFileURL
         documents = temporaryRoot.appendingPathComponent("Documents", isDirectory: true)
         try fm.createDirectory(at: documents, withIntermediateDirectories: true)
+        documents = documents.resolvingSymlinksInPath().standardizedFileURL
     }
 
     override func tearDownWithError() throws {
@@ -261,30 +262,121 @@ final class ScreenshotStorageTests: XCTestCase {
         }
     }
 
-    func testInlineAndSavedSDKCallsRequestSeparateReadAndMutationApproval() async throws {
+    func testAllScreenshotScopesSkipInspectionApprovalAndPreserveSceneSelection() async throws {
         let responder = ScreenshotStorageDecisionRecorder()
         let session = AISession(id: UUID().uuidString)
         session.decisionResponders = DecisionResponderCentral()
         session.decisionResponders.register(responder)
-        for scope in [HostInspectionScope.appagent, .all] {
+        let parent = AISession(id: UUID().uuidString)
+        parent.inspectionSceneIdentifier = "parent-scene"
+        parent.allowsAppAgentInspection = false
+        session.decisionParent = parent
+        session.allowsAppAgentInspection = false
+        for scope in HostInspectionScope.allCases {
             for savesFile in [false, true] {
-                let output = try await ScreenshotTool().execute(
-                    arguments: ["scope": .string(scope.rawValue), "save_as_file": .bool(savesFile)], session: session
+                let arguments: [String: JSONValue] = [
+                    "scope": .string(scope.rawValue), "save_as_file": .bool(savesFile)
+                ]
+                let context = try await ScreenshotTool.captureContext(arguments: arguments, session: session)
+                XCTAssertEqual(context.scope, scope)
+                XCTAssertEqual(context.sceneIdentifier, "parent-scene")
+                session.inspectionSceneIdentifier = "child-scene"
+                let childContext = try await ScreenshotTool.captureContext(arguments: arguments, session: session)
+                XCTAssertEqual(childContext.sceneIdentifier, "child-scene")
+                session.inspectionSceneIdentifier = nil
+            }
+        }
+        session.inspectionSceneIdentifier = "missing-screenshot-scene"
+        for scope in HostInspectionScope.allCases {
+            let output = try await ScreenshotTool().execute(arguments: ["scope": .string(scope.rawValue)], session: session)
+            guard case .error(let message) = output else {
+                XCTFail("Unavailable scene must stop before capture")
+                continue
+            }
+            XCTAssertNotEqual(message, HostInspectionError.denied.localizedDescription)
+        }
+        let requests = await responder.requests
+        XCTAssertTrue(requests.isEmpty)
+        // The screenshot exception must not grant wider runtime or file inspection.
+        do {
+            _ = try await HostInspectionAccess.context(arguments: ["scope": .string("all")],
+                                                       session: session, tool: "app_runtime_inspect")
+            XCTFail("Runtime inspection must retain its original boundary")
+        } catch {
+            XCTAssertEqual(error as? HostInspectionError, .denied)
+        }
+    }
+
+    func testCancelledScreenshotContextDoesNotPromptOrPrepareCapture() async {
+        let session = AISession(id: UUID().uuidString)
+        let task = Task {
+            withUnsafeCurrentTask {
+                $0?.cancel()
+            }
+            do {
+                _ = try await ScreenshotTool.captureContext(arguments: ["scope": .string("all")], session: session)
+                XCTFail("Cancelled screenshot must not proceed")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+        }
+        await task.value
+    }
+
+    func testScreenshotExplicitGateCanRejectOrDetectSceneChangeWithoutApproval() async throws {
+        let gate = ScreenshotGateProbe()
+        let tools = ToolCentral()
+        await tools.register(ScreenshotTool())
+        let agent = AIAgent(
+            id: "screenshot-gate-\(UUID().uuidString)",
+            profile: AIAgentProfile(autoPersist: false, toolExecutionGate: gate, registerBuiltInTools: false),
+            toolCentral: tools, memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage()
+        )
+        let session = await agent.createSession(title: "Screenshot")
+        let responder = ScreenshotStorageDecisionRecorder()
+        session.decisionResponders = DecisionResponderCentral()
+        session.decisionResponders.register(responder)
+        for mode in [ScreenshotGateProbe.Mode.reject, .changeScene, .allow] {
+            await gate.setMode(mode)
+            session.inspectionSceneIdentifier = "original"
+            do {
+                let context = try await ScreenshotTool.captureContext(
+                    arguments: ["scope": .string("all")], session: session
                 )
-                guard case .error(let message) = output else {
-                    XCTFail("Denied approval must stop before capture")
-                    continue
-                }
-                XCTAssertEqual(message, HostInspectionError.denied.localizedDescription)
+                XCTAssertEqual(mode, .allow)
+                XCTAssertEqual(context.scope, .all)
+                XCTAssertEqual(context.sceneIdentifier, "original")
+            } catch {
+                XCTAssertNotEqual(mode, .allow)
+                XCTAssertTrue(error.localizedDescription.contains(mode == .reject ? "Host screenshot restriction" : "context changed"))
             }
         }
         let requests = await responder.requests
-        XCTAssertEqual(requests, [
-            .appAgentInspection(scope: .appagent, isMutation: false),
-            .appAgentInspection(scope: .appagent, isMutation: true),
-            .appAgentInspection(scope: .all, isMutation: false),
-            .appAgentInspection(scope: .all, isMutation: true)
-        ])
+        XCTAssertTrue(requests.isEmpty)
+    }
+}
+
+private actor ScreenshotGateProbe: ToolExecutionGate {
+    enum Mode {
+        case reject
+        case changeScene
+        case allow
+    }
+
+    private var mode = Mode.reject
+
+    func setMode(_ mode: Mode) {
+        self.mode = mode
+    }
+
+    func rejection(for tool: any ToolProtocol, arguments: [String: JSONValue], session: AISession) async -> String? {
+        if mode == .reject {
+            return "Host screenshot restriction"
+        }
+        if mode == .changeScene {
+            session.inspectionSceneIdentifier = "changed"
+        }
+        return nil
     }
 }
 

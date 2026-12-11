@@ -13,6 +13,7 @@ public struct SkillMetadata: Sendable {
     public let linkedFiles: [String]
     public let userInvocable: Bool
     public let modelInvocable: Bool
+    public let listedInRequestIndex: Bool
 
     public init(
         name: String,
@@ -20,7 +21,8 @@ public struct SkillMetadata: Sendable {
         category: String? = nil,
         linkedFiles: [String] = [],
         userInvocable: Bool = true,
-        modelInvocable: Bool = true
+        modelInvocable: Bool = true,
+        listedInRequestIndex: Bool = true
     ) {
         self.name = name
         self.description = description
@@ -28,6 +30,7 @@ public struct SkillMetadata: Sendable {
         self.linkedFiles = linkedFiles
         self.userInvocable = userInvocable
         self.modelInvocable = modelInvocable
+        self.listedInRequestIndex = listedInRequestIndex
     }
 }
 

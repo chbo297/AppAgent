@@ -91,7 +91,7 @@ public enum AppAgentUIChangeReason: Equatable, Sendable {
     /// 收起态拖拽结束后的吸附落点。
     case collapsedMoveResolution
 
-    /// 竖向拖拽改变对话面板展示高度，跟手逐帧。
+    /// 对话面板竖向移动结束，报告最终遮挡。
     case chatPanelHeightPan
 
     /// 加号面板展开 / 收起，或被拖动改变展示高度（输入栏随之避让）。
@@ -216,6 +216,15 @@ public struct AppAgentUIState: Equatable, Sendable {
 /// 工作区页面与宿主插槽视图之间的协议是另一套，见 `AppAgentWorkspaceHost`。
 @MainActor
 public protocol AppAgentUIDelegate: AnyObject {
+    func appAgentOpenReminder(_ id: UUID)
+
+    /// 系统查询浮层支持的方向时调用。返回非空方向集合；返回 nil 沿用 UIKit 默认值。
+    /// 宿主策略变化后可调用 AgentUI.invalidateHostInterfaceOrientations()。语音面板展示期间跳过此查询。
+    func appAgentSupportedInterfaceOrientations() -> UIInterfaceOrientationMask?
+
+    /// iOS 15 自动旋转开关。iOS 16 起请通过允许的方向集合表达限制。
+    func appAgentShouldAutorotate() -> Bool?
+
     /// The displayed session changed. `old` is the previously bound session id (nil on first bind),
     /// `new` is the now-current session id (nil if unbound).
     func appAgent(didSwitchSessionFrom old: String?, to new: String?)
@@ -229,8 +238,8 @@ public protocol AppAgentUIDelegate: AnyObject {
     /// AppAgent 的展示状态变了：输入栏展开/收起/位置、对话面板的位置与高度、
     /// 键盘避让，以及当前盖住宿主的所有区域。
     ///
-    /// 状态判等去重后才发，同一份状态不会重复回调；手势跟手期间
-    /// `animation.duration == 0`，宿主可据此选择只处理落位（`isAnimated == true`）。
+    /// 对话面板上下移动时，在拖动、减速和后续动画全部结束后报告最终几何。
+    /// 相同遮挡去重；实时命中或查询可直接读取 AgentUI.state。
     func appAgentUIStateDidChange(_ state: AppAgentUIState)
 
     /// 宿主当前页面底部需要 AppAgent 让出的高度（pt），例如首页底部 tab 栏；当前页面底部没有常驻控件返回 0。
@@ -244,6 +253,17 @@ public protocol AppAgentUIDelegate: AnyObject {
 
 // Default no-op implementations so adopters implement only what they need.
 public extension AppAgentUIDelegate {
+    func appAgentOpenReminder(_ id: UUID) {
+    }
+
+    func appAgentSupportedInterfaceOrientations() -> UIInterfaceOrientationMask? {
+        nil
+    }
+
+    func appAgentShouldAutorotate() -> Bool? {
+        nil
+    }
+
     func appAgent(didSwitchSessionFrom old: String?, to new: String?) {
     }
 

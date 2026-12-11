@@ -5,6 +5,37 @@ import UIKit
 
 @MainActor
 final class AgentUITests: XCTestCase {
+    func testCommandRepliesSynchronouslyAndRejectsBackgroundDelivery() async {
+        let command = "test.echoDate"
+        AgentUICommandChannel.shared.register(command) { arguments in
+            ["code": arguments["date"] is Date ? "ok" : "missing_date"]
+        }
+        XCTAssertEqual(Self.postCommand(command), "ok")
+        let backgroundCode = await Task.detached {
+            Self.postCommand(command)
+        }.value
+        XCTAssertEqual(backgroundCode, "main_thread_required")
+    }
+
+    private nonisolated static func postCommand(_ command: String) -> String? {
+        let id = UUID().uuidString
+        let reply = Locked<String?>(wrappedValue: nil)
+        let center = NotificationCenter.default
+        let observer = center.addObserver(forName: AgentUICommandChannel.result, object: nil, queue: nil) { note in
+            guard note.userInfo?["requestID"] as? String == id else {
+                return
+            }
+            reply.wrappedValue = (note.userInfo?["result"] as? [String: Any])?["code"] as? String
+        }
+        defer {
+            center.removeObserver(observer)
+        }
+        center.post(name: AgentUICommandChannel.request, object: nil, userInfo: [
+            "requestID": id, "version": "1", "command": command, "arguments": ["date": Date()]
+        ])
+        return reply.wrappedValue
+    }
+
     private func makeAgent(storage: any SessionStorage = InMemorySessionStorage()) -> AIAgent {
         AIAgent(
             id: UUID().uuidString,
@@ -18,16 +49,16 @@ final class AgentUITests: XCTestCase {
     }
 
     private func makeUI(
-        agent: AIAgent, session: AISession, showMode: AgentUI.ShowMode = .expanded,
-        presenter: AppAgentDecisionPresenter = AppAgentDecisionPresenter()
+        agent: AIAgent, session: AISession, displayState: AgentUI.DisplayState = .expanded,
+        cardController: AppAgentDecisionCardController = AppAgentDecisionCardController()
     ) -> AgentUI {
         let ui = AgentUI(
             agent: agent, session: session,
             window: AgentUITestWindow(),
-            showMode: showMode
+            displayState: displayState
         )
-        // Hidden construction cannot attach a presenter; keep these tests out of the shared registry.
-        ui.viewController.decisionPresenter = presenter
+        // Hidden construction cannot attach a cardController; keep these tests out of the shared registry.
+        ui.viewController.decisionCardController = cardController
         return ui
     }
 
@@ -67,28 +98,79 @@ final class AgentUITests: XCTestCase {
         }
     }
 
+    func testExpandingAgentRestoresEachSessionDetentWithoutFocusingInput() async throws {
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        let ui = makeUI(agent: agent, session: session, displayState: .collapsed)
+        defer {
+            dispose(ui)
+        }
+        ui.show()
+        let controller = ui.viewController
+        for panel in [SessionChatPanel.collapsed, .half, .full] {
+            ui.setDisplayState(.collapsed, animated: false)
+            session.setChatPanel(panel)
+            controller.chatPanelDidSettle(at: .peek)
+            ui.setDisplayState(.expanded, animated: false)
+            await drainTasks()
+            XCTAssertEqual(ui.displayState, .expanded)
+            XCTAssertFalse(controller.chatPanelContainer.isHidden)
+            XCTAssertFalse(controller.inputBar.textView.isFirstResponder)
+            XCTAssertEqual(ui.state.keyboardHeight, 0)
+            XCTAssertEqual(session.chatPanel, panel)
+        }
+    }
+
+    func testSendButtonSubmitsDraftWithoutSecondaryMenu() async throws {
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        let ui = makeUI(agent: agent, session: session)
+        defer {
+            dispose(ui)
+        }
+        ui.show()
+        let controller = ui.viewController
+        let bar = controller.inputBar
+        let attachment = AIAgentMessage.Attachment(id: "notes", kind: .file, name: "notes.txt", mediaType: "text/plain", byteCount: 10)
+        bar.addAttachments([attachment])
+        XCTAssertEqual(bar.trailingAction, .send)
+        XCTAssertNil(bar.trailingActionButton.menu)
+        bar.text = "整理笔记"
+        XCTAssertNil(bar.trailingActionButton.menu)
+        XCTAssertNil(bar.trailingActionButton.accessibilityHint)
+        try invokeRegisteredAction(bar.trailingActionButton)
+        let sent = controller.chatMessages.filter { message in
+            message.role == .user
+        }
+        XCTAssertEqual(sent.map(\.text), ["整理笔记"])
+        XCTAssertEqual(sent.first?.attachments.map(\.id), ["notes"])
+        XCTAssertTrue(bar.text.isEmpty)
+        XCTAssertTrue(bar.attachments.isEmpty)
+        await controller.currentStreamTask?.value
+    }
+
     func testHiddenModeAndSessionChangesNeverRevealUI() async throws {
         let agent = makeAgent()
         let first = try await agent.prepareInitialSession()
         let second = await agent.createSession()
-        let ui = makeUI(agent: agent, session: first, showMode: .collapsed)
+        let ui = makeUI(agent: agent, session: first, displayState: .collapsed)
         defer {
             dispose(ui)
         }
         XCTAssertTrue(ui.agent === agent)
         XCTAssertTrue(ui.session === first)
         XCTAssertFalse(ui.isVisible)
-        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertEqual(ui.displayState, .collapsed)
         XCTAssertNil(agent.activateSessionHandler)
 
-        ui.setShowMode(.expanded, animated: false)
+        ui.setDisplayState(.expanded, animated: false)
         try ui.setSession(second)
         second.setChatPanel(.full)
         second.uiState.appendStreamingText("hidden update")
         await drainTasks()
         XCTAssertTrue(ui.session === second)
         XCTAssertTrue(agent.lastSelectedSession === second)
-        XCTAssertEqual(ui.showMode, .expanded)
+        XCTAssertEqual(ui.displayState, .expanded)
         XCTAssertFalse(ui.isVisible)
         XCTAssertFalse(ui.state.isWindowVisible)
         XCTAssertTrue(ui.state.areas.isEmpty, "Hidden UI must not report even the ball as occluding")
@@ -99,10 +181,10 @@ final class AgentUITests: XCTestCase {
         XCTAssertTrue(ui.isVisible)
         XCTAssertFalse(ui.viewController.inputBar.isCollapsed)
         ui.hide()
-        ui.setShowMode(.collapsed, animated: false)
+        ui.setDisplayState(.collapsed, animated: false)
         try ui.setSession(first)
         XCTAssertFalse(ui.isVisible)
-        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertEqual(ui.displayState, .collapsed)
         ui.show()
         XCTAssertTrue(ui.viewController.inputBar.isCollapsed, "The stored hidden mode must survive first/next layout")
     }
@@ -218,18 +300,18 @@ final class AgentUITests: XCTestCase {
         XCTAssertFalse(newActivation(second.id))
     }
 
-    func testCollapseReleasesDecisionPresentationButKeepsWaitingAndBackgroundWrites() async throws {
+    func testCollapseHidesDecisionCardButKeepsWaitingAndBackgroundWrites() async throws {
         let agent = makeAgent()
         let session = try await agent.prepareInitialSession()
         let background = await agent.createSession()
-        let presenter = AppAgentDecisionPresenter()
+        let cardController = AppAgentDecisionCardController()
         let responders = DecisionResponderCentral()
-        responders.register(presenter)
+        responders.register(cardController)
         session.decisionResponders = responders
-        let ui = makeUI(agent: agent, session: session, presenter: presenter)
+        let ui = makeUI(agent: agent, session: session, cardController: cardController)
         defer {
             dispose(ui)
-            presenter.settlePendingDecisions()
+            cardController.settlePendingDecisions()
         }
         ui.show()
         var outcome: DecisionOutcome?
@@ -245,10 +327,10 @@ final class AgentUITests: XCTestCase {
             return
         }
 
-        ui.setShowMode(.collapsed, animated: false)
+        ui.setDisplayState(.collapsed, animated: false)
         XCTAssertTrue(ui.isVisible, "Collapse is not hide")
-        XCTAssertFalse(ui.viewController.allowsDecisionPresentation)
-        XCTAssertFalse(ui.viewController.decisionPresenterAttached)
+        XCTAssertFalse(ui.viewController.canShowDecisionCard)
+        XCTAssertFalse(ui.viewController.decisionCardControllerAttached)
         XCTAssertTrue(ui.viewController.pendingDecisions.isEmpty)
         XCTAssertTrue(ui.viewController.chatPanelView.decisionCard.isHidden)
         XCTAssertNotNil(session.uiState.onChange, "Collapse retains data observation, unlike hide")
@@ -274,17 +356,17 @@ final class AgentUITests: XCTestCase {
         }
         await drainTasks()
         XCTAssertNil(outcome, "Collapse must not settle or deny the user's pending decision")
-        XCTAssertEqual(presenter.pendingCount, 1)
+        XCTAssertEqual(cardController.pendingCount, 1)
         XCTAssertEqual(session.uiState.pendingDecisionCount, 1)
-        XCTAssertEqual(ui.showMode, .collapsed, "Background mutations cannot expand the UI")
+        XCTAssertEqual(ui.displayState, .collapsed, "Background mutations cannot expand the UI")
         XCTAssertTrue(ui.session === session)
 
-        ui.setShowMode(.expanded, animated: false)
+        ui.setDisplayState(.expanded, animated: false)
         XCTAssertEqual(ui.viewController.pendingDecisions[session.id]?.count, 1)
         XCTAssertNil(outcome)
         answer.cancel()
         guard await eventually("Cancellation must release the decision wait", until: {
-            outcome != nil && presenter.pendingCount == 0 && session.uiState.pendingDecisionCount == 0
+            outcome != nil && cardController.pendingCount == 0 && session.uiState.pendingDecisionCount == 0
         }) else {
             return
         }

@@ -241,28 +241,6 @@ public enum HostInspectionUIKit {
         }
         return roots(window)
     }
-
-    /// Fail closed rather than draw an allowed ancestor containing excluded SDK pixels.
-    /// Even hidden/offscreen descendants count: rendering callbacks/layout can reveal them.
-    static func screenshotRejection(for view: UIView, context: HostInspectionContext) -> String? {
-        guard includes(view, context: context) else { return "Inspection denied: screenshot target is outside scope." }
-        if context.scope != .all {
-            func containsExcluded(_ node: UIView) -> Bool {
-                !includes(node, context: context) || node.subviews.contains(where: containsExcluded)
-            }
-            if containsExcluded(view) {
-                return "Inspection denied: screenshot target contains out-of-scope views. Choose a scope-safe subtree."
-            }
-            // Backdrop effects can sample pixels outside the selected subtree.
-            func containsBackdrop(_ node: UIView) -> Bool {
-                node is UIVisualEffectView || node.subviews.contains(where: containsBackdrop)
-            }
-            if containsBackdrop(view) {
-                return "Inspection denied: backdrop effects cannot be isolated in a limited-scope screenshot."
-            }
-        }
-        return nil
-    }
 }
 
 /// Generic only so lifetime/handle invariants can be tested without constructing UIWindow

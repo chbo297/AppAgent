@@ -8,10 +8,10 @@ import UIKit
 
 /// 对话流面板可以稳定停靠的三个业务档位。
 enum AppAgentChatPanelDetent: CaseIterable {
-    /// 只在 inputBar 上方露出拖拽提示区域。
+    /// 可见内容与输入栏完全重合。
     case peek
 
-    /// 默认半屏高度加上顶部手柄区与标题栏高度。
+    /// 沿可用展开距离向上展开一半。
     case half
 
     /// 展开时允许拖拽手柄区进入顶部安全区，内容区域仍从安全区下沿开始。
@@ -24,28 +24,24 @@ struct AppAgentChatPanelGeometry: Equatable {
     /// 面板展开时的圆角半径（四角相同）；收起过渡中插值到输入栏的圆角。
     static let cornerRadius: CGFloat = 20
 
-    /// 顶部拖拽手柄区的固定高度；peek 时只在 inputBar 上方露出这一段。
+    /// 顶部拖拽手柄区的固定高度；peek 时保留透明的拖动区域。
     static let dragHandleAreaHeight: CGFloat = 28
 
     /// BODragScroll 持有的固定面板尺寸。
     ///
-    /// **只随窗口尺寸/安全区变化，键盘完全不参与**：键盘只把 ChatPanel 容器整体上移
-    /// （`AppAgentChatPanelContainerView` 的 frame）。输入态切换可用档位，各档的高度仍以窗口为准。
+    /// 高度由输入栏底边到顶部安全区的距离及手柄高度决定。
     let panelSize: CGSize
 
     /// peek 档对应的实际展示高度。
     let peekHeight: CGFloat
 
-    /// half 档对应的实际展示高度：原半屏值加手柄区与标题栏，最多到 full。
+    /// half 档对应的实际展示高度：peek 和 full 的中点。
     let halfHeight: CGFloat
 
     /// ChatPanel 的最大展示高度：拖拽手柄区可占用顶部安全区，内容区域不越过安全区下沿。
     let maximumDisplayHeight: CGFloat
 
-    /// 内部消息列表的底部 inset：展开态 inputBar 白色背景顶部到屏幕底部的高度。
-    ///
-    /// 只由安全区和 bar 高度决定：键盘弹出时 inputBar 与 ChatPanel 容器会一起上移，列表不需要再改 inset；
-    /// 面板拖动过程中列表滚动指标也因此不会被反复重算。只有草稿行数变化让 bar 长高时才跟着变。
+    /// 展开态输入栏占用列表底部的高度，含画布自身的底部安全区。
     let listBottomInset: CGFloat
 
     /// 展开态 inputBar 的高度（随草稿行数在单行与最大行数之间变化）；peek 的紧凑框与它等高。
@@ -60,16 +56,11 @@ struct AppAgentChatPanelGeometry: Equatable {
     /// inputBar 的可变宽度只驱动外层容器（`AppAgentChatPanelContainerView`）的横向平移与淡出，
     /// 不改面板尺寸——否则手势每帧都会连带触发列表宽度变化与整表行高重测。旋转、分屏等让静止展开宽度
     /// 变化时面板才跟着变。`expandedInputBarWidth` 为 nil 或无效时（inputBar 几何未就绪）按 view 宽度。
-    /// 键盘同样不是参数：键盘只让宿主把整个 ChatPanel 容器上移，面板几何不跟着变。
-    ///
-    /// `hostReservedBottomHeight` 只抬高 peek 档：收起态输入栏停在宿主预留高度之上，peek 的紧凑框要和它对齐；
-    /// half / full 档输入栏回到安全区位置，面板仍铺到屏幕底部。
     init?(
         bounds: CGRect,
         safeAreaInsets: UIEdgeInsets,
         expandedInputBarWidth: CGFloat? = nil,
-        inputBarHeight: CGFloat = AppAgentInputBarMetrics.barHeight,
-        hostReservedBottomHeight: CGFloat = 0
+        inputBarHeight: CGFloat = AppAgentInputBarMetrics.barHeight
     ) {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
 
@@ -95,14 +86,9 @@ struct AppAgentChatPanelGeometry: Equatable {
         )
         let peekHeight = min(
             maximumDisplayHeight,
-            max(0, listBottomInset + hostReservedBottomHeight + Self.dragHandleAreaHeight)
+            max(0, listBottomInset + Self.dragHandleAreaHeight)
         )
-        // 在原 half 高度上补足顶部手柄区与标题栏占用的空间，不改变 peek/full。
-        let fixedTopAreaHeight = Self.dragHandleAreaHeight + AppAgentChatPanelMetrics.navigationBarHeight
-        let halfHeight = min(
-            maximumDisplayHeight,
-            max(peekHeight, maximumDisplayHeight * 0.5) + fixedTopAreaHeight
-        )
+        let halfHeight = (peekHeight + maximumDisplayHeight) / 2
 
         panelSize = CGSize(width: panelWidth, height: panelHeight)
         self.peekHeight = peekHeight
@@ -274,7 +260,6 @@ struct AppAgentChatPanelContentLayout: Equatable {
             height: min(compactHeight, contentAreaFrame.height)
         )
 
-        // 【竖向收起几何计算点】A 到 B 之间只通过 compactProgress 插值，背景与 viewport 使用同一结果。
         let presentationFrame = Self.interpolate(
             from: sourceFrame,
             to: compactFrame,

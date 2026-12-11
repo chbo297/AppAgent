@@ -45,6 +45,86 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
     }
 
+    func testPanelMotionPublishesOneFinalWebLayout() async throws {
+        let agent = makeIsolatedAgent()
+        let session = await agent.createSession()
+        try session.updateWorkspace { data in
+            data.h5.files["index.html"] = "<main>workspace</main>"
+            data.isShown = true
+        }
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let controller = ui.viewController
+        let panel = controller.chatPanelCoordinator
+        let container = try XCTUnwrap(controller.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady && !panel.dragScrollView.isMovementActive
+        }
+        let web = try webView(page)
+        _ = try await evaluate("""
+            window.panelLayouts = 0;
+            window.addEventListener('appagent:layout', () => window.panelLayouts++);
+            null
+            """, on: web)
+        panel.move(to: .peek, animated: false)
+        panel.move(to: .half, animated: false)
+        panel.move(to: .full, animated: false)
+        try await waitUntil {
+            !panel.dragScrollView.isMovementActive
+        }
+        let count = try await evaluate("String(window.panelLayouts)", on: web)
+        XCTAssertEqual(count, "1")
+        XCTAssertTrue(container.currentChild === page)
+    }
+
+    func testToggleDocksToAllSafeEdgesAndRestoresForEachPage() throws {
+        let page = AppAgentWorkspacePageVC()
+        let first = try session("first")
+        let second = try session("second")
+        defer {
+            page.releaseResources()
+        }
+        try page.render(session: first)
+        page.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        page.additionalSafeAreaInsets = UIEdgeInsets(top: 50, left: 12, bottom: 34, right: 20)
+        page.view.setNeedsLayout()
+        page.view.layoutIfNeeded()
+        let button = try XCTUnwrap(page.view.subviews.compactMap { view in
+            view as? AppAgentPageToggleButton
+        }.first)
+        let limits = page.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 28, dy: 28)
+        XCTAssertEqual(button.center, limits.origin)
+        let cases: [(CGPoint, SessionWorkspace.TogglePosition)] = [
+            (CGPoint(x: limits.minX + 2, y: limits.midY), .init(edge: .left, fraction: 0.5)),
+            (CGPoint(x: limits.maxX - 2, y: limits.midY), .init(edge: .right, fraction: 0.5)),
+            (CGPoint(x: limits.midX, y: limits.minY + 2), .init(edge: .top, fraction: 0.5)),
+            (CGPoint(x: limits.midX, y: limits.maxY - 2), .init(edge: .bottom, fraction: 0.5))
+        ]
+        for (point, expected) in cases {
+            XCTAssertEqual(SessionWorkspace.TogglePosition.nearest(to: point, in: limits), expected)
+        }
+        let position = SessionWorkspace.TogglePosition(edge: .bottom, fraction: 0.25)
+        try first.updateWorkspace { workspace in
+            workspace.togglePosition = position
+        }
+        try page.render(session: first)
+        XCTAssertEqual(button.center, CGPoint(x: limits.minX + limits.width / 4, y: limits.maxY))
+        try page.render(session: second)
+        XCTAssertEqual(button.center, limits.origin)
+        page.view.frame.size = CGSize(width: 800, height: 400)
+        page.view.layoutIfNeeded()
+        try page.render(session: first)
+        let rotated = page.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 28, dy: 28)
+        XCTAssertEqual(button.center, CGPoint(x: rotated.minX + rotated.width / 4, y: rotated.maxY))
+    }
+
     func testStateChangesDuringLoadingUseLatestSessionData() async throws {
         let session = try session("loading")
         let page = AppAgentWorkspacePageVC()
@@ -148,13 +228,18 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         let agent = AIAgent(id: "switch-view", profile: .init(autoPersist: false, registerBuiltInTools: false),
                             sessionStorage: InMemorySessionStorage())
         let session = await agent.createSession()
-        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), showMode: .collapsed)
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .collapsed)
         try session.updateWorkspace { data in
             data.h5.files["index.html"] = "<main>workspace</main>"
             data.isShown = false
         }
+        // The bridge accepts commands from a WebView attached to the visible workspace.
+        let hostWindow = UIWindow(frame: ui.viewController.view.bounds)
+        hostWindow.rootViewController = ui.viewController
+        hostWindow.isHidden = false
         ui.show()
         defer {
+            hostWindow.isHidden = true
             ui.hide()
             ui.workspace.tearDown()
         }
@@ -185,16 +270,249 @@ final class WorkspaceSessionBindingTests: XCTestCase {
                 }
             }
         }
+        page.suspendInteraction()
+        let inactive = try await switchFromPage("chatPanel")
+        XCTAssertFalse(inactive)
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
+        page.setWorkspaceActive(true)
         let response = try await switchFromPage("chatPanel")
         XCTAssertTrue(response)
-        XCTAssertEqual(ui.showMode, .expanded)
+        XCTAssertEqual(ui.displayState, .expanded)
         XCTAssertEqual(session.chatPanel, .full)
         XCTAssertThrowsError(try ui.switchView(to: .workspace, for: AISession(id: session.id)))
+        let impostor = AISession(id: session.id)
+        XCTAssertFalse(ui.workspace.revealHostInterface(for: impostor))
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertTrue(ui.workspace.revealHostInterface(for: session))
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertNotNil(session.workspace.h5.files["index.html"])
+        XCTAssertEqual(session.chatPanel, .full)
+        try ui.switchView(to: .workspace, for: session)
+        try await waitUntil {
+            page.isPageReady
+        }
         let folded = try await switchFromPage("workspace")
         XCTAssertTrue(folded)
-        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertEqual(session.chatPanel, .full)
+    }
+
+    func testFirstLayoutRevealsLiveProgressUntilChatReopensOrTurnEnds() async throws {
+        let agent = makeIsolatedAgent()
+        let session = await agent.createSession()
+        let background = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let turn = session.addUserMessage("展示布局")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        let record = try XCTUnwrap(session.turnRecord(turnID: turn))
+        session.uiState.beginRunActivity(runID: run)
+        session.uiState.openRunActivity(runID: run, turnID: turn, startedAt: record.startedAt)
+        let tool = AppAgentWorkspaceTool()
+        let arguments: [String: JSONValue] = [
+            "op": .string("write"), "trigger": .string("now"),
+            "files": .object(["index.html": .string("<main>页面框架</main>")])
+        ]
+        let receipt = try await tool.execute(arguments: arguments, session: background)
+        guard case .json(.object(let fields)) = receipt else {
+            return XCTFail("Missing write receipt")
+        }
+        XCTAssertEqual(fields["previewError"], .string("not_foreground"))
+        XCTAssertEqual(fields["focused"], .bool(false))
+        XCTAssertTrue(background.workspace.hasContent)
+        XCTAssertEqual(ui.displayState, .expanded)
+
+        let firstWrite = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try await tool.execute(arguments: arguments, session: session)
+        }
+        guard case .json(.object(let preview)) = firstWrite else {
+            return XCTFail("Missing preview receipt")
+        }
+        XCTAssertEqual(preview["focused"], .bool(true))
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertTrue(session.workspace.isShown)
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady
+        }
+        func waitForDetail(_ expected: String?) async throws {
+            let web = try webView(page)
+            for _ in 0..<100 {
+                let detail: String? = try await withCheckedThrowingContinuation { continuation in
+                    web.callAsyncJavaScript("return globalThis.appAgentProgressCard?.body.textContent ?? null",
+                                            arguments: [:], in: nil, in: .defaultClient) { result in
+                        continuation.resume(with: result.map { value in
+                            value as? String
+                        })
+                    }
+                }
+                if detail == expected {
+                    return
+                }
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+            XCTFail("Workspace progress did not reach the expected state")
+        }
+        session.uiState.appendRunActivity(.reasoning("正在整理分区"), runID: run, turnID: turn)
+        try await waitForDetail("正在整理分区")
+        session.uiState.appendStreamingText("正在补充 <详情>")
+        try await waitForDetail("正在补充 <详情>")
+        let web = try webView(page)
+        let animationCheck = """
+            const card = globalThis.appAgentProgressCard;
+            if (card.label.data !== '正在生成' || card.dots.hidden || card.dots.textContent !== '...') {
+                return false;
+            }
+            const animation = card.dots.getAnimations()[0];
+            if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                return !animation;
+            }
+            if (!animation) {
+                return false;
+            }
+            animation.pause();
+            const frames = [50, 450, 850, 1250].map(time => {
+                animation.currentTime = time;
+                return getComputedStyle(card.dots).clipPath;
+            });
+            animation.play();
+            return new Set(frames).size === 3 && frames[0] === frames[3];
+            """
+        let cycles: Bool = try await withCheckedThrowingContinuation { continuation in
+            web.callAsyncJavaScript(animationCheck, arguments: [:], in: nil, in: .defaultClient) { result in
+                continuation.resume(with: result.map { value in
+                    value as? Bool == true
+                })
+            }
+        }
+        XCTAssertTrue(cycles)
+        let placement = try await evaluate("""
+            (() => {
+                const host = document.querySelector('[data-appagent-progress]');
+                const bounds = host.getBoundingClientRect();
+                return String(bounds.left > innerWidth / 4 && bounds.top >= 0 && bounds.height > 0
+                    && bounds.height <= 72 && getComputedStyle(host).pointerEvents === 'none'
+                    && !host.shadowRoot && !host.textContent);
+            })()
+            """, on: webView(page))
+        XCTAssertEqual(placement, "true")
+
+        try ui.switchView(to: .chatPanel, for: session, animated: false)
+        try await waitForDetail(nil)
+        let read = try await tool.execute(arguments: ["op": .string("read")], session: session)
+        guard case .json(.object(let covered)) = read else {
+            return XCTFail("Missing Workspace visibility")
+        }
+        XCTAssertEqual(covered["onScreen"], .bool(true))
+        XCTAssertEqual(covered["focused"], .bool(false))
+        _ = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try await tool.execute(arguments: [
+                "op": .string("edit"), "path": .string("index.html"),
+                "old": .string("页面框架"), "new": .string("分区详情")
+            ], session: session)
+        }
+        XCTAssertEqual(ui.displayState, .expanded)
+        try ui.switchView(to: .workspace, for: session, animated: false)
+        try await waitUntil {
+            page.isPageReady
+        }
+        try await waitForDetail("正在补充 <详情>")
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        session.uiState.setStreaming(false)
+        try await waitForDetail(nil)
+        XCTAssertTrue(session.workspace.isShown)
+    }
+
+    func testReplyButtonsSelectTheirOwnDisplayAndFollowTheWindowToggle() async throws {
+        let agent = makeIsolatedAgent()
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        var answers: [ChatMessage] = []
+        for text in ["A", "B", "C"] {
+            let turn = session.addUserMessage(text)
+            let run = UUID()
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+            if text != "B" {
+                try AIAgentTurnRecord.$executingRunID.withValue(run) {
+                    try session.updateWorkspace { data in
+                        data.h5.files["index.html"] = "<main>\(text)</main>"
+                    }
+                }
+            }
+            session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+            let reply = AIAgentMessage(role: .assistant, content: [.text(text)], turnID: turn)
+            let rows = ChatMessageAssembler.assemble(session.messages + [reply], turnRecords: session.turnRecords)
+            answers.append(try XCTUnwrap(rows.last))
+        }
+        let list = ui.viewController.chatPanelView.listView
+        try await waitUntil {
+            list.workspaceButtonState?(answers[2]).selected == true
+        }
+        XCTAssertEqual(answers.map(\.offersWorkspace), [true, false, true])
+        list.setMessages(answers)
+        let table = try XCTUnwrap(list.subviews.compactMap { view in
+            view as? UITableView
+        }.first)
+        func replyButton(_ row: Int) throws -> UIButton {
+            let index = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: index, at: .middle, animated: false)
+            table.layoutIfNeeded()
+            return try XCTUnwrap((table.cellForRow(at: index) as? ChatMessageCell)?.browseButton)
+        }
+        XCTAssertTrue(try replyButton(2).isSelected)
+        XCTAssertTrue(try replyButton(1).isHidden)
+        let firstButton = try replyButton(0)
+        let firstCell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)) as? ChatMessageCell)
+        let glyph = try XCTUnwrap(firstButton.subviews.compactMap { view in
+            view as? AppAgentPageToggleGlyph
+        }.first)
+        let icon = glyph.convert(glyph.bounds, to: firstCell)
+        let text = firstCell.messageTextView.convert(firstCell.messageTextView.bounds, to: firstCell)
+        XCTAssertEqual(icon.minX, text.minX, accuracy: 0.5)
+        XCTAssertEqual(icon.minY - text.maxY, 8, accuracy: 0.5)
+        XCTAssertEqual(icon.size, CGSize(width: 18, height: 15))
+        XCTAssertEqual(firstButton.bounds.size, CGSize(width: 44, height: 44))
+        XCTAssertNil(firstButton.currentTitle)
+        XCTAssertEqual(firstButton.accessibilityLabel, "查看展示")
+        XCTAssertFalse(firstButton.isSelected)
+        firstButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(firstButton.isSelected)
+        XCTAssertTrue(ui.workspace.buttonState(for: answers[0]).selected)
+        XCTAssertFalse(ui.workspace.buttonState(for: answers[2]).selected)
+        XCTAssertEqual(ui.displayState, .expanded)
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady
+        }
+        let shown = try await evaluate("document.querySelector('main').textContent", on: webView(page))
+        XCTAssertEqual(shown, "A")
+        ui.viewController.onWorkspaceTapped?()
+        XCTAssertFalse(ui.workspace.buttonState(for: answers[0]).selected)
+        list.onBrowseWorkspace?(answers[2])
+        XCTAssertTrue(ui.workspace.buttonState(for: answers[2]).selected)
+        list.onBrowseWorkspace?(answers[2])
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertFalse(ui.workspace.buttonState(for: answers[2]).selected)
     }
 
     func testBrowseBelongsToAnsweredTurnAndSurvivesEncoding() async throws {
@@ -237,7 +555,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             data.isShown = true
             data.h5.files["index.html"] = "<main>workspace</main>"
         }
-        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), showMode: .collapsed)
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
         let host = WorkspaceActionHost()
         ui.workspace.configure(host: host)
         ui.show()
@@ -265,7 +583,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertEqual(reason, "destination unavailable")
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertTrue(container.currentChild === page)
-        ui.setShowMode(.expanded, animated: false)
+        ui.setDisplayState(.expanded, animated: false)
         let send = """
             window.hostApp.send('open', {
                 parameters: {
@@ -280,7 +598,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
         XCTAssertEqual(host.calls, ["refused", "open"])
         XCTAssertEqual(host.lastParams?["parameters"]?["navigate"], .bool(true))
-        XCTAssertEqual(ui.showMode, .collapsed)
+        XCTAssertEqual(ui.displayState, .collapsed)
         XCTAssertEqual(session.chatPanel, .half)
     }
 
@@ -296,7 +614,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
         let ui = AgentUI(agent: agent, session: session,
                          window: AgentUITestWindow())
-        ui.viewController.decisionPresenter = AppAgentDecisionPresenter()
+        ui.viewController.decisionCardController = AppAgentDecisionCardController()
         let workspace = ui.workspace
         let host = WorkspaceActionHost()
         workspace.configure(host: host)

@@ -1,6 +1,62 @@
 #if canImport(UIKit)
 import UIKit
 
+/// In-process command channel for native host integrations. Only explicitly registered commands run.
+@MainActor
+public final class AgentUICommandChannel {
+    public static let shared = AgentUICommandChannel()
+    public nonisolated static let request = Notification.Name("AppAgent.Command.Request")
+    public nonisolated static let result = Notification.Name("AppAgent.Command.Result")
+
+    public typealias Handler = @MainActor ([String: Any]) -> [String: Any]
+    private var handlers: [String: Handler] = [:]
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: Self.request, object: nil, queue: nil) { notification in
+            Self.receive(notification)
+        }
+    }
+
+    public func register(_ command: String, handler: @escaping Handler) {
+        handlers[command] = handler
+    }
+
+    private nonisolated static func receive(_ notification: Notification) {
+        guard let fields = notification.userInfo, let id = fields["requestID"] as? String, !id.isEmpty else {
+            return
+        }
+        guard Thread.isMainThread else {
+            postReply(["ok": false, "code": "main_thread_required"], id: id)
+            return
+        }
+        // A synchronous main-thread notification may contain arbitrary ObjC objects.
+        // The dictionary is consumed before this observer returns.
+        nonisolated(unsafe) let mainThreadFields = fields
+        MainActor.assumeIsolated {
+            postReply(shared.reply(to: mainThreadFields), id: id)
+        }
+    }
+
+    private func reply(to fields: [AnyHashable: Any]) -> [String: Any] {
+        guard (fields["version"] as? String) == "1" else {
+            return ["ok": false, "code": "unsupported_version"]
+        }
+        guard let command = fields["command"] as? String, let args = fields["arguments"] as? [String: Any] else {
+            return ["ok": false, "code": "invalid_request"]
+        }
+        guard let handler = handlers[command] else {
+            return ["ok": false, "code": "unknown_command"]
+        }
+        return handler(args)
+    }
+
+    private nonisolated static func postReply(_ reply: [String: Any], id: String) {
+        NotificationCenter.default.post(name: result, object: nil, userInfo: [
+            "version": "1", "requestID": id, "result": reply
+        ])
+    }
+}
+
 public struct AgentUIError: LocalizedError {
     public let message: String
     public var errorDescription: String? {
@@ -9,10 +65,10 @@ public struct AgentUIError: LocalizedError {
 }
 
 /// 一套 AppAgent 前台界面的唯一公开入口。Agent/Session 管数据，本类型只绑定和展示。
-/// 初始化后隐藏；show/hide 与 ShowMode 独立，隐藏期间切换会话或模式不会唤起 UI。
+/// 初始化后隐藏；show/hide 与 DisplayState 独立，隐藏期间切换会话或模式不会唤起 UI。
 @MainActor
 public final class AgentUI {
-    public enum ShowMode: Sendable {
+    public enum DisplayState: String, Sendable {
         case collapsed
         case expanded
     }
@@ -25,9 +81,14 @@ public final class AgentUI {
     public var isVisible: Bool {
         !window.isHidden
     }
-    public var showMode: ShowMode {
-        isVisible && viewController.hasLaidOutInputBar
-            ? (viewController.inputBar.isCollapsed ? .collapsed : .expanded) : storedShowMode
+    public var displayState: DisplayState {
+        guard isVisible && viewController.hasLaidOutInputBar else {
+            return storedDisplayState
+        }
+        if viewController.inputBar.isCollapsed {
+            return .collapsed
+        }
+        return .expanded
     }
     public var state: AppAgentUIState {
         viewController.uiState
@@ -89,39 +150,39 @@ public final class AgentUI {
     // SDK 内部测试/诊断可访问，不作为宿主接入 API。
     let window: any AgentUIWindow
     let viewController: AppAgentViewController
-    private var storedShowMode: ShowMode
+    private var storedDisplayState: DisplayState
     private var selectionRevision = UUID()
     private var pendingShowRevision: UUID?
     private var lifecycleObservation: AgentUINotificationObservation?
 
     public static func start(
         in scene: UIWindowScene,
-        showMode: ShowMode = .expanded
+        displayState: DisplayState = .expanded
     ) async throws -> AgentUI {
-        try await start(in: scene, agent: AIAgent.default, showMode: showMode)
+        try await start(in: scene, agent: AIAgent.default, displayState: displayState)
     }
 
     static func start(
         in scene: UIWindowScene,
         agent resolved: AIAgent,
-        showMode: ShowMode = .expanded
+        displayState: DisplayState = .expanded
     ) async throws -> AgentUI {
         let session = try await resolved.prepareInitialSession()
-        let ui = AgentUI(agent: resolved, session: session, window: AppAgentWindow(windowScene: scene), showMode: showMode)
+        let ui = AgentUI(agent: resolved, session: session, window: AppAgentWindow(windowScene: scene), displayState: displayState)
         await ui.workspace.installTools(for: resolved)
         return ui
     }
 
-    init(agent: AIAgent, session: AISession, window: any AgentUIWindow, showMode: ShowMode = .expanded) {
+    init(agent: AIAgent, session: AISession, window: any AgentUIWindow, displayState: DisplayState = .expanded) {
         self.agent = agent
         self.window = window
-        self.storedShowMode = showMode
+        self.storedDisplayState = displayState
         let controller = AppAgentViewController()
         self.viewController = controller
         self.workspace = AgentWorkspaceUI(chatViewController: controller)
         controller.isManagedByAgentUI = true
         controller.uiOwner = self
-        controller.startsInputBarCollapsed = showMode == .collapsed
+        controller.startsInputBarCollapsed = displayState == .collapsed
         controller.agent = agent
         window.configureForAgentUI()
         window.rootViewController = controller
@@ -156,30 +217,34 @@ public final class AgentUI {
 
     /// 切换当前会话的查看目标；原对话档位由会话继续持有。
     public func switchView(to target: AppAgentViewTarget, for session: AISession, animated: Bool = true) throws {
-        guard Self.foreground === self, self.session === session else {
+        guard Self.foreground === self, self.session === session, viewController.isApplicationActive,
+              UIApplication.shared.applicationState == .active else {
             throw AppAgentViewSwitchError.notForeground
         }
         if target == .workspace {
             try workspace.showForBrowsing(session)
-        }
-        let mode: ShowMode = target == .workspace ? .collapsed : .expanded
-        if target == .workspace, showMode == .expanded {
             viewController.chatPanelView.listView.rememberWorkspaceReadingPosition()
             viewController.inputBar.endEditing(true)
-        }
-        if showMode != mode {
-            setShowMode(mode, animated: animated)
+            viewController.chatPanelContainer.isHidden = true
+            viewController.notifyUIStateChangeIfNeeded(reason: .workspace)
+        } else {
+            setDisplayState(.expanded, animated: animated)
         }
     }
 
-    public func setShowMode(_ mode: ShowMode, animated: Bool = true) {
-        storedShowMode = mode
+    public func setDisplayState(_ mode: DisplayState, animated: Bool = true) {
+        storedDisplayState = mode
         guard isVisible else {
             viewController.notifyUIStateChangeIfNeeded(reason: .visibility)
             return
         }
+        applyDisplayState(mode, animated: animated)
+        viewController.updateDecisionCardEligibility()
+    }
+
+    private func applyDisplayState(_ mode: DisplayState, animated: Bool) {
         viewController.setInputBarCollapsed(mode == .collapsed, animated: animated)
-        viewController.updateDecisionPresentationEligibility()
+        viewController.notifyUIStateChangeIfNeeded(reason: .visibility)
     }
 
     public func show() {
@@ -195,14 +260,15 @@ public final class AgentUI {
         guard !isVisible else {
             return
         }
-        viewController.setInputBarCollapsed(storedShowMode == .collapsed, animated: false)
+        applyDisplayState(storedDisplayState, animated: false)
         window.isHidden = false
+        viewController.invalidateInterfaceOrientations()
         window.layoutIfNeeded()
         viewController.view.layoutIfNeeded()
         viewController.applySessionChatPanel(session.chatPanel, animated: false)
         AgentWorkspaceUI.active = workspace
         viewController.activateUIBinding()
-        viewController.prepareChatForPresentation()
+        viewController.refreshChatIfNeeded()
         delegate?.appAgentChatPanelWillShow()
         viewController.notifyUIStateChangeIfNeeded(reason: .visibility)
     }
@@ -213,8 +279,11 @@ public final class AgentUI {
         guard isVisible else {
             return
         }
-        storedShowMode = showMode
+        storedDisplayState = displayState
         window.isHidden = true
+        if viewController.voiceInputOrientation != nil {
+            viewController.voiceInputCoordinator.dismissPanel()
+        }
         if Self.foreground === self {
             Self.foreground = nil
         }
@@ -228,6 +297,11 @@ public final class AgentUI {
         workspace.chatViewControllerDidHidePanel(viewController)
         delegate?.appAgentChatPanelDidHide()
         viewController.notifyUIStateChangeIfNeeded(reason: .visibility)
+    }
+
+    /// 宿主页面的方向策略变化后，请 UIKit 重新查询当前窗口。
+    public func invalidateHostInterfaceOrientations() {
+        viewController.invalidateInterfaceOrientations()
     }
 
     public func invalidateHostReservedBottomHeight() {

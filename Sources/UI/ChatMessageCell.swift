@@ -20,11 +20,20 @@ public final class ChatMessageCell: UITableViewCell {
     var onActivityDetailPositionChanged: ((AppAgentActivityDetailPosition) -> Void)?
 
     var onBrowseWorkspace: (() -> Void)?
-    let browseButton = UIButton(type: .system)
+    let browseButton = UIButton(type: .custom)
+    private let browseRow = UIView()
+    private let browseGlyph = AppAgentPageToggleGlyph()
     private let rootStack = UIStackView()
     private let activityView = AppAgentActivityView()
     /// 用户随提问发出的图片 / 文件，排在用户气泡上方、右对齐。
     let attachmentRow = AppAgentAttachmentStripView()
+    private let fileCards = UIStackView()
+    var onOpenReminder: ((UUID) -> Void)?
+    var onChatAction: (() -> Void)?
+    private var shownAction: ChatAction?
+    private(set) var actionButton: UIButton?
+    private var shownReminders: [UUID] = []
+    private var shownFiles: [ChatFile] = []
     private let bubbleRow = UIView()
     private let bubbleView = UIView()
     /// 正文用非滚动 UITextView 承载，换取系统原生的长按选择 / 拷贝 / 全选菜单。
@@ -101,24 +110,38 @@ public final class ChatMessageCell: UITableViewCell {
         rootStack.axis = .vertical
         rootStack.spacing = 6
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        attachmentRow.alignsTrailing = true
         attachmentRow.horizontalInset = 12
         attachmentRow.isHidden = true
         rootStack.addArrangedSubview(activityView)
         rootStack.addArrangedSubview(attachmentRow)
         rootStack.addArrangedSubview(bubbleRow)
-        var browseStyle = UIButton.Configuration.plain()
-        browseStyle.title = "浏览"
-        browseStyle.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right")
-        browseStyle.imagePadding = 6
-        browseButton.configuration = browseStyle
-        browseButton.contentHorizontalAlignment = .leading
-        browseButton.accessibilityLabel = "浏览工作区"
-        browseButton.isHidden = true
+        browseGlyph.translatesAutoresizingMaskIntoConstraints = false
+        browseButton.addSubview(browseGlyph)
+        browseButton.translatesAutoresizingMaskIntoConstraints = false
+        browseButton.accessibilityLabel = "查看展示"
         browseButton.addAction(UIAction { [weak self] _ in
             self?.onBrowseWorkspace?()
         }, for: .touchUpInside)
-        rootStack.addArrangedSubview(browseButton)
+        browseRow.addSubview(browseButton)
+        browseRow.isHidden = true
+        rootStack.addArrangedSubview(browseRow)
+        let hitHeight = browseButton.heightAnchor.constraint(equalToConstant: 44)
+        hitHeight.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            browseButton.widthAnchor.constraint(equalToConstant: 44),
+            hitHeight,
+            browseButton.topAnchor.constraint(equalTo: browseRow.topAnchor),
+            browseButton.bottomAnchor.constraint(equalTo: browseRow.bottomAnchor),
+            browseButton.centerXAnchor.constraint(equalTo: browseGlyph.centerXAnchor),
+            browseGlyph.leadingAnchor.constraint(equalTo: messageTextView.leadingAnchor),
+            browseGlyph.topAnchor.constraint(equalTo: browseButton.topAnchor)
+        ])
+        fileCards.axis = .vertical
+        fileCards.spacing = 6
+        fileCards.isLayoutMarginsRelativeArrangement = true
+        fileCards.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+        fileCards.isHidden = true
+        rootStack.addArrangedSubview(fileCards)
         contentView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
@@ -155,6 +178,14 @@ public final class ChatMessageCell: UITableViewCell {
         NSLayoutConstraint.activate([textLeadingConstraint, textTrailingConstraint])
     }
 
+    func setWorkspaceButton(enabled: Bool, selected: Bool) {
+        browseButton.isEnabled = enabled
+        browseButton.isSelected = selected
+        browseButton.accessibilityValue = selected ? "正在展示" : "未展示"
+        browseGlyph.setExpanded(selected)
+        browseGlyph.alpha = enabled ? 1 : 0.45
+    }
+
     override public func prepareForReuse() {
         super.prepareForReuse()
         // 复用前清掉上一条消息残留的选中态，避免选中高亮跟着 cell 漂移。
@@ -162,6 +193,7 @@ public final class ChatMessageCell: UITableViewCell {
         displayedMessageID = nil
         renderedTextInput = nil
         onBrowseWorkspace = nil
+        onChatAction = nil
         onToggleActivity = nil
         onActivityDetailPositionChanged = nil
         hideStreamingCaret()
@@ -173,7 +205,9 @@ public final class ChatMessageCell: UITableViewCell {
         with message: ChatMessage,
         activityDetailPosition: AppAgentActivityDetailPosition? = nil
     ) {
-        browseButton.isHidden = !message.offersWorkspace
+        browseRow.isHidden = !message.offersWorkspace
+        browseButton.isHidden = browseRow.isHidden
+        rootStack.setCustomSpacing(message.offersWorkspace ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
         let baseFont = UIFont.systemFont(ofSize: 15)
         if displayedMessageID != message.id {
             messageTextView.selectedRange = NSRange(location: 0, length: 0)
@@ -250,17 +284,79 @@ public final class ChatMessageCell: UITableViewCell {
             activityView.isHidden = true
         }
 
-        let showsAttachments = message.role == .user && !message.attachments.isEmpty
-        attachmentRow.setAttachments(showsAttachments ? message.attachments : [])
-        attachmentRow.isHidden = !showsAttachments
+        if shownAction != message.chatAction || shownFiles != message.files || shownReminders != message.reminderIDs {
+            shownAction = message.chatAction
+            actionButton = nil
+            shownReminders = message.reminderIDs
+            shownFiles = message.files
+            for card in fileCards.arrangedSubviews {
+                card.removeFromSuperview()
+            }
+            if let presentation = shownAction?.presentation {
+                let button = makeActionButton(presentation)
+                actionButton = button
+                fileCards.addArrangedSubview(button)
+            }
+            for file in shownFiles {
+                fileCards.addArrangedSubview(ChatFileCard(file: file))
+            }
+            for id in shownReminders {
+                let button = UIButton(type: .system)
+                var style = UIButton.Configuration.tinted()
+                style.image = UIImage(systemName: "bell")
+                style.imagePadding = 8
+                style.title = "查看或修改提醒"
+                button.configuration = style
+                button.addAction(UIAction { [weak self] _ in
+                    self?.onOpenReminder?(id)
+                }, for: .touchUpInside)
+                fileCards.addArrangedSubview(button)
+            }
+            fileCards.isHidden = shownAction == nil && shownFiles.isEmpty && shownReminders.isEmpty
+        }
+
+        attachmentRow.alignsTrailing = message.role == .user
+        attachmentRow.setAttachments(message.attachments)
+        attachmentRow.isHidden = message.attachments.isEmpty
 
         // 流式且还没有正文时，气泡先不占位，避免出现空的 "..." 泡。
         let hideEmptyStreamingBubble = message.status == .streaming
             && message.text.isEmpty
             && !activityView.isHidden
-        // 只发了图片 / 文件、没写字的提问：只留附件行，不画一个 "..." 文字泡。
-        let hideEmptyUserBubble = showsAttachments && message.text.isEmpty
-        bubbleRow.isHidden = hideEmptyStreamingBubble || hideEmptyUserBubble
+        let hasMedia = shownAction != nil || !message.attachments.isEmpty || !shownFiles.isEmpty || !shownReminders.isEmpty
+        bubbleRow.isHidden = hideEmptyStreamingBubble || (hasMedia && message.text.isEmpty)
+    }
+
+    private func makeActionButton(_ presentation: ChatActionPresentation) -> UIButton {
+        let button = UIButton(type: .system)
+        var style = UIButton.Configuration.tinted()
+        style.title = presentation.title
+        style.subtitle = presentation.subtitle
+        style.titleAlignment = .leading
+        style.titlePadding = 3
+        if let asset = presentation.imageAsset, let image = UIImage(named: asset) {
+            style.image = image.preparingThumbnail(of: CGSize(width: 44, height: 44))
+        }
+        if style.image == nil {
+            style.image = UIImage(systemName: "chevron.forward")
+            style.imagePlacement = .trailing
+        }
+        style.imagePadding = 8
+        button.configuration = style
+        button.contentHorizontalAlignment = .leading
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.addAction(UIAction { [weak self] _ in
+            self?.onChatAction?()
+        }, for: .touchUpInside)
+        return button
+    }
+
+    func setChatActionAvailable(_ available: Bool) {
+        guard let button = actionButton, let shownAction else {
+            return
+        }
+        button.isEnabled = available
+        button.configuration?.title = available ? shownAction.presentation.title : "此入口已不可用"
     }
 
     /// agent 的回复按 markdown 渲染；用户自己的话保持原样，不做任何解释。

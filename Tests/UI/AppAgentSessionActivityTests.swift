@@ -8,14 +8,6 @@ import UIKit
 /// 省掉每个方法各标一遍，也让存储属性的默认值有合法的求值环境。
 @MainActor
 final class AppAgentSessionActivityTests: XCTestCase {
-    private let expectedCoordinatorLatestReplyInitialHeight: CGFloat = max(
-        44,
-        412.5
-            - 90
-            - AppAgentChatMessageListView.contentBottomSpacing
-            - AppAgentChatMessageListView.latestReplyUserTailHeight
-    )
-
     @discardableResult
     private func recordActivity(_ events: [SessionRunActivity.Payload], in session: AISession) throws -> UUID {
         let turnID = session.currentTurnID
@@ -76,10 +68,12 @@ final class AppAgentSessionActivityTests: XCTestCase {
         func height() -> CGFloat {
             table.delegate?.tableView?(table, heightForRowAt: IndexPath(row: 1, section: 0)) ?? 0
         }
+        let initialHeight = height()
+        XCTAssertGreaterThan(initialHeight, ChatMessageHeightCache.fallbackHeight)
         let id = try XCTUnwrap(list.messages.last?.id)
         list.updateMessage(text: String(repeating: "长回复内容\n\n", count: 50), status: .streaming, messageID: id)
         let grown = height()
-        XCTAssertGreaterThan(grown, expectedCoordinatorLatestReplyInitialHeight)
+        XCTAssertGreaterThan(grown, initialHeight)
         session.closeTurnRecord(turnID: turnID, outcome: .failed(stage: .requesting, message: "失败"), stage: .requesting)
         controller.handleUIStateChange(key: SessionUIState.runStageKey)
         XCTAssertNotEqual(list.messages.last?.id, id)
@@ -90,14 +84,14 @@ final class AppAgentSessionActivityTests: XCTestCase {
         other.openTurnRecord(turnID: next, modelRef: nil)
         controller.switchSession(to: other.id)
         other.uiState.onChange = nil
-        XCTAssertEqual(height(), expectedCoordinatorLatestReplyInitialHeight, accuracy: 0.5)
+        XCTAssertEqual(height(), initialHeight, accuracy: 0.5)
         controller.switchSession(to: session.id)
         session.uiState.onChange = nil
         let restored = try XCTUnwrap(list.messages.last)
         XCTAssertEqual(height(), ChatMessageHeightCache().height(for: restored, width: table.bounds.width))
         XCTAssertLessThan(
             height(),
-            expectedCoordinatorLatestReplyInitialHeight,
+            initialHeight,
             "切回已完成会话不再分配留白"
         )
     }

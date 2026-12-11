@@ -46,6 +46,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
     @MainActor
     private final class SyncInbox {
         var pending: [(name: String, slot: Slot)] = []
+        let eventSlots = NSMapTable<NSString, HotfixHookSet>.strongToWeakObjects()
 
         nonisolated init() {}
 
@@ -85,7 +86,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         guard !Task.isCancelled else {
             return HotfixApplyResult(success: false, applyMode: applyMode, message: "Patch unavailable in this scope.", needsRestart: false)
         }
-        let output = await Self.evaluate(javascript, inspection: context, hooks: hooks)
+        let output = await evaluateSlot(name, script: javascript, inspection: context, hooks: hooks)
         dropIfReplaced(hooks, name: name)
         AppAgentDebugLog.shared.record(
             output.hasPrefix("JS error") ? .failure : .info,
@@ -115,7 +116,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         guard enabled else { return true }
         // 重新开启 = 重新 eval 一遍，JS 报错就算没开成功（含被取消：evaluate 会返回
         // "JS error: cancelled"，走同一个失败回滚）。
-        let output = await Self.evaluate(slot.javascript, inspection: slot.context, hooks: hooks)
+        let output = await evaluateSlot(name, script: slot.javascript, inspection: slot.context, hooks: hooks)
         dropIfReplaced(hooks, name: name)
         let succeeded = !output.hasPrefix("JS error")
         if !succeeded {
@@ -169,7 +170,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         }
         let context = HostInspectionContext()
         let hooks = HotfixHookSet()
-        let output = Self.evaluate(javascript, inspection: context, hooks: hooks)
+        let output = evaluateSlot(name, script: javascript, inspection: context, hooks: hooks)
         let failed = output.hasPrefix("JS error")
         AppAgentDebugLog.shared.record(failed ? .failure : .info, message: "hotfix '\(name)' sync \(output)")
         let slot = Slot(javascript: javascript, enabled: true, summary: summary, applyMode: applyMode,
@@ -197,6 +198,18 @@ public actor DefaultHotfixProvider: HotfixProvider {
     }
 
     // MARK: - JS 执行 + 运行时桥
+
+    /// Deliver a host event only to its installed patch. An explicit false requests a later retry.
+    @MainActor
+    public func deliverEvent(_ event: String, toPatch name: String) -> Bool {
+        syncInbox.eventSlots.object(forKey: name as NSString)?.deliver(event) ?? true
+    }
+
+    @MainActor
+    private func evaluateSlot(_ name: String, script: String, inspection: HostInspectionContext, hooks: HotfixHookSet) -> String {
+        syncInbox.eventSlots.setObject(hooks, forKey: name as NSString)
+        return Self.evaluate(script, inspection: inspection, hooks: hooks)
+    }
 
     /// A stored patch keeps its original scene even when the caller did not bind one.
     /// Explicit identifiers are checked by each UI bridge access, not by pure JS evaluation.
@@ -230,7 +243,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         }
         let value = context.evaluateScript(script)
         // toString can itself execute JS (and call the bridge), so check failures afterwards.
-        let output = value?.toString() ?? "(void)"
+        let output = value?.isUndefined == false ? value?.toString() : nil
         hooks.finishEvaluation()
         // 之后的 JS 只会在被拦截的方法里跑，异常只能记日志。
         context.exceptionHandler = runtimeExceptionHandler()
@@ -240,7 +253,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         } else if let thrown = thrown {
             result = "JS error: \(thrown)"
         } else {
-            result = output
+            result = output ?? "Script evaluated without a return value."
         }
         if result.hasPrefix("JS error") {
             hooks.removeAll()
@@ -334,13 +347,16 @@ public actor DefaultHotfixProvider: HotfixProvider {
     private static func installHookBridge(
         into bridge: NSMutableDictionary, hooks: HotfixHookSet, reject: @escaping (String) -> String
     ) {
-        let fail: (String) -> Void = { message in
-            if hooks.isEvaluating {
+        let fail: (String) -> Void = { [weak hooks] message in
+            if hooks?.isEvaluating == true {
                 _ = reject(message)
             }
             throwJS("bridge: \(message)")
         }
-        let install: (Bool, String, String, String, JSValue) -> Void = { classMethod, className, selector, mode, fn in
+        let install: (Bool, String, String, String, JSValue) -> Void = { [weak hooks] classMethod, className, selector, mode, fn in
+            guard let hooks else {
+                return
+            }
             guard let hookMode = hookMode(mode) else {
                 fail("unknown hook mode '\(mode)', expected before | after | instead")
                 return
@@ -359,6 +375,14 @@ public actor DefaultHotfixProvider: HotfixProvider {
                 fail(error.localizedDescription)
             }
         }
+        let onEvent: @convention(block) (String, JSValue) -> Void = { [weak hooks] name, callback in
+            guard let hooks, hooks.isEvaluating, !name.isEmpty, callback.isObject, callback.hasProperty("call") else {
+                fail("onEvent needs an event name and callback during patch installation")
+                return
+            }
+            hooks.register(callback, for: name)
+        }
+        bridge["onEvent"] = onEvent
         let hook: @convention(block) (String, String, String, JSValue) -> Void = { className, selector, mode, fn in
             install(false, className, selector, mode, fn)
         }
@@ -528,6 +552,7 @@ final class HotfixHookSet: @unchecked Sendable {
 
     private let lock = NSLock()
     private var hooks: [AppAgentMethodHook] = []
+    private var callbacks: [String: JSValue] = [:]
     private var evaluating = true
     private var removed = false
 
@@ -561,6 +586,25 @@ final class HotfixHookSet: @unchecked Sendable {
         }
     }
 
+    func register(_ callback: JSValue, for event: String) {
+        lock.lock()
+        if !removed && evaluating {
+            callbacks[event] = callback
+        }
+        lock.unlock()
+    }
+
+    @MainActor
+    func deliver(_ event: String) -> Bool {
+        lock.lock()
+        let callback = callbacks[event]
+        lock.unlock()
+        guard let result = callback?.call(withArguments: []), result.isBoolean else {
+            return true
+        }
+        return result.toBool()
+    }
+
     func finishEvaluation() {
         lock.lock()
         evaluating = false
@@ -571,6 +615,7 @@ final class HotfixHookSet: @unchecked Sendable {
         lock.lock()
         let installed = hooks
         hooks = []
+        callbacks.removeAll()
         removed = true
         lock.unlock()
         for hook in installed.reversed() {

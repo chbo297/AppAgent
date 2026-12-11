@@ -30,7 +30,7 @@ public enum HostInspectionScope: String, CaseIterable, Codable, Hashable, Sendab
 
 /// 结果给谁看。`product`：说页面名、功能和控件文字，类名只在页面没有任何说明时兜底（app_ui）；
 /// `implementation`：带上类名等实现细节，并附页面说明（app_runtime_inspect）。
-public enum HostInspectionPresentation: String, Sendable, Equatable {
+public enum HostInspectionPerspective: String, Sendable, Equatable {
     case product
     case implementation
 }
@@ -40,21 +40,21 @@ public enum HostInspectionPresentation: String, Sendable, Equatable {
 public struct HostInspectionContext: Sendable, Equatable {
     public let scope: HostInspectionScope
     public let sceneIdentifier: String?
-    public let presentation: HostInspectionPresentation
+    public let perspective: HostInspectionPerspective
 
     public init(
         scope: HostInspectionScope = .host,
         sceneIdentifier: String? = nil,
-        presentation: HostInspectionPresentation = .implementation
+        perspective: HostInspectionPerspective = .implementation
     ) {
         self.scope = scope
         self.sceneIdentifier = sceneIdentifier
-        self.presentation = presentation
+        self.perspective = perspective
     }
 
     /// 同一边界，换一种呈现方式。
-    public func presenting(_ presentation: HostInspectionPresentation) -> HostInspectionContext {
-        HostInspectionContext(scope: scope, sceneIdentifier: sceneIdentifier, presentation: presentation)
+    public func withPerspective(_ perspective: HostInspectionPerspective) -> HostInspectionContext {
+        HostInspectionContext(scope: scope, sceneIdentifier: sceneIdentifier, perspective: perspective)
     }
 }
 

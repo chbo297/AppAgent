@@ -13,6 +13,172 @@ final class SessionWorkspaceTests: XCTestCase {
                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: storage)
     }
 
+    func testAnswerPresentationsRestoreFilesAndNativeSlotsAcrossTurnsAndRestart() async throws {
+        let storage = InMemorySessionStorage()
+        let owner = agent(storage)
+        let session = await owner.createSession()
+        let first = session.addUserMessage("A")
+        let a = UUID()
+        session.openTurnRecord(turnID: first, modelRef: nil, runID: a)
+        try AIAgentTurnRecord.$executingRunID.withValue(a) {
+            try session.updateWorkspace { data in
+                data.h5.files["index.html"] = "<main>A</main>"
+                data.h5.state["tab"] = "details"
+            }
+        }
+        session.closeTurnRecord(turnID: first, outcome: .answered, runID: a)
+        XCTAssertTrue(session.workspace.isShown)
+        let text = session.addUserMessage("B")
+        let b = UUID()
+        session.openTurnRecord(turnID: text, modelRef: nil, runID: b)
+        session.closeTurnRecord(turnID: text, outcome: .answered, runID: b)
+        XCTAssertNil(session.turnRecord(turnID: text)?.workspacePresentation)
+        XCTAssertEqual(session.selectedWorkspaceRunID, a)
+
+        let third = session.addUserMessage("C")
+        let c = UUID()
+        session.openTurnRecord(turnID: third, modelRef: nil, runID: c)
+        try AIAgentTurnRecord.$executingRunID.withValue(c) {
+            try session.updateWorkspace { data in
+                data.h5 = .init()
+                data.slots["canvas"] = .init(isShown: true, content: ["shape": "circle"], state: ["zoom": "2"])
+            }
+        }
+        // Revisit A while C still has another host tool to run.
+        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
+        try AIAgentTurnRecord.$executingRunID.withValue(c) {
+            XCTAssertEqual(session.workspace.shownSlot, "canvas")
+            try session.updateSlotState(["zoom": "3"], slot: "canvas")
+        }
+        XCTAssertEqual(session.workspace.h5.state["tab"], "details")
+        XCTAssertNil(session.workspace.shownSlot)
+        session.closeTurnRecord(turnID: third, outcome: .answered, runID: c)
+        XCTAssertEqual(session.selectedWorkspaceRunID, c)
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+        XCTAssertEqual(session.workspace.slots["canvas"]?.state["zoom"], "3")
+        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertFalse(session.workspace.isShown)
+        try await owner.sessionManager.saveSession(session)
+        let restarted = agent(storage)
+        try await restarted.restoreAll()
+        let restored = try XCTUnwrap(restarted.session(id: session.id))
+        XCTAssertEqual(restored.selectedWorkspaceRunID, a)
+        XCTAssertFalse(restored.workspace.isShown)
+        XCTAssertTrue(restored.toggleWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertEqual(restored.workspace.h5.files["index.html"], "<main>A</main>")
+        XCTAssertTrue(restored.toggleWorkspacePresentation(turnID: third, runID: c))
+        XCTAssertEqual(restored.workspace.slots["canvas"]?.content["shape"], "circle")
+        XCTAssertThrowsError(try restored.withWorkspaceBinding(a) {
+            try restored.updateSlotState(["zoom": "stale"], slot: "canvas")
+        })
+        XCTAssertEqual(restored.workspace.slots["canvas"]?.state["zoom"], "3")
+    }
+
+    func testUnfinishedDisplayedDraftIsHiddenAfterRestoreAndAfterFailure() async throws {
+        let storage = InMemorySessionStorage()
+        let owner = agent(storage)
+        let session = await owner.createSession()
+        let turn = session.addUserMessage("organize")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try session.updateWorkspace { workspace in
+                workspace.h5.files["index.html"] = "partial results"
+                workspace.isShown = true
+            }
+        }
+        try await owner.sessionManager.saveSession(session)
+        let restarted = agent(storage)
+        try await restarted.restoreAll()
+        let restored = try XCTUnwrap(restarted.session(id: session.id))
+        XCTAssertEqual(restored.turnRecord(turnID: turn)?.outcome, .interrupted)
+        XCTAssertFalse(restored.workspace.isShown)
+        XCTAssertEqual(restored.workspace.h5.files["index.html"], "partial results")
+
+        session.closeTurnRecord(turnID: turn, outcome: .failed(stage: .streaming, message: "offline"), runID: run)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "partial results")
+    }
+
+    func testInterruptedTurnKeepsSelectedEarlierAnswerVisible() async throws {
+        let storage = InMemorySessionStorage()
+        let owner = agent(storage)
+        let session = await owner.createSession()
+        let first = session.addUserMessage("first")
+        let a = UUID()
+        session.openTurnRecord(turnID: first, modelRef: nil, runID: a)
+        try AIAgentTurnRecord.$executingRunID.withValue(a) {
+            try session.updateWorkspace { workspace in
+                workspace.h5.files["index.html"] = "finished"
+            }
+        }
+        session.closeTurnRecord(turnID: first, outcome: .answered, runID: a)
+        let second = session.addUserMessage("second")
+        let b = UUID()
+        session.openTurnRecord(turnID: second, modelRef: nil, runID: b)
+        try await owner.sessionManager.saveSession(session)
+        let restarted = agent(storage)
+        try await restarted.restoreAll()
+        let restored = try XCTUnwrap(restarted.session(id: session.id))
+        XCTAssertEqual(restored.turnRecord(turnID: second)?.outcome, .interrupted)
+        XCTAssertTrue(restored.workspace.isShown)
+        XCTAssertEqual(restored.selectedWorkspaceRunID, a)
+        session.closeTurnRecord(turnID: second, outcome: .cancelled, runID: b)
+        XCTAssertTrue(session.workspace.isShown)
+    }
+
+    func testWriteCommitsInitialStateWithPageOrRejectsBoth() async throws {
+        let session = AISession(id: "initial-state")
+        let tool = AppAgentWorkspaceTool()
+        try session.updateH5State(["filter": "all"])
+        let write: [String: JSONValue] = [
+            "op": .string("write"), "files": .object(["index.html": .string("first")]),
+            "state": .object(["rows": .string("[]")])
+        ]
+        _ = try await tool.execute(arguments: write, session: session)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "first")
+        XCTAssertEqual(session.workspace.h5.state, ["rows": "[]", "filter": "all"])
+
+        var invalid = write
+        invalid["files"] = .object(["index.html": .string("second")])
+        invalid["state"] = .object(["rows": .array([])])
+        let result = try await tool.execute(arguments: invalid, session: session)
+        guard case .error = result else {
+            return XCTFail("expected invalid initial state to reject the write")
+        }
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "first")
+        XCTAssertEqual(session.workspace.h5.state, ["rows": "[]", "filter": "all"])
+    }
+
+    @MainActor
+    func testContentReceiptDoesNotReadLiveDiagnostics() async throws {
+        let session = AISession(id: "content-receipt")
+        let tool = AppAgentWorkspaceTool()
+        let previous = AppAgentWorkspaceTool.liveReporter
+        defer {
+            AppAgentWorkspaceTool.liveReporter = previous
+        }
+        var liveReads = 0
+        AppAgentWorkspaceTool.liveReporter = { target in
+            if target === session {
+                liveReads += 1
+            }
+            return nil
+        }
+        _ = try await tool.execute(arguments: [
+            "op": .string("write"), "files": .object(["index.html": .string("draft")])
+        ], session: session)
+        _ = try await tool.execute(arguments: [
+            "op": .string("edit"), "path": .string("index.html"), "old": .string("draft"), "new": .string("ready")
+        ], session: session)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "ready")
+        XCTAssertEqual(liveReads, 0)
+        _ = try await tool.execute(arguments: ["op": .string("read")], session: session)
+        XCTAssertEqual(liveReads, 1)
+    }
+
     func testHeadlessSlotAPIsPersistAndIsolateSessionInstances() async throws {
         let storage = InMemorySessionStorage()
         let owner = agent(storage)

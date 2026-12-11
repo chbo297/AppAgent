@@ -252,6 +252,9 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         trace: ProviderWireTrace,
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
+        StreamIdleGuard.Activity.current?.state.mutate {
+            $0.networkStarted = true
+        }
         let (bytes, response) = try await session.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             continuation.finish(throwing: ModelError.invalidResponse)
@@ -465,9 +468,12 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         }
 
         let toolDefinitions = OpenAIChatCompletionsMapper.toTools(tools)
+        let modelName = modelId.split(separator: "/").last?.lowercased() ?? ""
+        let isGPT5 = modelName == "gpt-5" || modelName.hasPrefix("gpt-5.") || modelName.hasPrefix("gpt-5-")
+        let outputLimitKey = isGPT5 ? "max_completion_tokens" : "max_tokens"
         var body: [String: Any] = [
             "model": modelId,
-            "max_tokens": maxTokens,
+            outputLimitKey: maxTokens,
             "stream": true,
             "messages": OpenAIChatCompletionsMapper.toMessages(messages, system: system)
         ]
@@ -579,6 +585,7 @@ struct ProviderSSEStreamDecoder {
     }
 
     mutating func processLine(_ line: String) throws -> [ProviderStreamEvent] {
+        StreamIdleGuard.Activity.current?.receivedLine()
         lineCount += 1
         trace.record(phase: "response_line", sequence: lineCount, payload: line)
         guard let event = parser.processLine(line) else {

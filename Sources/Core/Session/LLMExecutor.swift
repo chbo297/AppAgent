@@ -67,7 +67,15 @@ public final class LLMExecutor: @unchecked Sendable {
     public private(set) var currentIteration: Int = 0
 
     /// Whether the executor is currently running.
-    public var isRunning: Bool { lock.read { _runTask != nil } }
+    var activeRunID: UUID? {
+        lock.read {
+            _activeRunID
+        }
+    }
+
+    public var isRunning: Bool {
+        activeRunID != nil
+    }
 
     // MARK: - Init
 
@@ -103,20 +111,18 @@ public final class LLMExecutor: @unchecked Sendable {
         let (outputStream, outputContinuation) = AsyncStream<AIAgentEvent>.makePair()
         let runID = UUID()
 
-        outputContinuation.onTermination = { @Sendable [weak self] termination in
-            if case .cancelled = termination {
-                self?.cancel(runID: runID)
-            }
-        }
-
-        let previousTask = lock.writeSync { () -> Task<Void, Never>? in
-            let task = _runTask
+        // The output is an observation. Only the session controls this task's lifetime.
+        let previous = lock.writeSync { () -> (UUID?, Task<Void, Never>?) in
+            let previous = (_activeRunID, _runTask)
             _runTask = nil
             _activeRunID = runID
             session?.uiState.beginRunActivity(runID: runID)
-            return task
+            return previous
         }
-        previousTask?.cancel()
+        if let previousID = previous.0 {
+            Logger.info("LLMExecutor", "replace: session=\(session?.id ?? "-") run=\(previousID) next=\(runID)")
+        }
+        previous.1?.cancel()
 
         let task = Task { [weak self] in
             guard let self else {
@@ -149,6 +155,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 // 再摘 task，最后关流。
                 journal.finalizeIfNeeded()
                 self.clearRunTask(runID: runID)
+                self.session?.uiState.notifyChange(SessionUIState.runEndedKey)
                 outputContinuation.finish()
             }
 
@@ -257,25 +264,24 @@ public final class LLMExecutor: @unchecked Sendable {
 
     /// Cancel the current execution.
     public func cancel() {
-        cancel(runID: nil)
-        Logger.info("LLMExecutor", "cancel: sessionId=\(session?.id ?? "nil")")
+        cancel(reason: "explicit")
     }
 
-    private func cancel(runID: UUID?) {
-        let task = lock.writeSync { () -> Task<Void, Never>? in
-            if let runID, _activeRunID != runID {
+    func cancel(runID expected: UUID? = nil, reason: String) {
+        let cancelled = lock.writeSync { () -> (id: UUID, task: Task<Void, Never>?)? in
+            guard let runID = _activeRunID, expected == nil || expected == runID else {
                 return nil
             }
             let task = _runTask
             _runTask = nil
             _activeRunID = nil
-            // An old output stream can be cancelled after its replacement started.
-            // Only the admitted cancellation may touch the current run's UI, and
-            // clear it before another run can claim the executor.
             session?.uiState.setStreaming(false)
-            return task
+            return (runID, task)
         }
-        task?.cancel()
+        if let cancelled {
+            cancelled.task?.cancel()
+            Logger.info("LLMExecutor", "cancel: session=\(session?.id ?? "-") run=\(cancelled.id) reason=\(reason)")
+        }
     }
 
     private func isActiveRun(_ runID: UUID) -> Bool {
@@ -581,7 +587,7 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw CancellationError()
+                throw URLError(.timedOut)
             }
             defer {
                 group.cancelAll()
@@ -864,12 +870,13 @@ public final class LLMExecutor: @unchecked Sendable {
                     isFirstIteration: true
                 )
             }
-            // 历史用户附图只传引用；本轮主动重读的图片从完整会话取回。
+            // 显式继续被中断的看图任务时保留最近参考图，其余历史图片按需读取。
             state.providerMessages = SimpleContextCompressor.retainingRecentImages(
                 state.providerMessages,
                 keep: Self.recentToolImageLimit,
                 currentTurnID: turnID,
                 allowsImages: state.provider.modelSpec(for: state.modelId)?.allowsImageInput ?? true,
+                resumedImageID: Self.resumedImageID(in: state.currentMessages, session: session, turnID: turnID),
                 sourceMessages: state.currentMessages
             )
             if let compressor = self.compressor,
@@ -928,23 +935,31 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             Self.insertObservations(observations, into: &messagesForProvider)
             let requestID = UUID().uuidString
-            let providerStream = ModelRequestLogContext.$requestID.withValue(requestID) {
-                state.provider.streamCompletion(
-                    messages: messagesForProvider,
-                    system: systemParts,
-                    tools: toolSegments,
-                    modelId: state.modelId
-                )
+            let activity = StreamIdleGuard.Activity()
+            let providerStream = StreamIdleGuard.Activity.$current.withValue(activity) {
+                ModelRequestLogContext.$requestID.withValue(requestID) {
+                    state.provider.streamCompletion(
+                        messages: messagesForProvider,
+                        system: systemParts,
+                        tools: toolSegments,
+                        modelId: state.modelId
+                    )
+                }
             }
             let stream = StreamIdleGuard.wrap(
                 providerStream,
                 idleLimit: session.executionPolicy.streamIdleTimeout,
+                activity: activity,
                 onStall: { [sessionId = session.id, provider = state.provider, providerName = state.model.providerName,
-                            modelId = state.modelId, iteration = state.iteration] idle in
-                    Logger.error("LLMExecutor", "streamStalled: iteration=\(iteration), idle=\(String(format: "%.1f", idle))s")
+                            modelId = state.modelId, iteration = state.iteration,
+                            idleLimit = session.executionPolicy.streamIdleTimeout] idle in
+                    let snapshot = activity.state.wrappedValue
+                    let phase = snapshot.firstContentAt == nil ? "firstContent" : "streaming"
+                    let timing = "phase=\(phase) idlePolicy=\(idleLimit)s deadline=\(snapshot.deadlineInterval(idleLimit: idleLimit))s \(snapshot.diagnostic)"
+                    Logger.error("LLMExecutor", "streamStalled: request=\(requestID), iteration=\(iteration), idle=\(String(format: "%.1f", idle))s \(timing)")
                     AppAgentDebugLog.shared.record(
                         .failure,
-                        message: String(format: "模型响应中断：%.1fs 没有新内容，按可重试错误处理", idle),
+                        message: String(format: "模型响应中断：%.1fs 没有新内容，按可重试错误处理", idle) + " " + timing,
                         sessionId: sessionId,
                         requestId: requestID,
                         provider: providerName,
@@ -1512,6 +1527,12 @@ public final class LLMExecutor: @unchecked Sendable {
             } else if let exec = executionResults[call.id] {
                 // 过程已在工具返回时记录，wire 结果仍按原始顺序排列。
                 orderedResults.append(exec.content)
+                let arguments = Self.executableArguments(call.arguments)
+                if case .toolResult(let result) = exec.content, !result.isError,
+                   let presentation = session.tool(named: call.name)?.chatAction(for: arguments) {
+                    journal.attachChatAction(ChatAction(toolName: call.name, arguments: arguments,
+                                                        presentation: presentation))
+                }
             }
         }
 
@@ -1550,6 +1571,7 @@ public final class LLMExecutor: @unchecked Sendable {
             content: result.content + Self.toolGuideSuffix(name: call.name, guide: guide),
             sourceAttachmentID: result.sourceAttachmentID,
             images: result.images,
+            file: result.file,
             isError: result.isError
         ))
         return (outcome.0, content, outcome.2)
@@ -1557,6 +1579,25 @@ public final class LLMExecutor: @unchecked Sendable {
 
     static func toolGuideSuffix(name: String, guide: String) -> String {
         "\n\n--- \(name) usage guide (sent once per conversation; follow it for later calls) ---\n\(guide)"
+    }
+
+    /// A user tap uses the same permission, preflight and timeout path as the
+    /// original call. It does not append model messages or open a new turn.
+    static func performChatAction(_ action: ChatAction, session: AISession) async -> String? {
+        let offered = await session.executor.availableTools(session: session)
+        guard offered.contains(where: { tool in
+            tool.name == action.toolName
+        }), action.isAvailable(in: session) else {
+            return "此入口已不可用"
+        }
+        let call = AIAgentMessage.ToolCall(id: UUID().uuidString, name: action.toolName,
+                                           arguments: action.arguments)
+        let (_, content, _) = await runSingleTool(call: call, session: session,
+                                                  toolTimeout: session.executionPolicy.toolTimeoutNanoseconds)
+        if case .toolResult(let result) = content, result.isError {
+            return result.content
+        }
+        return nil
     }
 
     private static func runSingleTool(
@@ -1666,7 +1707,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     let decision = await session.requestDecision(.toolAuthorization(
                         tool: call.name, safetyLevel: level, detail: justification))
                     switch decision {
-                    case .deny, .answer:
+                    case .deny, .answer, .confirmedReminder:
                         Logger.info("LLMExecutor", "toolRejected: name=\(call.name), id=\(call.id), safetyLevel=\(level.rawValue)")
                         let err = AIAgentError.toolExecutionDenied(call.name)
                         let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
@@ -1731,6 +1772,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 content: payload,
                 sourceAttachmentID: result.images.first?.sourceAttachmentID,
                 images: attachments,
+                file: result.chatFile,
                 isError: isError
             ))
             return (call.id, content, .toolCallCompleted(toolCallId: call.id, result: result))
@@ -2019,6 +2061,24 @@ public final class LLMExecutor: @unchecked Sendable {
         return previous
     }
 
+    static func resumedImageID(in messages: [AIAgentMessage], session: AISession, turnID: Int) -> String? {
+        let requests = messages.reversed().lazy.filter(\.isGenuineUserInput)
+        guard let current = requests.first, current.turnID == turnID, current.attachments.isEmpty,
+              ["继续", "continue", "resume"].contains(current.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
+              let previous = requests.dropFirst().first, let previousID = previous.turnID,
+              let outcome = session.turnRecord(turnID: previousID)?.outcome else {
+            return nil
+        }
+        switch outcome {
+        case .cancelled, .interrupted, .failed:
+            return previous.attachments.last { attachment in
+                attachment.image != nil
+            }?.id
+        case .answered, .empty:
+            return nil
+        }
+    }
+
     func prepareMessagesForProvider(
         _ rawMessages: [AIAgentMessage],
         session: AISession,
@@ -2029,12 +2089,11 @@ public final class LLMExecutor: @unchecked Sendable {
         if messages.count != rawMessages.count {
             Logger.debug(
                 "LLMExecutor",
-                "strippingOrphanTurns: dropped \(rawMessages.count - messages.count) message(s) from failed/interrupted turns"
+                "strippingOrphanTurns: message count \(rawMessages.count) -> \(messages.count)"
             )
         }
 
-        // Factual context is a separate request message; never rewrite a user message.
-        return messages
+        return SimpleContextCompressor.compactingEarlierSkillLoads(messages, currentTurnID: turnID)
     }
 
     /// Facts precede a new request; tool continuations retain call/result adjacency.

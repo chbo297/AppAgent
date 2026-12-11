@@ -37,7 +37,7 @@ final class RequestContextTests: XCTestCase {
         )
         let session = await agent.createSession()
         let choices = await session.userInvocableSkills()
-        XCTAssertEqual(choices.map(\.name), ["manual"])
+        XCTAssertEqual(choices.map(\.name), ["design-to-page", "manual"])
         for await _ in session.sendMessage("summarize this", skillName: "manual") {
         }
         XCTAssertEqual(provider.requests.count, 2, "Includes one continuation of the selected turn")
@@ -55,12 +55,34 @@ final class RequestContextTests: XCTestCase {
         let ordinary = try XCTUnwrap(provider.requests.last).map(\.text).joined()
         XCTAssertTrue(ordinary.contains("summarize a book"))
         XCTAssertFalse(ordinary.contains("BODY-AUTO"))
+        XCTAssertFalse(ordinary.contains("design-to-page"))
         XCTAssertFalse(ordinary.contains("BODY-MANUAL"))
         XCTAssertFalse(ordinary.contains("only by selection"))
         for await _ in session.sendMessage("try to select hidden entry", skillName: "guide") {
         }
         XCTAssertEqual(provider.requests.count, 3)
         XCTAssertEqual(session.turnRecord(turnID: 3)?.failedStage, .preparing)
+    }
+
+    func testLoadedSkillBodyOnlyTravelsWithinItsTurn() throws {
+        let call = AIAgentMessage.ToolCall(id: "design", name: "skill", arguments: [
+            "op": .string("load"), "name": .string("design-to-page")
+        ])
+        let result = AIAgentMessage.ToolCallResult(toolCallId: call.id, content: "Full design instructions")
+        let history = [
+            AIAgentMessage(role: .assistant, content: [.toolUse(call)], turnID: 1),
+            AIAgentMessage(role: .user, content: [.toolResult(result)], turnID: 1)
+        ]
+        func sentBody(for turn: Int) throws -> String {
+            let view = SimpleContextCompressor.compactingEarlierSkillLoads(history, currentTurnID: turn)
+            guard case .toolResult(let result)? = view.last?.content.first else {
+                XCTFail("Expected a tool result")
+                return ""
+            }
+            return result.content
+        }
+        XCTAssertEqual(try sentBody(for: 1), result.content)
+        XCTAssertEqual(try sentBody(for: 2), "Loaded skill: design-to-page. Reload if needed.")
     }
 
     func testSharedRegistryRoutesSkillLoadsToEachOwningAgent() async throws {

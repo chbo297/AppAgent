@@ -50,7 +50,7 @@ public struct ClarifyTool: ToolProtocol {
         switch outcome {
         case .answer(let answer?):
             return .text(answer)
-        case .answer(nil), .deny:
+        case .answer(nil), .deny, .confirmedReminder:
             return .text(Self.noAnswer)
         case .allowOnce, .allowForSession, .allowAlways:
             // 澄清类不该收到授权语义；当作没回答，别让模型以为拿到了内容。

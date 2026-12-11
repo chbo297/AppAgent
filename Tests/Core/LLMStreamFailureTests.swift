@@ -268,6 +268,8 @@ final class LLMStreamFailureTests: XCTestCase {
         let cases: [(APIProtocol, String, String?, String?, FailoverReason, Bool)] = [
             (.anthropicMessages, #"{"type":"error","error":{"type":"overloaded_error","message":"原始错误"}}"#,
              "overloaded_error", nil, .overloaded, true),
+            (.anthropicMessages, #"{"type":"error","error":{"type":"too_many_requests","message":"原始错误"}}"#,
+             "too_many_requests", nil, .rateLimited, true),
             (.openaiCompletions, #"{"error":{"type":"rate_limit_error","code":"insufficient_quota","message":"原始错误"}}"#,
              "rate_limit_error", "insufficient_quota", .billing, false),
             (.openaiResponses, #"{"type":"response.failed","response":{"error":{"code":"server_error","message":"原始错误"}}}"#,

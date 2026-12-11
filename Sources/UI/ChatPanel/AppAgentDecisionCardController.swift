@@ -1,5 +1,5 @@
 //
-//  AppAgentDecisionPresenter.swift
+//  AppAgentDecisionCardController.swift
 //  AppAgent
 //
 //  把 Core 的 `DecisionResponder`（async，返回结果）接到 UIKit 的「弹卡片 + 等点击」上。
@@ -21,15 +21,15 @@
 #if canImport(UIKit)
 import UIKit
 
-public final class AppAgentDecisionPresenter: DecisionResponder, @unchecked Sendable {
+public final class AppAgentDecisionCardController: DecisionResponder, @unchecked Sendable {
 
     /// 呈现闭包。返回 `false` 表示「这个请求不归我」（比如属于别的 agent 的会话），
-    /// presenter 会问下一个 surface；都不收就先挂着，等以后有面板能展示。
+    /// 卡片控制器会问下一个 surface；都不收就先挂着，等以后有面板能展示。
     ///
     /// 带上发起请求的 session id 与本次请求的 id：卡片是面板全局的一张，但请求属于
     /// 某个会话。呈现方据此决定「现在贴出来」还是「记下来，等用户切回那个会话再贴」，
     /// 并能在请求被取消时按 id 找回那一条。
-    public typealias Present = @MainActor (
+    public typealias ShowCard = @MainActor (
         _ request: DecisionRequest,
         _ sessionId: String,
         _ requestId: UUID,
@@ -40,7 +40,7 @@ public final class AppAgentDecisionPresenter: DecisionResponder, @unchecked Send
     public typealias Dismiss = @MainActor (_ requestId: UUID) -> Void
 
     /// 进程内的那一份。`AppAgentViewController` 都 attach 到这里。
-    public static let shared = AppAgentDecisionPresenter()
+    public static let shared = AppAgentDecisionCardController()
 
     private let lock = ReadersWriterLock()
     /// 还在等的请求，按到达顺序。
@@ -55,9 +55,9 @@ public final class AppAgentDecisionPresenter: DecisionResponder, @unchecked Send
 
     /// 一个面板开始负责展示。已经在等、还没人展示的请求会立刻交给它看要不要接。
     @MainActor
-    public func attach(_ owner: AnyObject, present: @escaping Present, dismiss: @escaping Dismiss) {
+    public func attach(_ owner: AnyObject, showCard: @escaping ShowCard, dismiss: @escaping Dismiss) {
         surfaces.removeAll { $0.owner == nil || $0.owner === owner }
-        surfaces.append(Surface(owner: owner, present: present, dismiss: dismiss))
+        surfaces.append(Surface(owner: owner, showCard: showCard, dismiss: dismiss))
         let isFirst = lock.writeSync { () -> Bool in
             defer { hasHadSurface = true }
             return !hasHadSurface
@@ -153,7 +153,7 @@ public final class AppAgentDecisionPresenter: DecisionResponder, @unchecked Send
             guard let owner = surface.owner else {
                 continue
             }
-            let accepted = surface.present(entry.request, entry.sessionId, entry.id) { [weak self] outcome in
+            let accepted = surface.showCard(entry.request, entry.sessionId, entry.id) { [weak self] outcome in
                 self?.finish(entry, outcome)
             }
             if accepted {
@@ -185,7 +185,7 @@ public final class AppAgentDecisionPresenter: DecisionResponder, @unchecked Send
 
     private struct Surface {
         weak var owner: AnyObject?
-        let present: Present
+        let showCard: ShowCard
         let dismiss: Dismiss
     }
 

@@ -185,7 +185,7 @@
 
 | 目录 / 文件 | 职责 |
 |------|------|
-| `UI/AgentUI.swift` | 唯一公开 UI 门面：start 返回隐藏、精确 Session 绑定、整套显隐与 ShowMode、直接定制属性；持有 AgentWorkspaceUI |
+| `UI/AgentUI.swift` | 唯一公开 UI 门面：start 返回隐藏、精确 Session 绑定、整套显隐与 DisplayState、直接定制属性；持有 AgentWorkspaceUI |
 | `UI/AppAgentWindow.swift` | 内部穿透 window（`windowLevel = .normal + 1`），不作为原生公开 API |
 | `UI/AppAgentSessionContainerView.swift` | 会话容器：输入栏之下，装工作区容器和对话面板容器，收起成小球时整体淡出 |
 | `UI/AppAgentViewController/` | 内部主控制器与其分片：ChatPanel、输入栏布局/委托、键盘、session 绑定与侧栏、QuickActions 接线、语音输入 |
@@ -194,12 +194,13 @@
 | `UI/AppAgentAttachmentPicker.swift` + `AppAgentAttachmentViews.swift` | 输入栏加号面板：图片 / 文件选择、附件缩略图行 |
 | `UI/AppAgentPageToggleButton.swift` | 公开的配套页面开关控件（顶栏与宿主页面共用） |
 | `UI/Workspace/` | `AgentWorkspaceUI`（ui.workspace）：可选 configure(host:)、UI 开关、懒容器/页面/插槽、独立导航开关；AppAgentWorkspaceHost / 插槽协议、H5 内容/触摸/scheme/桥脚本；workspace 工具与持久数据归 Core（见 `docs/Workspace.md`） |
-| `UI/ChatPanel/` | BODragScroll 面板：coordinator、几何/detent、消息列表、导航栏、过程区（timeline + view）、决策卡片（`AppAgentDecisionCardView` + `AppAgentDecisionOptionRow` + `AppAgentDecisionPresenter`） |
+| `UI/ChatPanel/` | BODragScroll 面板：coordinator、几何/detent、消息列表、导航栏、过程区（timeline + view）、决策卡片（`AppAgentDecisionCardView` + `AppAgentDecisionOptionRow` + `AppAgentDecisionCardController`） |
 | `UI/ChatMessage.swift` + `ChatMessageCell.swift` | 展示层消息模型与气泡 cell（正文为可选中 UITextView，附过程区） |
 | `UI/ChatMessageAssembler.swift` | 把 wire 记录组装成用户视角的对话列表（按 turnID 归属，工具往返收进过程区） |
 | `UI/AppAgentMarkdown.swift` | agent 回复的 markdown 渲染（块级规整 + 系统解析器 + 字号派生） |
 | `UI/SessionSidebar/` | 会话列表与废纸篓 |
-| `UI/Settings/AppAgentSettingsViewController.swift` | 模型设置：探查、拖拽优先级、可用性实测 |
+| `UI/Settings/AppAgentSettingsViewController.swift` | 模型设置：端点草稿、模型探测、可用性实测与回退优先级 |
+| `UI/Settings/AppAgentModelServicePicker.swift` | OpenAI、Claude 和自定义接口的预设与选择控件 |
 | `UI/Settings/AppAgentSessionPermissionsViewController.swift` | 会话设置：列出当前会话的权限状态，可修改或撤销 |
 | `UI/Debug/` | 模型调用调试窗口 + 响应区域调试窗口（👻 悬浮按钮） |
 | `UI/VoiceInputOverlay/` + `AppAgentVoiceRecognitionManager.swift` | 按住说话浮层与识别 |

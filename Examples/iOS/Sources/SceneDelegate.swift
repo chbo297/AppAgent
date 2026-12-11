@@ -56,7 +56,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 showAlert(
                     on: presenter,
                     title: "尚未完成模型配置",
-                    message: "请打开对话面板会话列表的「设置」，填写接口地址和 API Key，拉取并勾选模型后即可开始对话。"
+                    message: "请打开对话面板会话列表的「设置」，选择模型服务，输入 API Key，然后探测并勾选模型。"
                 )
             }
 
@@ -171,7 +171,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                let sessionId = DemoAgentHolder.currentSessionId,
                let session = agent.allSessions.first(where: { $0.id == sessionId }) {
                 ui.show()
-                ui.viewController.debugPresentDecision(
+                ui.viewController.debugShowDecisionCard(
                     .privateNetworkAccess(host: "10.0.0.5",
                                           url: "http://10.0.0.5/admin/api/users"),
                     on: session,

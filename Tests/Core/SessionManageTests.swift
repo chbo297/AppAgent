@@ -34,6 +34,7 @@ final class SessionManageTests: XCTestCase {
         case .json(let v): return v
         case .text(let t): return .string(t)
         case .error(let e): return .object(["error": .string(e)])
+        case .file: return .string(out.stringValue)
         case .image(let image): return .object(["image": .string(image.caption)])
         }
     }

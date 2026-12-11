@@ -48,7 +48,7 @@ final class AppAgentReplyPresentationTests: XCTestCase {
             )
             XCTAssertEqual(tailHeight(in: list), grown)
 
-            list.beginNewPresentation()
+            list.releaseFinishedReplySpace()
             assertExactTailHeight(in: list)
             XCTAssertLessThan(tailHeight(in: list), 400)
             // 重复终局刷新、展开过程区、旋转均不能重新分配已释放的留白。
@@ -58,7 +58,7 @@ final class AppAgentReplyPresentationTests: XCTestCase {
             list.setNeedsLayout()
             list.layoutIfNeeded()
             assertExactTailHeight(in: list)
-            list.beginNewPresentation()
+            list.releaseFinishedReplySpace()
             assertExactTailHeight(in: list)
         }
     }
@@ -70,12 +70,12 @@ final class AppAgentReplyPresentationTests: XCTestCase {
         list.layoutIfNeeded()
         let grown = tailHeight(in: list)
         list.updateMessage(text: "仍在运行", status: .streaming, messageID: reply.id)
-        list.beginNewPresentation()
+        list.releaseFinishedReplySpace()
         list.setMessages(list.messages, preservingReplyHeight: false)
         XCTAssertEqual(tailHeight(in: list), grown)
         list.updateMessage(text: "完成", status: .complete, messageID: reply.id)
         XCTAssertEqual(tailHeight(in: list), grown, "重入时尚未结束，之后终局仍是本次连续阅读")
-        list.beginNewPresentation()
+        list.releaseFinishedReplySpace()
         assertExactTailHeight(in: list)
         list.append(ChatMessage(role: .assistant, text: "", status: .streaming), followLatest: false)
         XCTAssertEqual(tailHeight(in: list), 400, "下一轮重新从 400pt 分配")
@@ -215,6 +215,50 @@ final class AppAgentReplyPresentationTests: XCTestCase {
             activity: timeline, isActivityExpanded: true
         ))
         XCTAssertTrue(cell.streamingCaretView.isHidden)
+    }
+
+    func testReopeningBoundChatOnlyReloadsChangedHistory() async throws {
+        let agent = makeIsolatedAgent()
+        let session = await agent.createSession()
+        session.addUserMessage("原消息")
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        ui.show()
+        defer {
+            ui.hide()
+        }
+        let controller = ui.viewController
+        let coordinator = controller.chatPanelCoordinator
+        let originalRows = controller.chatMessages.map(\.id)
+        let list = controller.chatPanelView.listView
+        let table = try XCTUnwrap(list.participantScrollView as? UITableView)
+        table.layoutIfNeeded()
+        XCTAssertFalse(table.visibleCells.isEmpty)
+        var buttonRefreshes = 0
+        list.workspaceButtonState = { _ in
+            buttonRefreshes += 1
+            return (false, false)
+        }
+        coordinator.move(to: .peek, animated: false)
+        coordinator.move(to: .half, animated: false)
+        for _ in 0..<100 where coordinator.dragScrollView.isMovementActive {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(buttonRefreshes, 0)
+        XCTAssertEqual(controller.chatMessages.map(\.id), originalRows)
+        XCTAssertTrue(controller.currentSession === session)
+
+        coordinator.move(to: .peek, animated: false)
+        XCTAssertTrue(coordinator.isFullyCollapsed)
+        session.updateMessages([.user("后台替换的消息", turnID: 1)])
+        controller.handleUIStateChange(key: SessionUIState.runEndedKey)
+        XCTAssertEqual(controller.chatMessages.map(\.id), originalRows)
+        coordinator.move(to: .half, animated: false)
+        XCTAssertEqual(controller.chatMessages.map(\.id), originalRows)
+        for _ in 0..<100 where coordinator.dragScrollView.isMovementActive {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(controller.chatMessages.first?.text, "后台替换的消息")
+        XCTAssertTrue(controller.currentSession === session)
     }
 
     private func makeList() -> AppAgentChatMessageListView {

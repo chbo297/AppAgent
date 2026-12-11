@@ -25,6 +25,13 @@ final class ProviderToolArgumentTests: XCTestCase {
         }
     }
 
+    func testResponsesPreservesOptionalFileSelectors() throws {
+        let wire = try XCTUnwrap(OpenAIResponsesMapper.toTools([.content(FileTool())]).first)
+        XCTAssertEqual(wire["strict"] as? Bool, false)
+        let schema = try XCTUnwrap(wire["parameters"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], [])
+    }
+
     func testChatCompletionsRejectsMalformedArgumentsAtomically() throws {
         for raw in ["{", "[]", "null"] {
             var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [

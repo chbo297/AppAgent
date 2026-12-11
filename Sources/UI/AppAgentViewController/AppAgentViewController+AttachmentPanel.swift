@@ -55,7 +55,6 @@ extension AppAgentViewController {
 
     /// 进入 / 退出附件输入态：面板滚到默认高度或收起档，输入栏跟着展示高度走。
     func setAttachmentPanelPresented(_ presented: Bool, animated: Bool) {
-        chatPanelCoordinator.setInputActive(presented || inputBar.textView.isFirstResponder)
         layoutAttachmentPanel()
         if presented {
             // 切回键盘的等待中又点了加号：面板本来就在，取消这次交接即可。

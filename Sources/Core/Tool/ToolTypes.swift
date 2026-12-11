@@ -92,6 +92,7 @@ public enum Tool {
         case error(String)
         /// 图片 + 一句文字说明。文本部分照常进上下文，图片交给 provider 的多模态通道。
         case image(ImageOutput)
+        case file(ChatFile)
 
         /// Convert to a string representation for sending back to the model.
         public var stringValue: String {
@@ -106,6 +107,8 @@ public enum Tool {
                 }
                 return "\(v)"
             case .error(let s): return "Error: \(s)"
+            case .file(let file):
+                return "Attached to this reply: \(file.name) (\(file.byteCount) bytes)."
             case .image(let image):
                 if image.sourceAttachmentID != nil {
                     return image.caption
@@ -114,11 +117,47 @@ public enum Tool {
             }
         }
 
+        var chatFile: ChatFile? {
+            if case .file(let file) = self {
+                return file
+            }
+            return nil
+        }
+
         /// 随这次结果一起送给模型的图片（目前最多一张）。
         public var images: [ImageOutput] {
             if case .image(let image) = self { return [image] }
             return []
         }
+    }
+}
+
+/// The host opts a specific tool invocation into the chat transcript. A subtitle or
+/// thumbnail selects the summary card, otherwise the UI presents a compact action.
+public struct ChatActionPresentation: Codable, Sendable, Equatable {
+    public let title: String
+    public let subtitle: String?
+    /// Optional thumbnail in the host application's asset catalog.
+    public let imageAsset: String?
+
+    public init(title: String, subtitle: String? = nil, imageAsset: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+        self.imageAsset = imageAsset
+    }
+}
+
+/// Stored locally with the turn. Tool identity comes from the installed registry.
+struct ChatAction: Codable, Sendable, Equatable {
+    let toolName: String
+    let arguments: [String: JSONValue]
+    let presentation: ChatActionPresentation
+
+    func isAvailable(in session: AISession) -> Bool {
+        guard let tool = session.tool(named: toolName), tool.enabled else {
+            return false
+        }
+        return tool.chatAction(for: arguments) != nil
     }
 }
 
@@ -155,6 +194,11 @@ public protocol ToolProtocol: Sendable {
     /// managers) declares `execute` as `@MainActor` or hops with `MainActor.run`; the SDK does not
     /// switch threads for it. Keep heavy synchronous work off the main actor.
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output
+
+    /// Return a presentation only for calls a user can deliberately repeat. The
+    /// executor saves the last eligible successful call of a turn and checks this
+    /// declaration again on tap. Implementations must be pure.
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation?
 
     /// Logical grouping for batch enable/disable and UI organization.
     /// SDK built-in groups: "core", "file", "skills", "media", "web", "system", "custom".
@@ -210,6 +254,10 @@ extension ToolProtocol {
     public var outputMaxBytes: Int? { nil }
     public var waitsForUser: Bool {
         false
+    }
+
+    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+        nil
     }
 
     /// Single-purpose tools keep one level for every call.

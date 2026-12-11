@@ -18,7 +18,8 @@ SOURCES = [
     ROOT / "Sources/Core/Session/SessionWorkspace.swift",
     *(ROOT / "Sources/UI/Workspace" / (name + ".swift") for name in (
         "AppAgentWorkspaceH5Content", "AppAgentWorkspaceUIPolicy",
-        "AppAgentWorkspaceSchemeHandler", "AppAgentWorkspaceBridgeScript",
+        "AppAgentWorkspaceSchemeHandler", "AppAgentWorkspaceBridgeScript", "AppAgentWorkspaceSheet",
+        "AppAgentWorkspaceVerifier",
     )),
     ROOT / "Tests/WorkspaceH5/WorkspaceH5DirectedTests.swift",
     ROOT / "Tests/WorkspaceH5/WorkspaceH5WebKitTests.swift",

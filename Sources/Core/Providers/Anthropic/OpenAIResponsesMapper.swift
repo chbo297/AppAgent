@@ -215,6 +215,7 @@ enum OpenAIResponsesMapper {
                 }
                 call.arguments = arguments
             } else if let delta = event.delta {
+                StreamIdleGuard.Activity.current?.receivedArguments(delta)
                 call.arguments += delta
             }
             activeToolCalls[index] = call

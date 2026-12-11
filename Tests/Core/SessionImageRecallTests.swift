@@ -5,6 +5,22 @@ import UniformTypeIdentifiers
 
 final class SessionImageRecallTests: XCTestCase {
 
+    func testContinueAnInterruptedImageTaskKeepsOnlyItsLastReference() throws {
+        let first = AIAgentMessage.Attachment.image(jpegData: try makeJPEG())
+        let reference = AIAgentMessage.Attachment.image(jpegData: try makeJPEG())
+        let original = AIAgentMessage.user("照图做页面", attachments: [first, reference], turnID: 1)
+        let resume = AIAgentMessage.user("继续", turnID: 2)
+        let messages = [original, resume]
+        let session = AISession(id: "resume", turnRecords: [.init(turnID: 1, outcome: .cancelled)])
+        let id = LLMExecutor.resumedImageID(in: messages, session: session, turnID: 2)
+        XCTAssertEqual(id, reference.id)
+        let wire = SimpleContextCompressor.retainingRecentImages(messages, keep: 1, currentTurnID: 2, resumedImageID: id)
+        XCTAssertEqual(wire.flatMap(\.attachments), [reference])
+        let textOnly = SimpleContextCompressor.retainingRecentImages(messages, keep: 1, currentTurnID: 2, allowsImages: false, resumedImageID: id)
+        XCTAssertTrue(textOnly.flatMap(\.attachments).isEmpty)
+        XCTAssertNil(LLMExecutor.resumedImageID(in: [original, .user("新的任务", turnID: 2)], session: session, turnID: 2))
+    }
+
     func testSameModelRereadsFirstTurnImage() async throws {
         try await verifyRecall(.sameModel)
     }

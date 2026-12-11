@@ -97,6 +97,37 @@ public enum AppAgentSettingsStore {
         return true
     }
 
+    /// Run a host model-list migration before creating providers. The transform receives only
+    /// non-secret settings and must not call the store. Later user selections take precedence.
+    public static func migrateEnabledModelsOnce(
+        migrationKey: String,
+        defaults: UserDefaults = .standard,
+        transform: (AppAgentEndpointSettings) -> [AppAgentModelRef]
+    ) {
+        configurationLock.lock()
+        defer {
+            configurationLock.unlock()
+        }
+        guard !defaults.bool(forKey: migrationKey) else {
+            return
+        }
+        if let data = defaults.data(forKey: storageKey) {
+            guard var settings = try? JSONDecoder().decode(AppAgentEndpointSettings.self, from: data) else {
+                return
+            }
+            settings.apiKey = ""
+            let models = transform(settings)
+            if models != settings.enabledModels {
+                settings.enabledModels = models
+                guard let updated = try? JSONEncoder().encode(settings) else {
+                    return
+                }
+                defaults.set(updated, forKey: storageKey)
+            }
+        }
+        defaults.set(true, forKey: migrationKey)
+    }
+
     /// Removes the credential and retains an empty configuration as an explicit clear marker.
     /// Chat history and UI preferences are unaffected.
     @discardableResult

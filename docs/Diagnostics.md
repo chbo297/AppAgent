@@ -5,7 +5,7 @@
 
 真机上 `print` 看不到，所以 `Logger` 的输出另有一条落盘通道：
 
-- `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AgentUI` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。
+- `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AgentUI` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。未配置宿主 handler 时，控制台只显示警告和错误，DEBUG 和 INFO 仍写入运行日志。
 - 导出在调试面板（会话侧栏的「调试」入口）：面板顶部有显眼的「导出全部数据」按钮，导航栏分享菜单里也有同一项。走 `AppAgentDiagnostics.export`，打出一个 zip：`summary.txt`（环境 + 各项计数 + 包内清单）、`debug-log.txt/.json`（模型调用记录）、`run-logs/`、`sessions/`（会话快照，含每轮工具往返）、`memory/`。
 - 诊断包同时带上 `host/<name>/`（宿主用 `AppAgentDiagnostics.registerHostDirectory(name:url:maxBytes:)` 登记的排查目录，例如宿主自己的网络请求记录；各自限额，新的优先，单个文件超限也至少拷最新一个）。宿主还可以用 `AppAgentDiagnostics.registerHostContributor(name:contribute:)` 在导出时机往自己的 `host/<name>/` 写入当时的关键信息（例如开关和计数），补充失败只记在清单里。`summary.txt` 的清单里写明每个目录拷了几个、共有几个。
 - zip 不引三方库：`NSFileCoordinator` 的 `.forUploading` 读意图会给出目录的临时 zip 副本，拷出来即可。**这一步阻塞**，所以 `export` 在后台队列跑、回调切主线程，UI 期间显示「正在打包…」。
@@ -47,7 +47,7 @@ SKIP_BUILD=1 Scripts/simulator-selfcheck.sh    # 复用上次构建
 
 - **撞并行上限的弹窗真的会弹**。把 `RunGovernor(limit: 9)`（`Sources/Core/Session/AISessionManager.swift:28`）临时改成 1，demo 里在会话 A 发一条**不等回复**，切到会话 B 再发。期望：B 这条被拦下，弹出「暂时无法执行更多 / 已经有 1 个会话在运行」，**输入栏里的草稿不丢**，对话里不出现用户气泡。验完把 limit 改回 9。
   用例只锁了弹窗文案（`AppAgentUITests.testConcurrencyLimitAlertNamesRunningCount`）与准入口径（`SessionManageTests.testConcurrencyAdmissionAtLimitNine`），**「撞线 → 真的 present」这条接线没有用例覆盖**，只能手点。
-- **发送 / 停止按钮按下不变暗**。图标改成了按钮的 image view 子视图（不再用 Catalyst 15 已废弃的 `adjustsImageWhenHighlighted`）。期望：长按住发送键，蓝色实心圆和白色箭头都不变暗；图标仍居中，点按范围仍是整格 40pt。
+- **发送 / 停止按钮按下不变暗**。图标改成了按钮的 image view 子视图（不再用 Catalyst 15 已废弃的 `adjustsImageWhenHighlighted`）。输入草稿并按下发送键时，蓝色实心圆和白色箭头保持原亮度，图标居中，点按范围为整格 40pt。松开后草稿发送一次。
 - **demo 首页两个胶囊按钮的外观**（Haptic / 能力自检）。已从 `contentEdgeInsets` / `imageEdgeInsets` 迁到 `UIButton.Configuration`，算出来的差异只有「宽度 +4pt、左内距 12→16」。期望：背景色、圆角、描边、图标字号与标题间距肉眼无变化。
 - **切后台再回来能把一轮跑完**。`BackgroundActivity` 的后台执行断言改成了「异步在主线程申请 token + 四态状态盒」。期望：发一条会跑较久的消息，切出去看一眼消息再回来，这一轮继续跑完而不是从头重试；日志里不应出现后台额度被占住不放的迹象。仓库里没有覆盖这条的用例。
 - **语音波形跟着音量起伏**。音量事件的 12Hz 节流计数改成了 tap 闭包私有的 `Locked` 盒子。期望：按住说话时波形随声音大小变化、不卡顿；松手再按（重装 tap）第一帧不迟到。

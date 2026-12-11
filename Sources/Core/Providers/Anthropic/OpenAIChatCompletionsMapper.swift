@@ -223,6 +223,7 @@ enum OpenAIChatCompletionsMapper {
                     active.name = name
                 }
                 if let arguments = toolCall.function?.arguments {
+                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
                     active.arguments += arguments
                 }
                 activeToolCalls[index] = active
@@ -232,7 +233,10 @@ enum OpenAIChatCompletionsMapper {
             if let legacy = delta?.functionCall {
                 var active = activeToolCalls[0] ?? (id: "call_0", name: "", arguments: "")
                 if let name = nonEmpty(legacy.name) { active.name = name }
-                if let arguments = legacy.arguments { active.arguments += arguments }
+                if let arguments = legacy.arguments {
+                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
+                    active.arguments += arguments
+                }
                 activeToolCalls[0] = active
             }
 

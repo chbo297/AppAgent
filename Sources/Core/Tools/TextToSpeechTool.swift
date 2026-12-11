@@ -7,6 +7,7 @@ import Foundation
 
 #if canImport(AVFoundation)
 import AVFoundation
+import NaturalLanguage
 #endif
 
 /// Tool for converting text to speech using iOS AVSpeechSynthesizer.
@@ -15,14 +16,15 @@ import AVFoundation
 public struct TextToSpeechTool: ToolProtocol {
     public let name = "text_to_speech"
     public let description = """
-        Convert text to speech audio. The text will be spoken aloud using the device's speech synthesizer.
+        Speak text aloud on the device. For a request to read the same text multiple times,
+        make one call with the text once and repeat_count set to the requested number.
         """
     public let parameters = Tool.Schema(
         properties: [
-            "text": .string(description: "The text to speak. Keep under 4000 characters."),
+            "text": .string(description: "The text to speak once. Total playback text must fit 4000 characters."),
+            "repeat_count": .integer(description: "Number of consecutive readings within this call. Defaults to 1.", minimum: 1, maximum: 4000),
             "language": .string(
-                description: "BCP 47 language tag (e.g., 'en-US', 'zh-CN'). Default: device language.",
-                defaultValue: .string("en-US")
+                description: "Optional BCP 47 voice language (e.g., 'zh-CN'). When omitted, detect the language of the text."
             ),
             "rate": .number(
                 description: "Speech rate (0.0 to 1.0, default: 0.5).",
@@ -45,14 +47,34 @@ public struct TextToSpeechTool: ToolProtocol {
             return .error("Text exceeds maximum length of 4000 characters (\(text.count) provided).")
         }
 
+        let repetitions: Int
+        if let value = arguments["repeat_count"] {
+            guard let number = value.numberValue, let count = Int(exactly: number),
+                  (1...4000).contains(count) else {
+                return .error("repeat_count must be an integer between 1 and 4000.")
+            }
+            repetitions = count
+        } else {
+            repetitions = 1
+        }
+
+        guard text.count * repetitions + repetitions - 1 <= 4000 else {
+            return .error("Repeated text exceeds the maximum playback length of 4000 characters.")
+        }
+
         #if canImport(AVFoundation)
         try Task.checkCancellation()
-        let language = arguments["language"]?.stringValue ?? "en-US"
+        let spokenText = Array(repeating: text, count: repetitions).joined(separator: "\n")
+        let language = Self.speechLanguage(for: text, requested: arguments["language"]?.stringValue)
         let rate = Float(arguments["rate"]?.numberValue ?? 0.5)
         let speechDelegate = SpeechCompletionDelegate()
-        let playback = await SpeechPlayback(completion: speechDelegate)
+        guard let playback = await SpeechPlayback(completion: speechDelegate, language: language) else {
+            return .error("No speech voice is available for language: \(language).")
+        }
         try await speechDelegate.wait(start: {
-            Task { @MainActor in playback.start(text: text, language: language, rate: rate) }
+            Task { @MainActor in
+                playback.start(text: spokenText, rate: rate)
+            }
         }, stop: {
             Task { @MainActor in playback.stop() }
         })
@@ -60,14 +82,27 @@ public struct TextToSpeechTool: ToolProtocol {
 
         return .json(.object([
             "success": .bool(true),
-            "text_length": .number(Double(text.count)),
-            "language": .string(language),
-            "message": .string("Finished speaking text (\(text.count) chars)")
+            "text_length": .number(Double(spokenText.count)),
+            "repeat_count": .number(Double(repetitions)),
+            "language": .string(playback.voiceLanguage),
+            "message": .string("Finished speaking text (\(spokenText.count) chars)")
         ]))
         #else
         return .error("Text-to-speech is not available on this platform.")
         #endif
     }
+
+    #if canImport(AVFoundation)
+    static func speechLanguage(for text: String, requested: String?) -> String {
+        if let tag = requested?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+            return tag
+        }
+        if let language = NLLanguageRecognizer.dominantLanguage(for: text), language != .undetermined {
+            return language.rawValue
+        }
+        return AVSpeechSynthesisVoice.currentLanguageCode()
+    }
+    #endif
 }
 
 #if canImport(AVFoundation)
@@ -107,12 +142,19 @@ final class SpeechCompletionDelegate: NSObject, AVSpeechSynthesizerDelegate, App
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                           didStart utterance: AVSpeechUtterance) {
+        Logger.info("TextToSpeech", "Playback started")
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didFinish utterance: AVSpeechUtterance) {
+        Logger.info("TextToSpeech", "Playback finished")
         finish()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didCancel utterance: AVSpeechUtterance) {
+        Logger.info("TextToSpeech", "Playback cancelled")
         cancel()
     }
 
@@ -139,15 +181,30 @@ private final class SpeechPlayback {
     private let completion: SpeechCompletionDelegate
     private var synthesizer: AVSpeechSynthesizer?
 
-    init(completion: SpeechCompletionDelegate) { self.completion = completion }
+    private let voice: AVSpeechSynthesisVoice
+    let voiceLanguage: String
 
-    func start(text: String, language: String, rate: Float) {
+    init?(completion: SpeechCompletionDelegate, language: String) {
+        guard let voice = AVSpeechSynthesisVoice(language: language) else {
+            return nil
+        }
+        self.voice = voice
+        self.voiceLanguage = voice.language
+        self.completion = completion
+    }
+
+    func start(text: String, rate: Float) {
         guard !completion.isFinished else { return }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: language)
+        utterance.voice = voice
         utterance.rate = max(0, min(1, rate)) * AVSpeechUtteranceMaximumSpeechRate
         guard !completion.isFinished else { return }
         let synthesizer = AVSpeechSynthesizer()
+        #if os(iOS)
+        // Voice input can leave the host session in record-only mode.
+        // Let iOS route speech without reconfiguring the host's audio session.
+        synthesizer.usesApplicationAudioSession = false
+        #endif
         self.synthesizer = synthesizer
         synthesizer.delegate = completion
         guard !completion.isFinished else { stop(); return }

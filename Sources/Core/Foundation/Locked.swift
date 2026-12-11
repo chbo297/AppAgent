@@ -130,7 +130,16 @@ public final class WeakLocked<Value: Sendable>: @unchecked Sendable {
 public final class TrackedLocked<Value: Sendable>: @unchecked Sendable {
     private let _lock = UnfairLock()
     private var _value: Value
-    private var _isDirty: Bool = false
+    private var writeRevision: UInt64 = 0
+    private var savedRevision: UInt64 = 0
+
+    /// Mutation counter independent of persistence. Readers can skip rebuilding derived views.
+    var revision: UInt64 {
+        _lock.withLock {
+            writeRevision
+        }
+    }
+
     private let isEqual: ((Value, Value) -> Bool)?
 
     /// Init without equality check — every assignment marks dirty.
@@ -152,19 +161,23 @@ public final class TrackedLocked<Value: Sendable>: @unchecked Sendable {
             _lock.withLock {
                 if let isEqual = isEqual, isEqual(_value, newValue) { return }
                 _value = newValue
-                _isDirty = true
+                writeRevision &+= 1
             }
         }
     }
 
     /// Whether this property has been modified since last `clearDirty()`.
     public var isDirty: Bool {
-        _lock.withLock { _isDirty }
+        _lock.withLock {
+            writeRevision != savedRevision
+        }
     }
 
     /// Clear the dirty flag (call after successful persistence).
     public func clearDirty() {
-        _lock.withLock { _isDirty = false }
+        _lock.withLock {
+            savedRevision = writeRevision
+        }
     }
 
     /// 原子读改写，并标脏。
@@ -175,7 +188,7 @@ public final class TrackedLocked<Value: Sendable>: @unchecked Sendable {
     public func mutate<Result>(_ body: (inout Value) -> Result) -> Result {
         _lock.withLock {
             let result = body(&_value)
-            _isDirty = true
+            writeRevision &+= 1
             return result
         }
     }

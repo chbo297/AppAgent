@@ -205,7 +205,10 @@ enum AnthropicMapper {
                 return [.reasoningDelta(thinking)]
             }
             if parsed.delta.type == "input_json_delta", let json = parsed.delta.partialJson {
-                activeToolCalls[parsed.index]?.jsonAccumulator += json
+                if activeToolCalls[parsed.index] != nil {
+                    StreamIdleGuard.Activity.current?.receivedArguments(json)
+                    activeToolCalls[parsed.index]?.jsonAccumulator += json
+                }
             }
             return []
 

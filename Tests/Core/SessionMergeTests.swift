@@ -95,7 +95,7 @@ final class SessionMergeTests: XCTestCase {
                             messages: [.user("first"), .assistant("answer"), .user("second")],
                             turnRecords: [.init(turnID: 99, outcome: .interrupted)])
         }
-        let result = try SessionHistoryMerge.merge(snapshots)
+        let result = try SessionHistoryMerge.merge(snapshots, into: "merged")
         XCTAssertEqual(result.messages.compactMap(\.turnID), [1, 1, 2, 4, 4, 5])
         XCTAssertEqual(result.records.map(\.turnID), [3, 6])
         let restored = AISession(id: "merged", messages: result.messages, turnRecords: result.records)
@@ -115,7 +115,7 @@ final class SessionMergeTests: XCTestCase {
         let snapshots = (0..<2).map {
             SessionSnapshot(id: "\($0)", title: "Source", createdAt: now, updatedAt: now, messages: messages)
         }
-        let merged = try SessionHistoryMerge.merge(snapshots)
+        let merged = try SessionHistoryMerge.merge(snapshots, into: "merged")
         let callIDs = merged.messages.flatMap(\.toolCalls).map(\.id)
         XCTAssertEqual(Set(callIDs).count, 4)
         for (index, callID) in callIDs.enumerated() {

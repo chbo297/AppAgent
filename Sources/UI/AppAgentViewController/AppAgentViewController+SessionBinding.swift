@@ -8,11 +8,30 @@ import UIKit
 
 /// 一个还没被回答的决策请求：卡片内容 + 回答通道。
 struct AppAgentPendingDecision {
-    /// 由 `AppAgentDecisionPresenter` 分配；请求被取消时靠它找回这一条。
+    /// 由 `AppAgentDecisionCardController` 分配；请求被取消时靠它找回这一条。
     let id: UUID
     let request: DecisionRequest
-    /// 只能调用一次（`AppAgentDecisionPresenter` 内部另有一道 settled 保险）。
+    /// 只能调用一次（`AppAgentDecisionCardController` 内部另有一道 settled 保险）。
     let complete: (DecisionOutcome) -> Void
+}
+
+/// 聊天列表上次组装时的输入版本。持久化标记、面板档位和工作区遮挡都不影响它。
+struct ChatContentVersion: Equatable {
+    let session: ObjectIdentifier
+    let messages: UInt64
+    let turns: UInt64
+    let activity: UInt64
+    let running: Bool
+    let showsThinking: Bool
+
+    init(_ session: AISession) {
+        self.session = ObjectIdentifier(session)
+        messages = session.messageRevision
+        turns = session.turnRecordRevision
+        activity = session.uiState.chatContentRevision
+        running = session.isRunning
+        showsThinking = AppAgentSettingsStore.alwaysShowThinkingProcess
+    }
 }
 
 /// 为什么要重建对话列表。
@@ -159,12 +178,19 @@ extension AppAgentViewController {
     ) {
         let preservingReplyHeight = reason.preservesReplyHeight
         guard let session = currentSession else {
+            lastChatContent = nil
             chatMessages = []
             if isViewLoaded { chatPanelView.listView.setMessages([]) }
             refreshInputBarRunState()
             return
         }
 
+        if reason == .runningUpdate, defersChatUpdates {
+            return
+        }
+        // 先记版本再取数据。并发到达的更新仍能在下次打开时被发现。
+        let version = ChatContentVersion(session)
+        lastChatContent = version
         // reasoning 不进 wire，工具在终局才写回；包括已结束的轮次，也要保留已展示内容。
         // switchSession 会清空 chatMessages；startedAt 再隔离清空历史后复用的 turnID。
         let records = session.turnRecords
@@ -184,7 +210,7 @@ extension AppAgentViewController {
             streamingText: session.isRunning ? session.uiState.streamingText : "",
             expandedTurnIDs: expandedActivityTurnIDs,
             collapsedTurnIDs: collapsedActivityTurnIDs,
-            alwaysShowThinkingProcess: AppAgentSettingsStore.alwaysShowThinkingProcess
+            alwaysShowThinkingProcess: version.showsThinking
         )
         for index in assembled.indices where assembled[index].role == .assistant {
             guard let turnID = assembled[index].turnID,
@@ -204,12 +230,15 @@ extension AppAgentViewController {
         if !forceScrollToBottom, !preservingReplyHeight, !session.isRunning,
            assembled.count == chatMessages.count,
            zip(assembled, chatMessages).allSatisfy({ $0.hasEquivalentContent(to: $1) }) {
-            if isViewLoaded { chatPanelView.listView.beginNewPresentation() }
+            if isViewLoaded {
+                chatPanelView.listView.releaseFinishedReplySpace()
+            }
             refreshInputBarRunState()
             return
         }
 
         chatMessages = assembled
+        workspace?.scheduleProgressRefresh()
 
         if isViewLoaded {
             chatPanelView.listView.setMessages(
@@ -224,38 +253,27 @@ extension AppAgentViewController {
 
     // MARK: - 运行中的停止 / 打断
 
-    /// 当前会话是否还在跑一轮。
-    ///
-    /// 口径是「执行器手上还有活」：`isRunning` 为准，加上「记录还没终局」兜住任务已摘、
-    /// 记录还没关的那一小段。用户按过停止的那一轮直接按已结束算（见 `stoppedRunTurn`）。
+    /// The stop button controls the task currently owned by the bound session.
     var isAgentRunActive: Bool {
-        guard let session = currentSession else { return false }
-        if let stopped = stoppedRunTurn,
-           stopped.sessionId == session.id, stopped.turnID == session.currentTurnID {
-            return false
-        }
-        if session.isRunning { return true }
-        guard let record = session.turnRecord(turnID: session.currentTurnID) else { return false }
-        return !record.isFinished
+        currentSession?.isRunning == true
     }
 
     /// 把运行状态同步给输入栏：输入框为空时右侧加号↔停止按钮就靠这一条切换。
     func refreshInputBarRunState() {
-        inputBar.setRunActive(isAgentRunActive)
+        inputBarRunID = currentSession?.executor.activeRunID
+        inputBar.setRunActive(inputBarRunID != nil)
     }
 
     /// 用户按停止：取消当前会话这一轮。
-    ///
-    /// Core 负责把 `turnRecord` 关成 `.cancelled`（界面上显示「（已停止）」），这里只记下
-    /// 「这一轮已经被要求停了」并立刻把按钮切回去，不等执行器真的走到取消检查点。
     func stopCurrentRun() {
-        guard let session = currentSession, isAgentRunActive else { return }
+        guard let session = currentSession, let runID = inputBarRunID else {
+            return
+        }
         Logger.info(
             "AppAgentViewController",
             "stopCurrentRun: session=\(session.id), turn=\(session.currentTurnID)"
         )
-        stoppedRunTurn = (sessionId: session.id, turnID: session.currentTurnID)
-        session.cancel()
+        session.executor.cancel(runID: runID, reason: "stopButton")
         refreshInputBarRunState()
     }
 
@@ -276,10 +294,8 @@ extension AppAgentViewController {
 
     func bindUIState() {
         guard allowsUIUpdates, let session = currentSession else {
-            inputBar.skillSendMenu = nil
             return
         }
-        inputBar.skillSendMenu = makeSkillSendMenu(for: session)
         bindInspectionScene(to: session)
         session.uiState.onChange = { [weak self, weak session] key in
             Task { @MainActor [weak self, weak session] in
@@ -297,12 +313,21 @@ extension AppAgentViewController {
         }
     }
 
+    /// 工作区小球模式仍消费实时过程，供 H5 显示本轮进度。
+    private var defersChatUpdates: Bool {
+        !inputBar.isCollapsed
+            && (chatPanelCoordinator.isFullyCollapsed || chatPanelCoordinator.pendingMessageRefresh)
+    }
+
     func handleUIStateChange(key: String) {
         guard let session = currentSession else { return }
         // 运行状态的每一次通知都顺手同步输入栏右侧的发送↔停止（切换本身会判等短路）。
         refreshInputBarRunState()
         switch key {
         case "streamingText":
+            guard !defersChatUpdates else {
+                return
+            }
             // 定位口径和 `applyActivity` 一致：写「最后一条 assistant 气泡」，不是
             // 「最后一行」——本轮还没吐正文时列表末尾是刚插入的用户气泡。
             guard let index = chatMessages.lastIndex(where: { $0.role == .assistant }),
@@ -331,6 +356,7 @@ extension AppAgentViewController {
             }
 
             chatMessages[index].text = streamingText
+            workspace?.scheduleProgressRefresh()
             chatPanelView.listView.updateMessage(
                 text: streamingText,
                 status: .streaming,
@@ -344,7 +370,7 @@ extension AppAgentViewController {
                 reloadFromSession(reason: .runningUpdate)
             }
 
-        case "lastError":
+        case SessionUIState.runEndedKey, "lastError":
             // 错误从 turnRecord 挂进所属轮次的 assistant 气泡。
             // 若 `isStreaming` 已经先变为 false（通常是），上面的分支已经重建过了；
             // 但 `setStreaming(false)` 和 `setError` 是两次独立的 dispatchCallback，
@@ -356,6 +382,9 @@ extension AppAgentViewController {
             scheduleRunActivityRefresh()
 
         case SessionUIState.runStageKey:
+            guard !defersChatUpdates else {
+                return
+            }
             if let record = session.turnRecord(turnID: session.currentTurnID), !record.isFinished,
                let message = chatMessages.last(where: {
                    $0.role == .assistant && $0.turnID == record.turnID
@@ -398,7 +427,7 @@ extension AppAgentViewController {
         complete: @escaping (DecisionOutcome) -> Void
     ) -> Bool {
         // responder 是进程级注册表；别把另一个 agent 的请求排进永远切不到的会话。
-        guard allowsDecisionPresentation, agent?.session(id: sessionId) != nil else {
+        guard canShowDecisionCard, agent?.session(id: sessionId) != nil else {
             return false
         }
         let pending = AppAgentPendingDecision(id: requestId, request: request, complete: complete)
@@ -412,13 +441,13 @@ extension AppAgentViewController {
         if (pendingDecisions[sessionId]?.count ?? 0) > 1 { return true }
 
         // 现在贴不出来（视图还没布局好）也照样收下：布局完成或切回会话时会再贴。
-        presentPendingDecision(for: sessionId)
+        showPendingDecisionCard(for: sessionId)
         return true
     }
 
     /// 请求方不再等待（run 被取消）：把这一条摘掉；正在显示的话换下一张。
     ///
-    /// 只做 UI 侧清理——continuation 已经由 `AppAgentDecisionPresenter` 在取消时恢复过了，
+    /// 只做 UI 侧清理——continuation 已经由 `AppAgentDecisionCardController` 在取消时恢复过了，
     /// 这里**不能**再调 `complete`。
     func cancelDecision(requestId: UUID) {
         guard let sessionId = pendingDecisions.first(where: { _, queue in
@@ -434,7 +463,7 @@ extension AppAgentViewController {
 
         guard wasShowing, sessionId == currentSessionId, isViewLoaded else { return }
         dismissDecisionCard()
-        presentPendingDecision(for: sessionId)
+        showPendingDecisionCard(for: sessionId)
     }
 
     /// 撤卡片的唯一出口：撤完顺手把遮挡变化报给宿主（卡片贴在面板可见区里，占一块区域）。
@@ -445,11 +474,16 @@ extension AppAgentViewController {
 
     /// 把某个会话队首的卡片贴出来。呈现不了时返回 false（不动队列，下次切回来还能再试）。
     @discardableResult
-    func presentPendingDecision(for sessionId: String) -> Bool {
-        guard allowsDecisionPresentation, let pending = pendingDecisions[sessionId]?.first else {
+    func showPendingDecisionCard(for sessionId: String) -> Bool {
+        guard canShowDecisionCard, let pending = pendingDecisions[sessionId]?.first else {
             return false
         }
-        let shown = chatPanelView.presentDecision(pending.request) { [weak self] outcome in
+
+        // 键盘焦点变化也会触发布局。当前请求已展示时，保留卡片及其编辑状态。
+        if chatPanelView.displayedDecisionID == pending.id {
+            return true
+        }
+        let shown = chatPanelView.showDecisionCard(pending.request, id: pending.id) { [weak self] outcome in
             guard let self else {
                 pending.complete(outcome)
                 return
@@ -458,10 +492,11 @@ extension AppAgentViewController {
                 queue.removeAll { $0.id == pending.id }
                 self.pendingDecisions[sessionId] = queue.isEmpty ? nil : queue
             }
+            self.dismissDecisionCard()
             pending.complete(outcome)
             // 同一会话里还排着的，接着弹下一张。
             if self.currentSessionId == sessionId {
-                self.presentPendingDecision(for: sessionId)
+                self.showPendingDecisionCard(for: sessionId)
             }
         }
         if shown {
@@ -482,7 +517,7 @@ extension AppAgentViewController {
         return alert
     }
 
-    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = [], skillName: String? = nil) {
+    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, let session = currentSession else {
             return
@@ -519,17 +554,16 @@ extension AppAgentViewController {
                 "AppAgentViewController",
                 "sendMessage 打断进行中的一轮: session=\(session.id), turn=\(session.currentTurnID)"
             )
-            session.cancel()
+            session.executor.cancel(reason: "newMessage")
         }
-        stoppedRunTurn = nil
 
         // 上一轮的流消费 Task 若还活着，它的事件会继续往列表末尾写过程区。先收掉。
-        currentStreamTask?.cancel()
-        currentStreamTask = nil
+        detachStreamConsumer()
 
         let userMessage = ChatMessage(role: .user, text: trimmed, attachments: attachments)
         // 过程区：本轮的思考 / 工具执行时间线，进行中默认展开（参考 Codex CLI / ChatGPT app）。
-        let timeline = AppAgentActivityTimeline()
+        var timeline = AppAgentActivityTimeline(roundCount: 1)
+        timeline.setStage(.preparing)
         let assistantMessage = ChatMessage(
             role: .assistant,
             text: "",
@@ -548,7 +582,7 @@ extension AppAgentViewController {
 
         // 这一轮的过程区只能写进「发起它的那个会话」的列表里。切走再切回来时列表已经
         // 由 reloadFromSession 重建，旧 Task 若还在跑，写进去的是上一个会话的时间线。
-        let stream = session.sendMessage(trimmed, attachments: attachments, skillName: skillName)
+        let stream = session.sendMessage(trimmed, attachments: attachments)
         // `run` 同步就把任务挂上了，所以这里已经能读到「在跑」，输入栏立刻可以给出停止按钮。
         refreshInputBarRunState()
         let consumerToken = UUID()
@@ -560,11 +594,6 @@ extension AppAgentViewController {
                       self.streamConsumerToken == consumerToken,
                       self.currentSession === session else { return }
                 switch event {
-                case .notice:
-                    // 提示只写进 turnRecord，不发 runActivity 通知，这里催一次刷新。
-                    // 思考与工具事件由 runActivityKey 通知节流刷新，不在这里重复刷。
-                    self.refreshRunActivity()
-
                 case .completed, .error:
                     // executor 已写回工具往返和 turnRecord。终局统一从记录重建，
                     // 避免 live timeline 与 isStreaming/runStage 的重建互相覆盖。
@@ -589,7 +618,7 @@ extension AppAgentViewController {
 
     /// 首个通知立刻刷新，之后的合并到间隔末尾刷一次：工具开始仍即时可见，思考 token 不再逐个重建整行。
     func scheduleRunActivityRefresh() {
-        guard !isRunActivityRefreshScheduled else {
+        guard !defersChatUpdates, !isRunActivityRefreshScheduled else {
             return
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastRunActivityRefresh
@@ -613,7 +642,7 @@ extension AppAgentViewController {
     }
 
     private func refreshRunActivity(fallback: AppAgentActivityTimeline? = nil) {
-        guard let session = currentSession,
+        guard !defersChatUpdates, let session = currentSession,
               let record = session.turnRecord(turnID: session.currentTurnID) else {
             return
         }
@@ -661,6 +690,7 @@ extension AppAgentViewController {
         }
         ChatMessageAssembler.apply(record, to: &timeline)
         chatMessages[index].activity = timeline
+        workspace?.scheduleProgressRefresh()
         // 用户的明确选择优先于自动收尾折叠；不能终止事件刚收起、重建又弹开。
         let turnID = chatMessages[index].turnID
         let preferredExpanded: Bool?

@@ -59,7 +59,7 @@ extension AppAgentViewController {
             // 设置改变后按「重新浏览」语义重建当前会话列表，让成功轮的过程入口显隐立即生效。
             self?.reloadFromSession(reason: .browsing)
         }
-        let nav = UINavigationController(rootViewController: menuVC)
+        let nav = AppAgentNavigationController(rootViewController: menuVC)
         nav.modalPresentationStyle = .formSheet
 
         hideSessionSidebar(animated: false)
@@ -71,7 +71,7 @@ extension AppAgentViewController {
     /// 打开调试窗口：实时看模型接口的失败 / 重试 / 回退记录，并可导出。
     private func presentDebugConsole() {
         let debugVC = AppAgentDebugViewController()
-        let nav = UINavigationController(rootViewController: debugVC)
+        let nav = AppAgentNavigationController(rootViewController: debugVC)
         nav.modalPresentationStyle = .formSheet
 
         hideSessionSidebar(animated: false)

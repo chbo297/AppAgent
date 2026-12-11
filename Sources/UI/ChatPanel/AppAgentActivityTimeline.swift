@@ -69,6 +69,7 @@ public struct AppAgentActivityTimeline: Equatable {
     public private(set) var finishedAt: Date?
     /// 模型执行轮数，与工具数分开；历史缺记录时由 assembler 按 assistant 消息回退。
     public private(set) var roundCount: Int
+    var requestStartedAt: Date?
 
     /// 本轮走到哪一步（nil = 这一轮没有阶段信息，比如历史记录恢复出来的旧轮次）。
     public private(set) var stage: AIAgentRunStage?
@@ -330,22 +331,37 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 折叠行主标题：进行中显示当前动作，终局保留过程入口与失败信息。
     public func headerTitle(now: Date = Date()) -> String {
         if isRunning {
-            if let last = items.last {
-                switch last.kind {
-                case .tool where last.state == .running: return "执行 \(last.title)…"
-                case .tool where last.state == .failed: return "调用失败 · \(last.title)，继续处理…"
-                case .tool: return "已完成 \(last.title)，继续思考…"
-                case .thinking: return "思考中…"
-                case .notice: return last.title
-                }
-            }
+            let round = "第 \(max(1, roundCount)) 轮 · "
             switch stage {
-            case .preparing: return "准备中…"
-            case .requesting: return "等待响应…"
-            case .streaming: return "正在输出…"
-            case .tooling: return "执行工具…"
-            default: return "思考中…"
+            case .preparing:
+                return round + "准备请求…"
+            case .requesting:
+                let elapsed = max(0, Int(now.timeIntervalSince(requestStartedAt ?? startedAt)))
+                return round + "等待模型响应 · 已等 \(elapsed) 秒"
+            default:
+                break
             }
+            if let tool = items.last(where: {
+                $0.kind == .tool && $0.state == .running
+            }) {
+                return round + "执行 \(tool.title)…"
+            }
+            if stage == .tooling || stage == nil, let last = items.last, last.kind == .tool {
+                if last.state == .failed {
+                    return round + "调用失败 · \(last.title)，继续处理…"
+                }
+                return round + "已完成 \(last.title)，继续处理…"
+            }
+            if stage == .tooling {
+                return round + "执行工具…"
+            }
+            if let last = items.last, last.kind == .notice {
+                return round + last.title
+            }
+            if stage == .streaming && items.last?.kind != .thinking {
+                return round + "正在输出…"
+            }
+            return round + "思考中…"
         }
         // 终局标题：失败/异常给状态文案；正常完成轮给「处理过程」。
         // 是否展示这个入口由上层（`ChatMessage.suppressResolvedActivity` + 设置开关）决定，

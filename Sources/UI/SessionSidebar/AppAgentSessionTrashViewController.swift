@@ -2,7 +2,8 @@
 import UIKit
 
 /// 与设置 / 调试共用现有呈现层级，不创建窗口；容器本身也明确属于 SDK。
-final class AppAgentSessionTrashNavigationController: UINavigationController, AppAgentRuntimeOwned {}
+final class AppAgentSessionTrashNavigationController: AppAgentNavigationController, AppAgentRuntimeOwned {
+}
 
 /// 仅供人工管理归档会话。写操作不注册工具，也不导出 ObjC selector。
 @MainActor

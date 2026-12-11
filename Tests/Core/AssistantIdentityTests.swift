@@ -189,6 +189,23 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
     }
 
+    func testWorkspaceReplyGuidanceFollowsSessionToolAvailability() async throws {
+        let tools = ToolCentral()
+        await tools.register(AppAgentWorkspaceTool())
+        let agent = makeIsolatedAgent(
+            profile: AIAgentProfile(registerBuiltInTools: false),
+            toolCentral: tools
+        )
+        let session = await agent.createSession()
+        let guidance = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
+        let enabled = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(OpenAIResponsesMapper.toInstructions(enabled).contains(guidance))
+
+        session.toolPolicy = .init(excludedNames: ["workspace"])
+        let disabled = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(OpenAIResponsesMapper.toInstructions(disabled).contains(guidance))
+    }
+
     func testSessionToolPromptsDescribeOnDemandHistoryAndArchiveOnlyDeletion() throws {
         let prompts = AIAgentProfile.defaultBuiltInToolPrompts
         let session = try XCTUnwrap(prompts["session"])

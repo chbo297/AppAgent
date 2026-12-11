@@ -10,7 +10,7 @@ AppAgent keeps conversation history separate from general-purpose file access.
 Each session stores how far its chat panel opens: `collapsed` (only the input bar), `half` or `full`
 (`AISession.chatPanel`, persisted with the session). `op='chat_panel'` sets it (safety level: moderate);
 the UI applies it when that session is on screen and writes back where the user leaves the panel.
-The input bar itself (ball or expanded) belongs to `AgentUI.showMode`, not the session; hiding UI is independent of this mode. The workspace has its own
+The input bar itself (ball or expanded) belongs to `AgentUI.displayState`, not the session; hiding UI is independent of this mode. The workspace has its own
 `workspace` tool (see `docs/Workspace.md`).
 
 ## Archive and restore

@@ -1,0 +1,125 @@
+#if canImport(UIKit)
+import UIKit
+
+/// A preset belongs to the editor. Hosts and the runtime share the existing endpoint contract.
+enum AppAgentModelService: Int, CaseIterable {
+    case openAI, claude, custom
+
+    var title: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .claude: return "Claude"
+        case .custom: return "自定义"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .openAI: return "bubble.left.and.bubble.right"
+        case .claude: return "sun.max"
+        case .custom: return "server.rack"
+        }
+    }
+
+    var baseURL: String {
+        switch self {
+        case .openAI: return "https://api.openai.com/v1"
+        case .claude: return "https://api.anthropic.com/v1"
+        case .custom: return ""
+        }
+    }
+
+    var protocols: [APIProtocol] {
+        switch self {
+        case .openAI: return [.openaiResponses]
+        case .claude: return [.anthropicMessages]
+        case .custom: return AppAgentModelDiscovery.defaultCandidateProtocols
+        }
+    }
+
+    static func initial(for settings: AppAgentEndpointSettings) -> Self {
+        guard settings.customHeaders.isEmpty else {
+            return .custom
+        }
+        let base = AppAgentModelDiscovery.normalizedBase(settings.baseURL)
+        switch base {
+        case "" where settings == AppAgentEndpointSettings(), Self.openAI.baseURL: return .openAI
+        case Self.claude.baseURL, "https://api.anthropic.com": return .claude
+        default: return .custom
+        }
+    }
+}
+
+@MainActor
+final class AppAgentModelServicePicker: UIStackView {
+    var onSelect: ((AppAgentModelService) -> Void)?
+    private let choices = UIStackView()
+
+    init() {
+        super.init(frame: .zero)
+        axis = .vertical
+        spacing = 12
+        isLayoutMarginsRelativeArrangement = true
+        directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 20, bottom: 4, trailing: 20)
+        let heading = UILabel()
+        heading.font = .preferredFont(forTextStyle: .title2)
+        heading.adjustsFontForContentSizeCategory = true
+        heading.textColor = AppAgentAppearance.primaryText
+        heading.text = "模型服务"
+        heading.accessibilityTraits = .header
+        addArrangedSubview(heading)
+        choices.spacing = 8
+        choices.distribution = .fillEqually
+        addArrangedSubview(choices)
+        for service in AppAgentModelService.allCases {
+            let button = UIButton(type: .system)
+            var config = UIButton.Configuration.filled()
+            config.title = service.title
+            config.image = UIImage(systemName: service.symbol)
+            config.imagePlacement = .top
+            config.imagePadding = 8
+            config.cornerStyle = .fixed
+            config.background.cornerRadius = 14
+            config.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: 4, bottom: 15, trailing: 4)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = .preferredFont(forTextStyle: .headline)
+                return attributes
+            }
+            button.configuration = config
+            button.accessibilityIdentifier = "appagent_model_service_\(service)"
+            button.tag = service.rawValue
+            button.addTarget(self, action: #selector(choose(_:)), for: .touchUpInside)
+            choices.addArrangedSubview(button)
+        }
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func choose(_ button: UIButton) {
+        if let service = AppAgentModelService(rawValue: button.tag) {
+            onSelect?(service)
+        }
+    }
+
+    func render(_ selected: AppAgentModelService) {
+        for (service, view) in zip(AppAgentModelService.allCases, choices.arrangedSubviews) {
+            guard let button = view as? UIButton, var config = button.configuration else {
+                continue
+            }
+            let active = service == selected
+            config.baseBackgroundColor = active ? AppAgentAppearance.primaryText : AppAgentAppearance.inputBarBackground
+            config.baseForegroundColor = active ? AppAgentAppearance.inputBarBackground : AppAgentAppearance.primaryText
+            button.configuration = config
+            button.accessibilityTraits = active ? [.button, .selected] : .button
+        }
+    }
+
+    override func layoutSubviews() {
+        choices.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        super.layoutSubviews()
+    }
+}
+#endif

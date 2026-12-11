@@ -16,7 +16,8 @@ public struct DelegateTaskTool: ToolProtocol {
     public let description = """
         Spawn a sub-agent to work on a task in an isolated context. \
         The sub-agent gets its own conversation and toolset. Only the final response is returned. \
-        Use for: reasoning-heavy subtasks, tasks that would flood your context, parallel research. \
+        Use for bounded analysis and research. Its workspace and todo list belong to the child. \
+        Write the user's display and perform bulk mutations in the calling session. A timeout can leave earlier writes applied. \
         Pass all relevant info via 'context' — the sub-agent knows nothing about your conversation.
         """
     public let parameters = Tool.Schema(
@@ -82,7 +83,9 @@ public struct DelegateTaskTool: ToolProtocol {
         // Send the message and collect the final response
         try Task.checkCancellation()
         let stream = subSession.sendMessage(userMessage)
-        defer { subSession.executor.cancel() }
+        defer {
+            subSession.executor.cancel(reason: "delegationEnded")
+        }
         var finalText = ""
 
         for await event in stream {

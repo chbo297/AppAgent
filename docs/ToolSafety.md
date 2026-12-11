@@ -6,7 +6,8 @@
 
 - **输出有预算**：`AIAgentProfile.toolOutputMaxBytes`（默认 8KB）在 `LLMExecutor` 统一裁剪，按 UTF-8 字节切、回退到行边界、附「收窄查询」指引。单个工具可用 `ToolProtocol.outputMaxBytes` 抬高上限。起因：空壳 demo 的全量 `ui_hierarchy` 就 19KB，`class_list` 无过滤会返回进程里全部 78747 个 ObjC 类。
 - **`ui_hierarchy` 默认只给摘要**：VC 页面栈为骨架 + 语义锚点视图 + 大子树折叠成 `⊞ N views` 并附可二次调用的 path，实测 2.8KB vs 19KB。要全量得显式 `detail:"full"`。细节走 `view_tree(path:)` 钻取。
-- **宿主优先范围**：`app_runtime_inspect` / `screenshot` / `app_hotfix` / `app_user_defaults` / `file` 访问 `host://` 资源时默认 `scope:"host"`；`detail:"full"` 不扩大范围。`appagent/all` 必须通过 `.appAgentInspection` 单独确认，仅当前轮有效，读取与修改授权分开，不替代原有 op 授权，不绕过 readOnly。普通 host 检查不新增确认或模型调用。
+- **宿主优先范围**：`app_runtime_inspect` / `app_hotfix` / `app_user_defaults` / `file` 访问 `host://` 资源时默认 `scope:"host"`；`detail:"full"` 不扩大范围。`appagent/all` 必须通过 `.appAgentInspection` 单独确认，仅当前轮有效，读取与修改授权分开，不替代原有 op 授权，不绕过 readOnly。普通 host 检查不新增确认或模型调用。
+- **普通截图免 SDK 授权**：`screenshot` 的 app / workspace / screen、全屏 / 局部和所有 scope 均不申请 `.appAgentInspection`。app 的 `scope` 只选择目标，不是像素安全边界；允许混合 SDK/宿主视图、毛玻璃及范围外背景像素，使用 `drawHierarchy` 尽量保留真实渲染。仍检查取消、scene、有效尺寸、编码与内联大小；落盘遵守 readOnly、固定目录和符号链接/会话仓保护。特殊限制由已有显式 `toolExecutionGate` 提供，不新增默认安全闸门，也不改变其他内省、热修复或文件权限。
 - **路径可跨 window**：`0/2/1` 相对当前 scene 内符合范围的默认窗口；`W1:0/2/1` 中 `W1` 是稳定弱引用句柄，不是过滤后的数组下标。句柄、KVC、selector、JS 桥都在解析目标时校验范围。嵌入式 SDK 的普通 UIKit 子视图继承归属；宿主可用 `HostInspectionUIKit.markAppAgentOwned` 标记额外 SDK 根。不要整体排除共享 BOUIKit/BODragScroll。
 - **授权是 op 级的**：`ToolProtocol.safetyLevel(for:)` 按参数判定，`file` 的 `list` 是 safe 而 `delete` 是 sensitive，`app_hotfix` 的 `apply` 是 dangerous。缺 op 时**不降级为 safe**（否则模型省掉参数就绕过闸门）。例外：调用被宿主登记的权限类别覆盖且已授权（单次 / 本会话 / 始终允许）时，不再弹安全级别卡，dangerous 也一样——用户点了「始终允许」就是始终允许（产品决策，见 `docs/Decisions.md` 权限卡）；readOnly 与宿主门禁仍然生效。
 - **只读边界**：`AIAgentProfile.toolMutationPolicy = .readOnly` 时所有 `> .safe` 的调用**直接失败**而不是弹窗问人——这是 Codex `sandbox_mode` 的 iOS 对应物（iOS 沙箱运行时收不紧，只能工具层自律）。

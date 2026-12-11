@@ -967,7 +967,7 @@ final class AppAgentAttachmentThumbnailView: UIView {
     private static let removeButtonSide: CGFloat = removeOverhang * 2 + 6
 
     let attachment: AIAgentMessage.Attachment
-    private let contentBox = UIView()
+    private let contentBox = UIButton(type: .custom)
     private let imageView = UIImageView()
     private let fileIconView = UIImageView()
     private let fileNameLabel = UILabel()
@@ -984,7 +984,7 @@ final class AppAgentAttachmentThumbnailView: UIView {
         CGSize(width: side + removeOverhang, height: side + removeOverhang)
     }
 
-    init(attachment: AIAgentMessage.Attachment) {
+    init(attachment: AIAgentMessage.Attachment, allowsPreview: Bool) {
         self.attachment = attachment
         super.init(frame: .zero)
 
@@ -992,6 +992,14 @@ final class AppAgentAttachmentThumbnailView: UIView {
         contentBox.clipsToBounds = true
         contentBox.backgroundColor = AppAgentAppearance.attachmentTileBackground
         addSubview(contentBox)
+
+        let canPreview = allowsPreview && attachment.image != nil && attachment.kind == .image
+        contentBox.isUserInteractionEnabled = canPreview
+        contentBox.isAccessibilityElement = canPreview
+        if canPreview {
+            contentBox.accessibilityLabel = "查看图片 " + attachment.name
+            contentBox.addTarget(self, action: #selector(openImage), for: .touchUpInside)
+        }
 
         switch attachment.kind {
         case .image:
@@ -1016,7 +1024,7 @@ final class AppAgentAttachmentThumbnailView: UIView {
             contentBox.addSubview(fileNameLabel)
             accessibilityLabel = "文件 \(attachment.name)"
         }
-        isAccessibilityElement = true
+        isAccessibilityElement = !canPreview
 
         removeButton.setImage(
             UIImage(
@@ -1054,6 +1062,14 @@ final class AppAgentAttachmentThumbnailView: UIView {
             width: buttonSide,
             height: buttonSide
         )
+    }
+
+    @objc private func openImage() {
+        guard let base64 = attachment.image?.base64, let data = Data(base64Encoded: base64),
+              let image = UIImage(data: data) else {
+            return
+        }
+        presentChatAttachment(ChatImagePreview(image: image, sourceView: contentBox))
     }
 
     @objc private func removeTapped() {
@@ -1135,7 +1151,7 @@ final class AppAgentAttachmentStripView: UIScrollView {
             view.removeFromSuperview()
         }
         thumbnails = attachments.map { attachment in
-            let view = AppAgentAttachmentThumbnailView(attachment: attachment)
+            let view = AppAgentAttachmentThumbnailView(attachment: attachment, allowsPreview: onRemove == nil)
             view.onRemove = onRemove
             addSubview(view)
             return view

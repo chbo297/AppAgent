@@ -55,7 +55,7 @@ public final class AppAgentRegionDebugViewController: UIViewController {
                   target.presentedViewController == nil else { return }
             self.panel.setExpanded(false)
             let demo = AppAgentFailureDemoViewController()
-            let navigation = UINavigationController(rootViewController: demo)
+            let navigation = AppAgentNavigationController(rootViewController: demo)
             navigation.modalPresentationStyle = .fullScreen
             target.present(navigation, animated: true)
         }

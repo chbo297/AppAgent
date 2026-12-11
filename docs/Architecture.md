@@ -184,8 +184,7 @@ Native UI entry points:
 - `AgentWorkspaceUI`: read-only `ui.workspace`, enabled by default with pure H5; optional `configure(host:)` adds lazy native slots and approved page actions. Its `isEnabled` controls UI, not Session data
 
 The passthrough `AppAgentWindow` (`.normal + 1`) and `AppAgentViewController` are internal. The session container holds workspace
-below chat; the collapsed input bar is the ball. Collapsing to the ball fades only the chat panel; the workspace expands and
-collapses on its own, so it can stay in the foreground alone. `show/hide` control the entire UI non-destructively, while `setShowMode` changes
+below chat; the collapsed input bar is the ball. Collapsing to the ball hides both session surfaces. Expanding restores their saved settings. `show/hide` control the entire UI non-destructively, while `setDisplayState` changes
 collapsed/expanded mode without revealing a hidden UI. Workspace and host navigation accessories have separate state and callbacks.
 Nothing enters the host's view hierarchy. Integration details live in [UI Customization](UICustomization.md) and [Workspace](Workspace.md).
 

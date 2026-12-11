@@ -428,8 +428,8 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         let titled = UIViewController()
         titled.title = "设置"
         let bare = ScopeBarePage()
-        let product = HostInspectionContext(presentation: .product)
-        let implementation = HostInspectionContext(presentation: .implementation)
+        let product = HostInspectionContext(perspective: .product)
+        let implementation = HostInspectionContext(perspective: .implementation)
 
         // app_ui：只说页面是什么；宿主没登记时用标题，连标题都没有才给类名。
         XCTAssertEqual(HostUINaming.page(home, context: product), "「地图首页：浏览地图、搜索地点」")
@@ -583,18 +583,97 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         XCTAssertTrue(registry.object(for: stable) === retained)
     }
 
-    func testScreenshotFailsClosedForMixedSubtreeButCapturesSafeSibling() throws {
+    func testScreenshotUsesHierarchyForMixedViewsAndBackdropWithoutPixelScope() throws {
         let (root, sdkRoot, _, visible) = mixedTree()
-        XCTAssertThrowsError(try ScreenshotTool.render(root, maxPixelWidth: 64))
-        XCTAssertThrowsError(try ScreenshotTool.render(sdkRoot, maxPixelWidth: 64))
-        XCTAssertNil(HostInspectionUIKit.screenshotRejection(for: root, context: all))
-        XCTAssertNil(HostInspectionUIKit.screenshotRejection(for: sdkRoot, context: sdk))
-        let image = try ScreenshotTool.render(visible, maxPixelWidth: 64)
-        XCTAssertNotNil(image.pngData())
-        XCTAssertLessThanOrEqual(image.size.width * image.scale, 64.01)
+        let target = ScopeScreenshotView(frame: root.bounds)
+        target.bounds.origin = CGPoint(x: 5, y: 7)
+        target.addSubview(root)
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .light))
+        blur.frame = root.bounds
+        target.addSubview(blur)
+        for context in [host, sdk, all] {
+            let image = try ScreenshotTool.render(target, maxPixelWidth: 64, context: context)
+            XCTAssertNotNil(image.pngData())
+            XCTAssertLessThanOrEqual(image.size.width * image.scale, 64.01)
+        }
+        XCTAssertEqual(target.hierarchyCalls, 3)
+        XCTAssertEqual(target.captureRect, CGRect(x: 0, y: 0, width: 120, height: 120))
         sdkRoot.isHidden = true
-        XCTAssertThrowsError(try ScreenshotTool.render(root, maxPixelWidth: 64), "Hidden SDK views still require exclusion")
-        XCTAssertThrowsError(try ScreenshotTool.render(UIVisualEffectView(effect: UIBlurEffect(style: .light)), maxPixelWidth: 64))
+        _ = try ScreenshotTool.render(target, maxPixelWidth: 64)
+        XCTAssertEqual(target.hierarchyCalls, 4)
+        // Screenshot scope does not change runtime inspection's target filtering.
+        XCTAssertNil(DefaultRuntimeInspectProvider.view(atPath: "0", root: root))
+        XCTAssertTrue(DefaultRuntimeInspectProvider.view(atPath: "1", root: root) === visible)
+    }
+
+    func testScreenshotRejectsInvalidGeometryRenderFailureAndWrongScene() throws {
+        let target = ScopeScreenshotView(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        for width: CGFloat in [0, -1, .nan, .infinity] {
+            XCTAssertThrowsError(try ScreenshotTool.render(target, maxPixelWidth: width))
+        }
+        target.bounds.size = .zero
+        XCTAssertThrowsError(try ScreenshotTool.render(target, maxPixelWidth: 64))
+        target.bounds.size = CGSize(width: 120, height: 120)
+        XCTAssertThrowsError(try ScreenshotTool.render(target, maxPixelWidth: 64,
+                                                      context: .init(sceneIdentifier: "gone")))
+        XCTAssertEqual(target.hierarchyCalls, 0)
+        target.succeeds = false
+        XCTAssertThrowsError(try ScreenshotTool.render(target, maxPixelWidth: 64))
+    }
+
+    func testScreenshotRendersUIKitBlurAndMixedContent() async throws {
+        for _ in 0..<100 {
+            if UIApplication.shared.applicationState == .active {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) else {
+            throw XCTSkip("Real backdrop rendering requires a hosted active UIWindowScene; hostless Catalyst cannot render blur.")
+        }
+        let (root, sdkRoot, _, _) = mixedTree()
+        root.backgroundColor = .red
+        sdkRoot.backgroundColor = .blue
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .light))
+        blur.frame = CGRect(x: 10, y: 10, width: 100, height: 100)
+        root.addSubview(blur)
+        let window = try XCTUnwrap(scene.windows.first(where: \.isKeyWindow))
+        window.addSubview(root)
+        defer {
+            root.removeFromSuperview()
+        }
+        root.layoutIfNeeded()
+
+        // Wait for the backdrop's first display commit in the visible host window.
+        await withCheckedContinuation { continuation in
+            CATransaction.begin()
+            CATransaction.setCompletionBlock {
+                continuation.resume()
+            }
+            root.layer.setNeedsDisplay()
+            CATransaction.commit()
+        }
+        let image = try ScreenshotTool.render(
+            root, maxPixelWidth: 64, context: .init(sceneIdentifier: scene.session.persistentIdentifier)
+        )
+        XCTAssertNotNil(image.jpegData(compressionQuality: ScreenshotTool.inlineJPEGQuality))
+        XCTAssertLessThanOrEqual(image.size.width * image.scale, 64.01)
+    }
+
+    func testScreenshotCancellationDuringRenderingDiscardsImage() async {
+        let target = ScopeScreenshotView(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        target.cancelOnRender = true
+        let task = Task { @MainActor in
+            do {
+                _ = try ScreenshotTool.render(target, maxPixelWidth: 64)
+                XCTFail("Cancellation during UIKit rendering must discard the image")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+        }
+        await task.value
+        XCTAssertEqual(target.hierarchyCalls, 1)
     }
 
     func testToolsForwardImmutableContextAndDetailNeverWidensScope() async throws {
@@ -621,23 +700,33 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         })
         // app_ui 给产品视角（页面名），app_runtime_inspect 给实现视角（类名）。
         for (operation, context) in zip(operations, recorded) {
-            let expected: HostInspectionPresentation = RuntimeInspectTool.uiOperations.contains(operation)
+            let expected: HostInspectionPerspective = RuntimeInspectTool.uiOperations.contains(operation)
                 ? .product : .implementation
-            XCTAssertEqual(context.presentation, expected, operation)
+            XCTAssertEqual(context.perspective, expected, operation)
         }
         do {
             _ = try await ui.execute(arguments: ["op": .string("ui_hierarchy"), "detail": .string("full"),
                                                   "scope": .string("all")], session: session)
             XCTFail("Scope authorization must precede provider invocation")
         } catch {}
-        let screenshot = try await ScreenshotTool().execute(arguments: ["scope": .string("all")], session: session)
-        if case .error(let message) = screenshot {
-            XCTAssertEqual(message, HostInspectionError.denied.localizedDescription)
-        } else {
-            XCTFail("Screenshot must reject unauthorized scope with an error output")
-        }
         let afterDenial = await provider.contexts
         XCTAssertEqual(afterDenial, recorded)
+    }
+}
+
+private final class ScopeScreenshotView: UIView {
+    var hierarchyCalls = 0
+    var captureRect = CGRect.zero
+    var succeeds = true
+    var cancelOnRender = false
+
+    override func drawHierarchy(in rect: CGRect, afterScreenUpdates: Bool) -> Bool {
+        hierarchyCalls += 1
+        captureRect = rect
+        UIColor.blue.setFill()
+        UIRectFill(rect)
+        if cancelOnRender { withUnsafeCurrentTask { $0?.cancel() } }
+        return succeeds
     }
 }
 

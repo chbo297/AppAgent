@@ -45,7 +45,7 @@
 |---|---|---|
 | 流任务持有聊天控制器，界面销毁与授权收尾无法发生 | 每个事件内弱持有界面，销毁时取消消费者 | `AppAgentViewController+SessionBinding`；`AppAgentViewControllerLifecycleTests` |
 | agent 换绑后旧观察、旧请求及异步完成仍可能写新界面 | 解绑、取消、结清旧决策；异步返回核对所属 agent | `AppAgentViewController` 与 ChatPanel/SessionSidebar 分片；换绑回归 |
-| 全局授权 presenter 接走其它 agent 的请求后永久排队 | 只接收所属 agent 的会话，后台会话仍正常排队 | `enqueueDecision`；决策归属回归 |
+| 全局决策卡片控制器 接走其它 agent 的请求后永久排队 | 只接收所属 agent 的会话，后台会话仍正常排队 | `enqueueDecision`；决策归属回归 |
 | 语音取消/收尾后马上开始，旧识别事件会关闭新面板或发送旧文本 | 切断旧消费者并忽略取消后的事件，保留正常预热复用 | `AppAgentVoiceInputCoordinator`；两条重启回归 |
 | 清历史后 turnID 复用，旧展开选择套到新轮；换展示代理吞掉首通知 | 用 startedAt 隔离轮次状态；按观察者身份重置去重缓存 | `AppAgentSessionActivityTests`、`AppAgentChatPanelGeometryTests` |
 | 设置页编辑地址/Key 或关闭后，旧探查会写回模型、失败提示和可用绿灯 | 取消旧任务并按探查 generation 隔离所有结果，编辑后状态恢复未实测 | `AppAgentSettingsViewController`；`AppAgentSettingsProbeLifecycleTests` 三条可控等待回归 |

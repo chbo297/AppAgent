@@ -126,7 +126,7 @@ import AppAgent
 
 let ui = try await AgentUI.start(
     in: windowScene,
-    showMode: .expanded
+    displayState: .expanded
 )
 
 // start returns hidden; retain ui and reveal it explicitly.
@@ -140,7 +140,7 @@ All scenes use the same `AIAgent.default` named `main`; configure it once before
 Startup prepares the last selected valid session,
 then the most recent valid session, or the first session in Core. `ui.agent`, read-only `ui.session` and `ui.workspace` expose the binding.
 `show()` / `hide()` affect the whole UI (including the ball), without deleting data or cancelling runs.
-`setShowMode(.collapsed/.expanded, animated: true)` while hidden only stores the next mode, never reveals it.
+`setDisplayState(.collapsed/.expanded, animated: true)` while hidden only stores the next mode, never reveals it.
 Pure H5 workspace needs no installation; optional host extensions use `ui.workspace.configure(host:)`.
 See [UI Customization](docs/UICustomization.md) for direct quick actions/delegate/accessory APIs and [Workspace](docs/Workspace.md) for session data and host slots.
 For UI inside a host screen, build against `AISession` directly.

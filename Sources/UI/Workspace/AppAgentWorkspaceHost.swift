@@ -39,7 +39,10 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// - Throws: 恢复失败。页面随之打开失败。
     func bind(session: AISession, content: [String: String], state: [String: String]) throws
 
-    /// 页面离开前台：回写仍针对原 Session，随后解除绑定。之后可能 bind 别的会话。
+    /// App 暂时失活时，将当前交互状态写回绑定的 Session。返回已应用的完整插槽 state，沿用原状态时返回 nil。
+    func saveInteractionState() -> [String: String]?
+
+    /// 页面撤下：回写仍针对原 Session，随后解除绑定。之后可能 bind 别的会话。
     func unbind()
 
     /// 不再使用（功能关闭、内存告警）：释放视图占用的资源。
@@ -54,6 +57,24 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     func snapshotImage() -> UIImage?
 }
 
+/// One channel per mounted slot binding. A retained channel becomes inert on detach.
+@MainActor
+public final class AppAgentWorkspaceSlotChannel {
+    let id = UUID().uuidString
+    var receive: ((String, JSONValue, HostEvent?) -> Void)?
+
+    public func emit(_ name: String, payload: JSONValue, modelEvent: HostEvent? = nil) {
+        receive?(name, payload, modelEvent)
+    }
+}
+
+/// Optional capability for native views that participate in workspace messaging.
+@MainActor
+public protocol AppAgentWorkspaceInteractiveSlot: AppAgentWorkspaceSlotView {
+    func connect(_ channel: AppAgentWorkspaceSlotChannel)
+    func handleCommand(_ name: String, arguments: [String: JSONValue]) throws -> JSONValue
+}
+
 /// 可选扩展接入点：`ui.workspace.configure(host: host)`；nil 移除扩展，纯 H5 不要求实现此协议。
 @MainActor
 public protocol AppAgentWorkspaceHost: AnyObject {
@@ -61,6 +82,9 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// 宿主扩展当前是否开启（默认 true）。关闭只停用插槽/页面动作，不关闭 SDK 的 H5 工作区。
     /// 开关变化后再调 `configure(host:)`，不会创建视图；下一次 UI 刷新按新配置展示。
     func workspaceIsEnabled() -> Bool
+
+    /// Named runtime images for HTML img elements; the host resolves only its own published names.
+    func workspacePNG(named name: String) async -> Data?
 
     /// 宿主提供的插槽。空数组表示只有 H5 层。
     var workspaceSlots: [AppAgentWorkspaceSlot] {
@@ -78,12 +102,22 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// 取信息这类不改界面的动作返回 false，页面保持显示。默认 true。
     func workspacePageActionHidesWorkspace(_ name: String) -> Bool
 
+    /// 该动作的实际回执是否要求让出屏幕。可用于区分开页、仅列举入口和待选择等结果。
+    func workspacePageActionShouldRevealHostInterface(_ name: String, result: Tool.Output) -> Bool
+
     /// 执行页面调用的宿主动作。`invoke` 时结果原样回给页面（12 秒内）；`send` 时结果丢弃。
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output
+
+    /// The originating session stays fixed across asynchronous host work.
+    func workspacePerformPageAction(_ name: String, params: JSONValue, session: AISession) async -> Tool.Output
 }
 
 /// 不关心安全区的插槽视图（纯背景）不必实现；普通 UIKit 内容的插槽不必提供截图。
 public extension AppAgentWorkspaceSlotView {
+
+    func saveInteractionState() -> [String: String]? {
+        nil
+    }
 
     func safeAreaDidChange(_ insets: UIEdgeInsets) {
     }
@@ -95,6 +129,10 @@ public extension AppAgentWorkspaceSlotView {
 
 /// 只要纯 H5 页面的宿主不必实现插槽和页面动作。
 public extension AppAgentWorkspaceHost {
+
+    func workspacePNG(named name: String) async -> Data? {
+        nil
+    }
 
     func workspaceIsEnabled() -> Bool {
         true
@@ -114,6 +152,14 @@ public extension AppAgentWorkspaceHost {
 
     func workspacePageActionHidesWorkspace(_ name: String) -> Bool {
         true
+    }
+
+    func workspacePageActionShouldRevealHostInterface(_ name: String, result: Tool.Output) -> Bool {
+        true
+    }
+
+    func workspacePerformPageAction(_ name: String, params: JSONValue, session: AISession) async -> Tool.Output {
+        await workspacePerformPageAction(name, params: params)
     }
 
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output {

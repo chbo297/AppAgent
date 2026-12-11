@@ -28,8 +28,8 @@ class AppAgentViewController: UIViewController {
         return uiOwner.isVisible && AgentUI.foreground === uiOwner
     }
 
-    var allowsDecisionPresentation: Bool {
-        allowsUIUpdates && (uiOwner == nil || !inputBar.isCollapsed)
+    var canShowDecisionCard: Bool {
+        allowsUIUpdates && !chatPanelContainer.isHidden && (uiOwner == nil || !inputBar.isCollapsed)
     }
 
     /// App 处于 active。界面层四个绑定状态之一（见 `uiBinding`），由这里统一观察，工作区不再另记一份。
@@ -84,8 +84,8 @@ class AppAgentViewController: UIViewController {
                 // 等能展示那个会话的面板（或换绑回来）再贴出来。
                 pendingDecisions.removeAll()
                 if isViewLoaded { dismissDecisionCard() }
-                if decisionPresenterAttached {
-                    decisionPresenter.releaseDecisions(of: self)
+                if decisionCardControllerAttached {
+                    decisionCardController.releaseDecisions(of: self)
                 }
                 // 不等旧归档 await 返回就解除 UI 锁；旧 completion 必须匹配自己的 token。
                 archiveOperationToken = nil
@@ -110,9 +110,74 @@ class AppAgentViewController: UIViewController {
         didSet {
             if oldValue !== uiDelegate {
                 lastReportedUIState = nil
+                invalidateInterfaceOrientations()
             }
             invalidateHostReservedBottomHeight()
             notifyUIStateChangeIfNeeded(reason: .layout)
+        }
+    }
+
+    // nil 表示按宿主策略转屏。保留面板出现时的界面方向，包括左右横屏的区别。
+    var voiceInputOrientation: UIInterfaceOrientation? {
+        didSet {
+            if oldValue != voiceInputOrientation {
+                invalidateInterfaceOrientations()
+            }
+        }
+    }
+
+    var orientationMaskOverride: UIInterfaceOrientationMask? {
+        if let voiceInputOrientation {
+            switch voiceInputOrientation {
+            case .portrait: return .portrait
+            case .portraitUpsideDown: return .portraitUpsideDown
+            case .landscapeLeft: return .landscapeLeft
+            case .landscapeRight: return .landscapeRight
+            default: return nil
+            }
+        }
+        guard let mask = uiDelegate?.appAgentSupportedInterfaceOrientations(), !mask.isEmpty else {
+            return nil
+        }
+        return mask
+    }
+
+    var autorotationOverride: Bool? {
+        voiceInputOrientation == nil ? uiDelegate?.appAgentShouldAutorotate() : false
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        orientationMaskOverride ?? super.supportedInterfaceOrientations
+    }
+
+    override var shouldAutorotate: Bool {
+        autorotationOverride ?? super.shouldAutorotate
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, macCatalyst 26.0, *)
+    override var prefersInterfaceOrientationLocked: Bool {
+        voiceInputOrientation != nil || super.prefersInterfaceOrientationLocked
+    }
+    #endif
+
+    func invalidateInterfaceOrientations() {
+        guard let window = viewIfLoaded?.window, !window.isHidden else {
+            return
+        }
+        if #available(iOS 16.0, *) {
+            var controller: UIViewController? = self
+            while let current = controller {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                controller = current.presentedViewController
+            }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, macCatalyst 26.0, *) {
+                setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+            }
+            #endif
+        } else {
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -121,10 +186,6 @@ class AppAgentViewController: UIViewController {
 
     /// 上一次报出去的展示状态，用来判等去重。
     var lastReportedUIState: AppAgentUIState?
-
-    /// 当前正在应用的变化原因：面板可见区的变化由面板侧冒泡回来，需要沿用这一次的原因
-    /// 而不是一律记成竖向拖拽。
-    var currentUIChangeReason: AppAgentUIChangeReason?
 
     /// 键盘驱动布局时的动画参数。键盘那条路是把 `layoutInputBar` 包在键盘自己的动画块里跑的，
     /// inputBar 侧拿到的是 `.immediate`，真正的时长曲线只有这里记得住。
@@ -150,6 +211,7 @@ class AppAgentViewController: UIViewController {
             onSessionSelected?(selected)
             return
         }
+        chatPanelContainer.isHidden = false
         let old = currentSessionId
         detachStreamConsumer()
         if allowsUIUpdates {
@@ -166,6 +228,7 @@ class AppAgentViewController: UIViewController {
         expandedActivityTurnIDs.removeAll()
         collapsedActivityTurnIDs.removeAll()
         // reload 会保留当前轮尚未落库的内容；换会话先清空，不能按相同 turnID 串轮。
+        lastChatContent = nil
         chatMessages.removeAll()
         // 卡片是面板全局的一张：先撤掉上一个会话的，再贴新会话正在等的那张（如果有）。
         if isViewLoaded {
@@ -174,17 +237,17 @@ class AppAgentViewController: UIViewController {
             chatPanelView.listView.setMessages([])
         }
         // 换会话要回到最新一条。
+        bindUIState()
         if allowsUIUpdates {
             reloadFromSession(forceScrollToBottom: true, reason: .browsing)
         }
-        bindUIState()
         if let session = currentSession {
             if allowsUIUpdates {
                 applySessionChatPanel(session.chatPanel, animated: true)
             }
         }
         if isViewLoaded {
-            presentPendingDecision(for: sessionId)
+            showPendingDecisionCard(for: sessionId)
         }
         if isViewLoaded {
             reloadSessionSidebarItems()
@@ -223,10 +286,10 @@ class AppAgentViewController: UIViewController {
 
     /// 决策请求的登记处。进程内一份（`.shared`），等待挂在它那里，面板只负责展示；
     /// 面板释放后请求继续等，下一个面板 attach 时接着展示。测试可注入独立实例。
-    var decisionPresenter: AppAgentDecisionPresenter = .shared
-    private(set) var decisionPresenterAttached = false
+    var decisionCardController: AppAgentDecisionCardController = .shared
+    private(set) var decisionCardControllerAttached = false
     /// 独立诊断页面在加载视图前关闭注册，不能抢走宿主会话的授权请求。
-    var registersDecisionPresenter = true
+    var registersDecisionCardController = true
     let sessionSidebarView = AppAgentSessionSidebarView()
 
     /// ChatPanel 的固定内容视图；拖拽容器与状态由 coordinator 统一持有。
@@ -235,6 +298,7 @@ class AppAgentViewController: UIViewController {
     // MARK: - Data
 
     var chatMessages: [ChatMessage] = []
+    var lastChatContent: ChatContentVersion?
     /// 用户手动展开过过程区的轮次号集合。列表每轮结束都会 `reloadFromSession`
     /// 重建，只有把这个状态记在 VC 层、再传给 assembler，才能让用户点开的过程区
     /// 在重建后保持展开。切换会话时清空。
@@ -248,17 +312,16 @@ class AppAgentViewController: UIViewController {
     /// 「不影响别的 session / 切回来卡片还在等」。同一会话并发来的第二个请求排在
     /// 后面，不能覆盖掉前一个（那会把它的 continuation 永远挂住）。
     var pendingDecisions: [String: [AppAgentPendingDecision]] = [:]
+    var chatActionTask: Task<Void, Never>?
     var currentStreamTask: Task<Void, Never>?
     /// 过程区刷新节流：思考 token 每个都会发通知，整行重建与测高至多每 `runActivityRefreshInterval` 一次。
     var lastRunActivityRefresh: TimeInterval = 0
     var isRunActivityRefreshScheduled = false
-    /// 当前消费者的身份。面板不再展示那一轮时只换掉它，旧消费者在下一个事件上自己退出。
+    /// 当前消费者的身份。已排队的旧事件也必须验证此标识。
     var streamConsumerToken: UUID?
-    /// 用户已经按过停止的那一轮（会话 id + turnID）。
-    ///
-    /// executor 可能还卡在工具里没走到取消检查点，`turnRecord` 也就还没关；按钮不该
-    /// 因此又变回停止邀请用户点第二次。新一轮 turnID 一变、或换会话，这条自然失效。
-    var stoppedRunTurn: (sessionId: String, turnID: Int)?
+
+    /// Identity represented by the currently displayed stop button.
+    var inputBarRunID: UUID?
     /// 当前归档 UI 操作的 generation；agent 换绑立即失效，不取消已进入存储的写入。
     var archiveOperationToken: UUID?
     var observedKeyboardHeight: CGFloat = 0
@@ -293,17 +356,15 @@ class AppAgentViewController: UIViewController {
     public var startsInputBarCollapsed = false
 
     /// 宿主底部预留高度（pt）：宿主在屏幕底部有自己的控件（如 tab 栏、工具条）会盖住这一段，
-    /// 要求输入栏在对话面板收起时让出来。
+    /// 要求展开态输入栏让出这段高度。
     ///
     /// 值来自 `uiDelegate.appAgentHostReservedBottomHeight()`：设置 delegate 时取一次，
     /// 之后宿主页面切换导致底部遮挡变化时调用 `invalidateHostReservedBottomHeight()` 重新取。
     /// SDK 不感知任何具体页面概念。配套页面展开（`navigationAccessory.isActive`）期间输入栏不让出这段高度，
     /// 收起后恢复，见 `effectiveHostReservedBottomHeight`。
     ///
-    /// 这不是安全区：系统底部安全区（`view.safeAreaInsets.bottom`）由 SDK 自己避让，本值叠加在它之上，
-    /// 只表达宿主的遮挡需求。只在对话面板收在 peek 时完整生效；面板向半屏展开的过程中，输入栏随面板底部
-    /// 延伸同步回到安全区位置，半屏及以上面板铺到屏幕底部、不再让出。键盘弹起时输入栏仍贴键盘，不叠加此值；
-    /// 收起态胶囊不受影响。默认 0。负值、非有限值按 0 处理。
+    /// 此值叠加在系统底部安全区之上。
+    /// 展开态输入栏在各档位保持同一位置。键盘和附件另行决定输入栏的底边。
     public internal(set) var hostReservedBottomHeight: CGFloat = 0 {
         didSet {
             guard hostReservedBottomHeight != oldValue else {
@@ -319,9 +380,6 @@ class AppAgentViewController: UIViewController {
         let height = uiDelegate?.appAgentHostReservedBottomHeight() ?? 0
         hostReservedBottomHeight = height.isFinite ? max(0, height) : 0
     }
-
-    /// 最近一次输入栏布局所用的预留高度让出量；面板收起进度变化导致它变了，才需要重排输入栏。
-    var appliedHostReservedBottomLift: CGFloat = 0
 
     /// 宿主挂在对话面板顶栏（会话设置按钮左侧）的配套页面开关，例如展开 / 收起宿主为当前会话生成的页面。
     /// 状态由宿主维护：切会话或页面展开 / 收起后重新赋值；nil 隐藏按钮。点按回调见 `onNavigationAccessoryTapped`。
@@ -340,7 +398,7 @@ class AppAgentViewController: UIViewController {
 
     var workspaceAccessory: AppAgentNavigationAccessory? {
         didSet {
-            chatPanelView.listView.canBrowseWorkspace = workspaceAccessory != nil
+            chatPanelView.listView.refreshWorkspaceButtons()
             chatPanelView.navigationBar.workspaceAccessory = workspaceAccessory
             if workspaceAccessory?.isActive != oldValue?.isActive {
                 relayoutForHostReservedBottomChange()
@@ -392,7 +450,8 @@ class AppAgentViewController: UIViewController {
     }
 
     var shouldInputBarAvoidKeyboard: Bool {
-        inputBar.inputSource == .keyboard && inputBar.textView.isFirstResponder
+        (inputBar.inputSource == .keyboard && inputBar.textView.isFirstResponder)
+            || chatPanelView.decisionCard.isEditingCustomAnswer
     }
 
     /// 是否允许展开态 resize 自定义宽度：开启后左侧触边仍可向右扩展，并可持久化新的首选展开宽度。
@@ -418,44 +477,45 @@ class AppAgentViewController: UIViewController {
         setupVoiceInputOverlay()
         setupKeyboardObservers()
 
-        reloadFromSession(forceScrollToBottom: true, reason: .browsing)
         bindUIState()
-        registerDecisionPresenter()
+        reloadFromSession(forceScrollToBottom: true, reason: .browsing)
+        registerDecisionCardController()
     }
 
     override public func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        prepareChatForPresentation()
+        refreshChatIfNeeded()
     }
 
     deinit {
         activationValidity?.wrappedValue = false
         // 不结清在等的授权/澄清请求：它们挂在 presenter 上继续等用户，presenter 只弱引用面板，
         // 面板没了它们自动回到「没人展示」，下一个面板 attach 时再贴出来。→ docs/Decisions.md
-        // 也不取消流消费者（见 `detachStreamConsumer`）：它只弱引用面板，下一个事件到达时自己退出。
+        chatActionTask?.cancel()
+        currentStreamTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
     /// 面板不再展示正在跑的那一轮（切会话、换绑 agent）。
-    ///
-    /// 不取消消费者 Task：取消会顺着流的 `onTermination` 把这一轮停掉，等用户拍板的卡片也跟着
-    /// 被结清。这一轮继续在 Core 里跑（或挂起等用户），停止只走 `stopCurrentRun()`。
     func detachStreamConsumer() {
+        chatActionTask?.cancel()
+        chatActionTask = nil
+        currentStreamTask?.cancel()
         currentStreamTask = nil
         streamConsumerToken = nil
     }
 
     /// 把「等用户拍板」的呈现权拿到 AppAgent 自己手上：卡片在对话面板内弹，
     /// 宿主 app 不需要实现任何异步回调。
-    private func registerDecisionPresenter() {
-        guard registersDecisionPresenter, allowsDecisionPresentation else {
+    private func registerDecisionCardController() {
+        guard registersDecisionCardController, canShowDecisionCard else {
             return
         }
-        decisionPresenterAttached = true
-        decisionPresenter.attach(
+        decisionCardControllerAttached = true
+        decisionCardController.attach(
             self,
-            present: { [weak self] request, sessionId, requestId, complete in
-                guard let self, self.allowsDecisionPresentation else {
+            showCard: { [weak self] request, sessionId, requestId, complete in
+                guard let self, self.canShowDecisionCard else {
                     return false
                 }
                 return self.enqueueDecision(request, sessionId: sessionId,
@@ -494,11 +554,10 @@ class AppAgentViewController: UIViewController {
             return true
         }
         bindUIState()
-        updateDecisionPresentationEligibility()
+        updateDecisionCardEligibility()
     }
 
     func deactivateUIBinding() {
-        inputBar.skillSendMenu = nil
         detachStreamConsumer()
         activationValidity?.wrappedValue = false
         activationValidity = nil
@@ -507,23 +566,23 @@ class AppAgentViewController: UIViewController {
             agent?.activateSessionHandler = nil
             currentSession?.uiState.onChange = nil
         }
-        decisionPresenter.detach(self)
-        decisionPresenterAttached = false
+        decisionCardController.detach(self)
+        decisionCardControllerAttached = false
         pendingDecisions.removeAll()
         dismissDecisionCard()
     }
 
-    func updateDecisionPresentationEligibility() {
-        if allowsDecisionPresentation {
-            if !decisionPresenterAttached {
-                registerDecisionPresenter()
+    func updateDecisionCardEligibility() {
+        if canShowDecisionCard {
+            if !decisionCardControllerAttached {
+                registerDecisionCardController()
             }
             if let sessionId = currentSessionId {
-                presentPendingDecision(for: sessionId)
+                showPendingDecisionCard(for: sessionId)
             }
-        } else if decisionPresenterAttached {
-            decisionPresenter.detach(self)
-            decisionPresenterAttached = false
+        } else if decisionCardControllerAttached {
+            decisionCardController.detach(self)
+            decisionCardControllerAttached = false
             pendingDecisions.removeAll()
             dismissDecisionCard()
         }
@@ -532,7 +591,7 @@ class AppAgentViewController: UIViewController {
 #if DEBUG
     /// 调试用：展开面板 → 真的发一次决策请求（走完整责任链）→ 若 `autoTapOptionId`
     /// 非空则在 `after` 秒后模拟点击该按钮。给 demo 的 `-show-decision-card` 截图验观感用。
-    public func debugPresentDecision(_ request: DecisionRequest,
+    public func debugShowDecisionCard(_ request: DecisionRequest,
                                      on session: AISession,
                                      autoTapOptionId: String? = nil,
                                      after seconds: TimeInterval = 2) {
@@ -571,7 +630,7 @@ class AppAgentViewController: UIViewController {
         // 收下请求时视图可能还没布局好（面板刚创建、刚 attach 就接到挂着的请求）：布局好了补贴。
         if chatPanelView.decisionCard.isHidden, let sessionId = currentSessionId,
            pendingDecisions[sessionId]?.isEmpty == false {
-            presentPendingDecision(for: sessionId)
+            showPendingDecisionCard(for: sessionId)
         }
     }
 }

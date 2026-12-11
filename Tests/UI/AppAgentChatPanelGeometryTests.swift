@@ -82,7 +82,13 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
 
         let after = try XCTUnwrap(viewController.uiState.chatPanelFrame)
         XCTAssertGreaterThan(after.height, before.height, "拖高后面板可见区必须变高")
-        XCTAssertEqual(spy.states.last?.reason, .chatPanelHeightPan)
+        XCTAssertTrue(spy.states.isEmpty)
+        let coordinator = viewController.chatPanelCoordinator
+        for _ in 0..<2 {
+            coordinator.dragScrollView(coordinator.dragScrollView, didBecomeIdleAtDisplayHeight: 500)
+        }
+        XCTAssertEqual(spy.states.map(\.reason), [.chatPanelHeightPan])
+        XCTAssertEqual(spy.states.first?.chatPanelFrame, after)
     }
 
     /// 同一份画面不重复报：判等只看几何与显隐，reason 不参与。
@@ -164,12 +170,10 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         )
         XCTAssertEqual(
             geometry.halfHeight,
-            geometry.maximumDisplayHeight * 0.5
-                + AppAgentChatPanelGeometry.dragHandleAreaHeight
-                + AppAgentChatPanelMetrics.navigationBarHeight,
+            (geometry.peekHeight + geometry.maximumDisplayHeight) / 2,
             accuracy: 0.5
         )
-        XCTAssertEqual(geometry.halfHeight, 486.5, accuracy: 0.001)
+        XCTAssertEqual(geometry.halfHeight, 469.5, accuracy: 0.001)
         XCTAssertEqual(
             bounds.height - geometry.peekHeight + AppAgentChatPanelGeometry.dragHandleAreaHeight,
             inputBarExpandedFrame.minY,
@@ -242,7 +246,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         )
     }
 
-    func testHalfHeightAddsTopAreasToPeekLimitedBaseHeight() throws {
+    func testHalfHeightBisectsAvailableTravelInShortWindow() throws {
         let geometry = try XCTUnwrap(
             AppAgentChatPanelGeometry(
                 bounds: CGRect(x: 0, y: 0, width: 320, height: 200),
@@ -250,14 +254,13 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
             )
         )
 
-        // 原 half 被 peek 托到 118，增加的是手柄区 28 + 标题栏 48。
         XCTAssertEqual(geometry.peekHeight, 118, accuracy: 0.001)
-        XCTAssertEqual(geometry.halfHeight, 194, accuracy: 0.001)
+        XCTAssertEqual(geometry.halfHeight, 159, accuracy: 0.001)
         XCTAssertEqual(geometry.maximumDisplayHeight, 200, accuracy: 0.001)
-        XCTAssertEqual(geometry.detentHeights, [118, 194, 200])
+        XCTAssertEqual(geometry.detentHeights, [118, 159, 200])
     }
 
-    func testHalfHeightWithTopAreasClampsToFullAndDeduplicates() throws {
+    func testShortWindowKeepsDistinctHalfAndFullDetents() throws {
         let geometry = try XCTUnwrap(
             AppAgentChatPanelGeometry(
                 bounds: CGRect(x: 0, y: 0, width: 320, height: 140),
@@ -266,10 +269,10 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         )
 
         XCTAssertEqual(geometry.peekHeight, 84, accuracy: 0.001)
-        XCTAssertEqual(geometry.halfHeight, 140, accuracy: 0.001)
+        XCTAssertEqual(geometry.halfHeight, 112, accuracy: 0.001)
         XCTAssertEqual(geometry.maximumDisplayHeight, 140, accuracy: 0.001)
-        XCTAssertEqual(geometry.detentHeights, [84, 140])
-        XCTAssertEqual(geometry.nearestDetent(to: 140, preferredDetent: .half), .half)
+        XCTAssertEqual(geometry.detentHeights, [84, 112, 140])
+        XCTAssertEqual(geometry.nearestDetent(to: 140, preferredDetent: .half), .full)
     }
 
     func testNearestDetentAndClampingUseCurrentGeometry() throws {
@@ -486,35 +489,6 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(tableView.contentOffset.y, 300, accuracy: 0.5)
     }
 
-    func testKeyboardLiftDoesNotChangePanelGeometry() throws {
-        let coordinator = AppAgentChatPanelCoordinator()
-        coordinator.updateLayout(
-            bounds: bounds,
-            safeAreaInsets: safeAreaInsets
-        )
-        coordinator.move(to: .full, animated: false)
-        let restingGeometry = try XCTUnwrap(makeGeometry())
-        let restingDisplayHeight = coordinator.dragScrollView.displayHeight
-
-        // 键盘顶起：宿主只把整个容器上移（inputBar 展开态跟着上移），面板几何与展示高度都不参与
-        // —— 所以这里重新布局时 bounds / safeAreaInsets 一个字节都不改，键盘量根本没有入口。
-        coordinator.updateLayout(
-            bounds: bounds,
-            safeAreaInsets: safeAreaInsets
-        )
-
-        XCTAssertEqual(
-            coordinator.panelView.bounds.height,
-            restingGeometry.panelSize.height,
-            accuracy: 0.5
-        )
-        XCTAssertEqual(
-            coordinator.dragScrollView.displayHeight,
-            restingDisplayHeight,
-            accuracy: 0.5
-        )
-    }
-
     func testCoordinatorInstallsFixedPanelAndStartsAtHalfDetent() throws {
         let coordinator = AppAgentChatPanelCoordinator()
         coordinator.updateLayout(
@@ -540,7 +514,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(coordinator.panelView.bounds.size.width, geometry.panelSize.width, accuracy: 0.5)
         XCTAssertEqual(coordinator.panelView.bounds.size.height, geometry.panelSize.height, accuracy: 0.5)
         XCTAssertEqual(coordinator.dragScrollView.displayHeight, geometry.halfHeight, accuracy: 0.5)
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, 486.5, accuracy: 0.5)
+        XCTAssertEqual(coordinator.dragScrollView.displayHeight, 469.5, accuracy: 0.5)
         // 底部 inset 固定等于展开态 inputBar 白色背景顶部到屏幕底部的高度。
         XCTAssertEqual(
             geometry.listBottomInset,
@@ -548,12 +522,6 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
             accuracy: 0.5
         )
         // 列表视口高度 = 当前展示高度减去拖拽手柄区与导航栏。
-        // 新 half 补足两块顶部区域后，列表视口达到原半屏高度 410.5。
-        XCTAssertEqual(
-            coordinator.panelView.listView.participantScrollView.bounds.height,
-            410.5,
-            accuracy: 0.5
-        )
         XCTAssertEqual(
             coordinator.panelView.listView.participantScrollView.bounds.height,
             geometry.halfHeight
@@ -679,10 +647,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets)
         for detent in AppAgentChatPanelDetent.allCases {
             coordinator.move(to: detent, animated: false)
-            var revealCount = 0
-            coordinator.onWillRevealMessages = {
-                revealCount += 1
-            }
+            coordinator.dragScrollView(drag, didBecomeIdleAtDisplayHeight: drag.displayHeight)
             for (frame, safeArea) in [(landscape, insets), (bounds, safeAreaInsets)] {
                 var oldHeight = drag.displayHeight
                 let geometry = try XCTUnwrap(AppAgentChatPanelGeometry(bounds: frame, safeAreaInsets: safeArea))
@@ -696,7 +661,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
                                accuracy: 0.5)
                 XCTAssertEqual(coordinator.currentDetent, detent)
                 XCTAssertEqual(drag.displayHeight, expected, accuracy: 0.5)
-                XCTAssertEqual(revealCount, 0)
+                XCTAssertFalse(coordinator.pendingMessageRefresh)
                 _ = coordinator.dragScrollView(drag, sizeFor: coordinator.panelView,
                                                firstLayout: false, proposedDisplayHeight: &oldHeight)
                 XCTAssertEqual(oldHeight, expected, accuracy: 0.5)
@@ -729,67 +694,16 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         }
     }
 
-    func testKeyboardAndAttachmentInputShareTwoChatDetents() throws {
+    func testAttachmentInputPreservesThreeChatDetents() throws {
         let controller = makeLaidOutViewController()
-        let bar = controller.inputBar
-        let chat = controller.chatPanelCoordinator
-        let drag = chat.dragScrollView
-        let initialHeights = drag.detentHeights
-        XCTAssertEqual(initialHeights.count, 3)
-        chat.move(to: .full, animated: false)
-        controller.inputBar(bar, didChangeTextInputFocus: true)
-        XCTAssertEqual(drag.detentHeights, initialHeights)
-        XCTAssertEqual(drag.displayHeight, initialHeights[2], accuracy: 0.5)
-
-        bar.showAttachmentPanel()
-        controller.inputBar(bar, didChangeTextInputFocus: false)
-        chat.move(to: .peek, animated: false)
-        controller.view.frame = CGRect(x: 0, y: 0, width: 852, height: 393)
-        controller.view.setNeedsLayout()
+        controller.inputBar.showAttachmentPanel()
         controller.view.layoutIfNeeded()
-        let heights = drag.detentHeights
-        XCTAssertEqual(heights.count, 2)
-        XCTAssertEqual(drag.displayHeight, try XCTUnwrap(heights.first), accuracy: 0.5)
+        let chat = controller.chatPanelCoordinator
+        XCTAssertEqual(chat.dragScrollView.detentHeights.count, 3)
         chat.move(to: .full, animated: false)
-        XCTAssertEqual(chat.currentDetent, .half)
-        XCTAssertEqual(drag.displayHeight, try XCTUnwrap(heights.last), accuracy: 0.5)
-
-        bar.hideAttachmentPanel(showKeyboard: false)
-        XCTAssertEqual(drag.detentHeights.count, 3)
-        XCTAssertEqual(chat.currentDetent, .half)
-        chat.move(to: .full, animated: false)
-        bar.showAttachmentPanel()
-        XCTAssertEqual(drag.detentHeights.count, 3)
         XCTAssertEqual(chat.currentDetent, .full)
-        bar.hideAttachmentPanel(showKeyboard: false)
-        controller.inputBar(bar, didChangeTextInputFocus: true)
-        controller.inputBar(bar, didChangeTextInputFocus: false)
-        XCTAssertEqual(drag.detentHeights.count, 3)
-    }
-
-    func testInputOnlyChangesChatSnapHeightsAtEveryDetent() {
-        let coordinator = AppAgentChatPanelCoordinator()
-        let drag = coordinator.dragScrollView
-        drag.frame = bounds
-        coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets)
-        let initialHeights = drag.detentHeights
-        for detent in AppAgentChatPanelDetent.allCases {
-            coordinator.move(to: detent, animated: false)
-            let height = drag.displayHeight
-            coordinator.setInputActive(true)
-            drag.layoutIfNeeded()
-            XCTAssertEqual(drag.displayHeight, height, accuracy: 0.5)
-            if detent == .full {
-                var target = drag.contentOffset
-                coordinator.dragScrollView(drag, adjustTargetContentOffset: &target, velocity: .zero)
-                let halfOffset = drag.contentOffset.y + initialHeights[1] - height
-                XCTAssertEqual(target.y, halfOffset, accuracy: 0.5)
-                drag.setContentOffset(target, animated: false)
-            }
-            XCTAssertEqual(drag.detentHeights, Array(initialHeights.prefix(2)))
-            coordinator.setInputActive(false)
-            XCTAssertEqual(drag.detentHeights, initialHeights)
-        }
+        controller.inputBar.hideAttachmentPanel(showKeyboard: false)
+        XCTAssertEqual(chat.currentDetent, .full)
     }
 
     func testCoordinatorGeometryChangePreservesLiveHeightInsteadOfSnappingToDetent() throws {
@@ -909,37 +823,6 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(layout.dragScrollFrame, CGRect(origin: .zero, size: bounds.size))
     }
 
-    func testViewControllerMovesEntireChatPanelContainerWithKeyboardLiftedInputBar() {
-        let viewController = AppAgentViewController()
-        viewController.loadViewIfNeeded()
-        viewController.view.frame = bounds
-        viewController.view.setNeedsLayout()
-        viewController.view.layoutIfNeeded()
-
-        let restingFrame = AppAgentInputBarFramePolicy.preferredExpandedFrame(
-            viewController.inputBarLayoutContext
-        )
-        let keyboardLift: CGFloat = 240
-        let liftedFrame = restingFrame.offsetBy(dx: 0, dy: -keyboardLift)
-
-        viewController.applyChatPanelContainerLayout(
-            inputBarFrame: liftedFrame,
-            inputBarExpandedFrame: liftedFrame,
-            animation: .immediate
-        )
-
-        XCTAssertEqual(
-            viewController.chatPanelContainer.frame.minY,
-            viewController.view.bounds.minY - keyboardLift,
-            accuracy: 0.5
-        )
-        XCTAssertEqual(
-            viewController.chatPanelCoordinator.dragScrollView.frame.minY,
-            0,
-            accuracy: 0.5
-        )
-    }
-
     /// 草稿多行：输入栏贴底向上长高，消息列表底部让位跟着加大，不被长高的输入栏盖住。
     func testMultiLineDraftGrowsInputBarUpwardAndListMakesRoom() {
         let viewController = makeLaidOutViewController()
@@ -987,119 +870,121 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertGreaterThan(inputBar.frame.height, 56 + 40, "总高应能容纳约 7 行")
     }
 
-    /// 宿主预留高度：peek 时输入栏让出、紧凑框对齐；展开到 half 输入栏回到安全区位置；键盘弹起仍贴键盘；收起胶囊不变。
-    func testHostReservedBottomHeightLiftsInputBarOnlyAtPeekAndNotKeyboardOrCollapsedFrame() async {
-        let inset: CGFloat = 60
-        var context = AppAgentInputBarFramePolicy.Context(
-            bounds: bounds,
-            safeAreaInsets: safeAreaInsets,
-            keyboardHeight: 0,
-            storedExpandedWidth: nil,
-            storedCollapsedPlacement: nil
-        )
-        let restingFrame = AppAgentInputBarFramePolicy.preferredExpandedFrame(context)
-        let collapsedFrame = AppAgentInputBarFramePolicy.preferredCollapsedFrame(context)
-        context.hostReservedBottomLift = inset
-        XCTAssertEqual(
-            AppAgentInputBarFramePolicy.preferredExpandedFrame(context).maxY,
-            restingFrame.maxY - inset,
-            accuracy: 0.001
-        )
-        XCTAssertEqual(AppAgentInputBarFramePolicy.preferredCollapsedFrame(context), collapsedFrame)
-        let keyboardContext = AppAgentInputBarFramePolicy.Context(
-            bounds: bounds,
-            safeAreaInsets: safeAreaInsets,
-            keyboardHeight: 300,
-            storedExpandedWidth: nil,
-            storedCollapsedPlacement: nil,
-            hostReservedBottomLift: inset
-        )
-        XCTAssertEqual(
-            AppAgentInputBarFramePolicy.preferredExpandedFrame(keyboardContext).maxY,
-            bounds.height - 300,
-            accuracy: 0.001
-        )
-
-        let viewController = makeLaidOutViewController()
-        viewController.setChatPanelDetent(.half, animated: false)
-        await Task.yield()
-        viewController.view.layoutIfNeeded()
-        let restingInputBarMaxY = viewController.inputBar.frame.maxY
-        let panelFrame = viewController.chatPanelContainer.frame
-        viewController.hostReservedBottomHeight = inset
-        viewController.view.layoutIfNeeded()
-        // 测试环境没有 window，BODragScroll 的非动画移动不会立即落定，几何变化后可能偏离档位；
-        // 这里重新对齐 half。预留高度不改变 half 档由下一个用例在 coordinator 层验证。
-        viewController.setChatPanelDetent(.half, animated: false)
-        await Task.yield()
-        viewController.view.layoutIfNeeded()
-        // half 档：面板铺到屏幕底部，输入栏仍按安全区落位，不让出预留高度。
-        XCTAssertEqual(viewController.inputBar.frame.maxY, restingInputBarMaxY, accuracy: 0.5)
-        XCTAssertEqual(viewController.chatPanelContainer.frame, panelFrame)
-
-        // peek 档：输入栏让出预留高度，紧凑框与抬高后的输入栏对齐。
-        viewController.setChatPanelDetent(.peek, animated: false)
-        await Task.yield()
-        viewController.view.layoutIfNeeded()
-        XCTAssertEqual(viewController.inputBar.frame.maxY, restingInputBarMaxY - inset, accuracy: 0.5)
-        let viewport = viewController.chatPanelView.viewportView
-        let viewportFrame = viewport.convert(viewport.bounds, to: viewController.view)
-        XCTAssertEqual(viewportFrame.maxY, viewController.inputBar.frame.maxY, accuracy: 0.5)
-        // 输入栏下方让出的那段不接触摸，宿主底部控件可点；紧凑框本身仍可命中。
-        let panelView = viewController.chatPanelView
-        let belowInputBar = panelView.convert(
-            CGPoint(x: viewportFrame.midX, y: viewportFrame.maxY + inset / 2),
-            from: viewController.view
-        )
-        let insideViewport = panelView.convert(
-            CGPoint(x: viewportFrame.midX, y: viewportFrame.maxY - 1),
-            from: viewController.view
-        )
-        XCTAssertFalse(panelView.point(inside: belowInputBar, with: nil))
-        XCTAssertTrue(panelView.point(inside: insideViewport, with: nil))
-        viewController.hostReservedBottomHeight = 0
-        viewController.view.layoutIfNeeded()
-        XCTAssertFalse(panelView.passesTouchesBelowViewport)
-        viewController.hostReservedBottomHeight = inset
-        viewController.view.layoutIfNeeded()
-        XCTAssertTrue(panelView.passesTouchesBelowViewport)
-
-        // 回到 half：输入栏随面板展开回到安全区位置。
-        viewController.setChatPanelDetent(.half, animated: false)
-        await Task.yield()
-        viewController.view.layoutIfNeeded()
-        XCTAssertEqual(viewController.inputBar.frame.maxY, restingInputBarMaxY, accuracy: 0.5)
-
-        viewController.hostReservedBottomHeight = -.infinity
-        XCTAssertEqual(viewController.effectiveHostReservedBottomHeight, 0)
+    func testPanelExpandsFromTheInputBarToTheSafeAreaAtEveryRestingHeight() throws {
+        // 独立测试控制器没有宿主窗口，显式设置底部安全区，以区分输入栏底边与屏幕底边。
+        final class InsetView: UIView {
+            override var safeAreaInsets: UIEdgeInsets {
+                UIEdgeInsets(top: 44, left: 0, bottom: 34, right: 0)
+            }
+        }
+        final class InsetController: AppAgentViewController {
+            override func loadView() {
+                view = InsetView()
+            }
+        }
+        let controller = InsetController()
+        controller.loadViewIfNeeded()
+        let list = controller.chatPanelView.listView
+        list.setMessages((0..<48).map { index in
+            ChatMessage(role: .user, text: "底部滚动测试 \(index)")
+        })
+        for size in [bounds.size, CGSize(width: 852, height: 393)] {
+            controller.view.frame.size = size
+            controller.view.setNeedsLayout()
+            for lift: CGFloat in [0, 60, size.height / 2 - 28] {
+                controller.hostReservedBottomHeight = lift
+                controller.view.layoutIfNeeded()
+                let bar = controller.inputBar.frame
+                XCTAssertGreaterThan(controller.view.safeAreaInsets.bottom, 0)
+                for detent in AppAgentChatPanelDetent.allCases {
+                    controller.setChatPanelDetent(detent, animated: false)
+                    let viewport = controller.chatPanelView.viewportView
+                    let panel = viewport.convert(viewport.bounds, to: controller.view)
+                    let safeTop = controller.view.safeAreaInsets.top
+                    XCTAssertEqual(controller.inputBar.frame, bar)
+                    let fillsSafeArea = lift == 0 && detent != .peek
+                    let bottom = fillsSafeArea ? controller.view.bounds.maxY : bar.maxY
+                    XCTAssertEqual(panel.maxY, bottom, accuracy: 0.5)
+                    let background = try XCTUnwrap(controller.chatPanelView.contentAreaView.subviews.first)
+                    XCTAssertFalse(background.isUserInteractionEnabled)
+                    let backgroundBottom = background.convert(background.bounds, to: controller.view).maxY
+                    XCTAssertEqual(backgroundBottom, bottom, accuracy: 0.5)
+                    let belowBar = CGPoint(x: bar.midX, y: bar.maxY + 1)
+                    let container = controller.chatPanelContainer
+                    let hit = container.hitTest(container.convert(belowBar, from: controller.view), with: nil)
+                    if fillsSafeArea {
+                        let table = try XCTUnwrap(list.participantScrollView as? UITableView)
+                        XCTAssertEqual(table.convert(table.bounds, to: controller.view).maxY, bottom, accuracy: 0.5)
+                        XCTAssertTrue(hit?.isDescendant(of: table) == true)
+                        table.setContentOffset(CGPoint(x: 0, y: 100), animated: false)
+                        table.layoutIfNeeded()
+                        let safeAreaPoint = CGPoint(x: bar.midX, y: (bar.maxY + bottom) / 2)
+                        let row = table.indexPathForRow(at: table.convert(safeAreaPoint, from: controller.view))
+                        XCTAssertNotNil(row)
+                    } else {
+                        XCTAssertNil(hit)
+                    }
+                    switch detent {
+                    case .peek:
+                        XCTAssertTrue(panel.isApproximatelyEqual(to: bar))
+                        XCTAssertFalse(controller.chatPanelView.dragHandleAreaView.isHidden)
+                        XCTAssertTrue(controller.chatPanelView.contentAreaView.isHidden)
+                        XCTAssertNil(controller.uiState.chatPanelFrame)
+                    case .half:
+                        XCTAssertEqual(panel.minY, (bar.minY + safeTop) / 2, accuracy: 0.5)
+                    case .full:
+                        XCTAssertEqual(panel.minY, safeTop, accuracy: 0.5)
+                    }
+                }
+            }
+        }
     }
 
-    /// 宿主改预留高度只抬高 peek 档；停在 half 的面板不能因此被收起。
-    func testHostReservedBottomHeightOnlyRaisesPeekAndKeepsHalfDetent() async throws {
-        let coordinator = AppAgentChatPanelCoordinator()
-        coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets)
-        let geometry = try XCTUnwrap(makeGeometry())
-        coordinator.move(to: .half, animated: false)
-        await Task.yield()
+#if !targetEnvironment(macCatalyst)
+    func testKeyboardMovesCenteredInputAndPanelTogetherAtEachDetent() throws {
+        let window = UIWindow(frame: bounds)
+        let controller = AppAgentViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+        controller.view.layoutIfNeeded()
+        controller.hostReservedBottomHeight = controller.view.bounds.midY - controller.view.safeAreaInsets.bottom
+            - AppAgentInputBarMetrics.barHeight / 2
+        controller.view.layoutIfNeeded()
+        controller.setChatPanelDetent(.peek, animated: false)
+        XCTAssertTrue(controller.inputBar.textView.becomeFirstResponder())
+        controller.inputBar.text = "第一行\n第二行"
+        controller.view.layoutIfNeeded()
 
-        coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets, hostReservedBottomHeight: 60)
-        await Task.yield()
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, geometry.halfHeight, accuracy: 0.5)
-        XCTAssertEqual(coordinator.panelView.compactProgress, 0, accuracy: 0.001)
-
-        coordinator.move(to: .peek, animated: false)
-        await Task.yield()
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, geometry.peekHeight + 60, accuracy: 0.5)
-        XCTAssertEqual(coordinator.panelView.compactProgress, 1, accuracy: 0.001)
-
-        // 停在 peek 时预留高度归零：面板跟着落到新的 peek，不能保留旧高度高出输入栏一截。
-        coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets, hostReservedBottomHeight: 0)
-        await Task.yield()
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, geometry.peekHeight, accuracy: 0.5)
-        coordinator.updateLayout(bounds: bounds, safeAreaInsets: safeAreaInsets, hostReservedBottomHeight: 60)
-        await Task.yield()
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, geometry.peekHeight + 60, accuracy: 0.5)
+        for detent in AppAgentChatPanelDetent.allCases {
+            controller.setChatPanelDetent(detent, animated: false)
+            // 矮键盘的顶边低于居中输入栏，高键盘的顶边高于它，最后收起键盘。
+            for height: CGFloat in [280, 460, 0] {
+                controller.handleKeyboardHeightChange(height: height, animation: .init(duration: 0, options: []))
+                controller.view.layoutIfNeeded()
+                let bar = controller.inputBar.frame
+                if height > 0 {
+                    XCTAssertEqual(bar.maxY, controller.view.bounds.maxY - height, accuracy: 0.5)
+                }
+                let viewport = controller.chatPanelView.viewportView
+                let panel = viewport.convert(viewport.bounds, to: controller.view)
+                XCTAssertEqual(panel.maxY, bar.maxY, accuracy: 0.5)
+                let background = try XCTUnwrap(controller.chatPanelView.contentAreaView.subviews.first)
+                XCTAssertEqual(background.convert(background.bounds, to: controller.view).maxY, bar.maxY, accuracy: 0.5)
+                switch detent {
+                case .peek:
+                    XCTAssertTrue(panel.isApproximatelyEqual(to: bar))
+                case .half:
+                    XCTAssertEqual(panel.minY, (bar.minY + controller.view.safeAreaInsets.top) / 2, accuracy: 0.5)
+                case .full:
+                    XCTAssertEqual(panel.minY, controller.view.safeAreaInsets.top, accuracy: 0.5)
+                }
+            }
+        }
     }
+#endif
 
     /// 宿主协议：切页面后 invalidate，SDK 向 delegate 重新取值；配套页面展开期间不让出，收起后恢复。
     func testHostReservedBottomHeightFollowsDelegateAndCompanionPage() async {
@@ -1440,6 +1325,18 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(layout.navigationBarFrame, CGRect(x: -6, y: 0, width: 393, height: 48))
         XCTAssertEqual(layout.messageListFrame, CGRect(x: -6, y: 48, width: 393, height: 717))
         XCTAssertEqual(layout.cornerRadius, 18, accuracy: 0.001)
+    }
+
+    func testPanelContentStaysOpaqueBetweenHalfAndPeek() {
+        let panel = AppAgentChatPanelView(frame: bounds)
+        for height: CGFloat in [300, 192, 84, 85] {
+            panel.updateDisplayHeight(height, minimumDisplayHeight: 84, compactTransitionStartDisplayHeight: 300,
+                                      compactHeight: 56)
+            XCTAssertEqual(panel.contentAreaView.isHidden, height == 84)
+            XCTAssertFalse(panel.dragHandleAreaView.isHidden)
+            XCTAssertEqual(panel.contentAreaView.alpha, 1)
+            XCTAssertEqual(panel.dragHandleAreaView.alpha, 1)
+        }
     }
 
     func testContentLayoutHandlesCoincidentHalfAndPeekHeights() {

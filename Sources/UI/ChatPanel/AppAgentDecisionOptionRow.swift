@@ -81,7 +81,10 @@ final class AppAgentDecisionOptionRow: UIControl {
     }
 
     private func updateAppearance() {
-        indicator.image = UIImage(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+        let symbol = option.id == DecisionOption.customAnswerID
+            ? "pencil"
+            : (isSelected ? "largecircle.fill.circle" : "circle")
+        indicator.image = UIImage(systemName: symbol)
         indicator.tintColor = isSelected ? .systemBlue : .tertiaryLabel
         layer.borderColor = (isSelected ? UIColor.systemBlue : UIColor.clear).cgColor
         expandButton.setImage(UIImage(systemName: isExpanded ? "chevron.up" : "chevron.down"), for: .normal)

@@ -6,7 +6,7 @@
 //  真机上跑完就没了（没接 Xcode 的话连 print 都看不到），所以这里挂一层文件 sink：
 //  按大小滚动、只留最近几个文件，`AppAgentDiagnostics` 打包时把它们一并带走。
 //
-//  安装是幂等的，且**不吃掉**原有 handler（原来没有 handler 就仍然 print）。
+//  安装后继续向宿主已有的 handler 转发；默认仅将警告和错误同步输出到控制台。
 //
 
 import Foundation
@@ -93,7 +93,7 @@ public final class AppAgentRunLog: @unchecked Sendable {
         Logger.handler = { [weak self] level, message in
             if let previous {
                 previous(level, message)
-            } else {
+            } else if level >= .warning {
                 print(message)
             }
             self?.append(message)

@@ -149,7 +149,7 @@ extension AppAgentViewController {
                 try? await agent.sessionManager.saveSession(session)
             }
         }
-        let nav = UINavigationController(rootViewController: settingsVC)
+        let nav = AppAgentNavigationController(rootViewController: settingsVC)
         nav.modalPresentationStyle = .formSheet
 
         var presenter: UIViewController = self

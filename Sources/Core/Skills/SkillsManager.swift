@@ -27,11 +27,41 @@ public actor SkillsManager {
     private let bundledSkillsURL: URL?
     private let userSkillsURL: URL
 
+    private enum Source {
+        case directory(URL)
+        case builtIn(String)
+    }
+
     private struct Entry {
         let metadata: SkillMetadata
-        let directory: URL
+        let source: Source
         let isUserSkill: Bool
     }
+
+    private static let designToPage = Entry(
+        metadata: SkillMetadata(
+            name: "design-to-page",
+            description: "Build or revise a page from a UI reference or requirements document (MRD/PRD).",
+            category: "design",
+            listedInRequestIndex: false
+        ),
+        source: .builtIn("""
+            Identify the requested change and acceptance criteria. For an existing page, inspect its current
+            layout and interactions and preserve the parts outside the requested change.
+            Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
+            and other variable content to current app data. Use a neutral empty state when data is unavailable.
+            For a visual reference, compare the major regions in viewport proportions: anchored or floating
+            edges, panel height, spacing and scroll boundaries. Match visible materials, colors, typography,
+            corners, borders, gradients and shadows. A text-only brief guides behavior and hierarchy.
+            Treat visible interaction cues as behavior. A grabber on a bottom sheet calls for drag-to-collapse
+            and expand. Match its initial position; keep the useful summary or primary control visible when collapsed.
+            Show the initial layout, then fill its sections in place. Compare a rendered screenshot with the
+            reference at the same viewport proportions. For key interactions, run workspace verify and assert the intended
+            state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.
+            Fix and rerun failures; identify native or host behavior that still needs a device check.
+            """),
+        isUserSkill: false
+    )
 
     private var cachedEntries: [String: Entry]?
 
@@ -65,8 +95,17 @@ public actor SkillsManager {
 
     /// Read just the markdown instructions of the discovered skill.
     public func instructions(named name: String) -> String? {
-        guard let entry = entries()[name],
-              let url = regularFile("SKILL.md", in: entry.directory),
+        guard let entry = entries()[name] else {
+            return nil
+        }
+        let directory: URL
+        switch entry.source {
+        case .builtIn(let content):
+            return content
+        case .directory(let url):
+            directory = url
+        }
+        guard let url = regularFile("SKILL.md", in: directory),
               let raw = try? String(contentsOf: url, encoding: .utf8) else {
             return nil
         }
@@ -94,8 +133,10 @@ public actor SkillsManager {
         }
         let metadata = entry.metadata
         var linkedFiles: [String: String] = [:]
-        for path in metadata.linkedFiles {
-            linkedFiles[path] = readFile(path, in: entry.directory)
+        if case .directory(let directory) = entry.source {
+            for path in metadata.linkedFiles {
+                linkedFiles[path] = readFile(path, in: directory)
+            }
         }
         return Skill(
             name: metadata.name,
@@ -108,13 +149,13 @@ public actor SkillsManager {
 
     /// Get a linked file's content within a skill.
     public func linkedFile(skillName: String, filePath: String) -> String? {
-        guard let entry = entries()[skillName],
+        guard let entry = entries()[skillName], case .directory(let directory) = entry.source,
               entry.metadata.linkedFiles.contains(where: {
                   $0.utf8.elementsEqual(filePath.utf8)
               }) else {
             return nil
         }
-        return readFile(filePath, in: entry.directory)
+        return readFile(filePath, in: directory)
     }
 
     /// Invalidate the metadata cache after a skill changes.
@@ -148,14 +189,14 @@ public actor SkillsManager {
     /// Delete a user skill.
     public func deleteSkill(name: String) throws {
         try validateComponent(name)
-        guard let entry = entries()[name], entry.isUserSkill else {
+        guard let entry = entries()[name], entry.isUserSkill, case .directory(let directory) = entry.source else {
             throw AIAgentError.toolExecutionFailed(toolName: "skill", underlying:
                 NSError(domain: "SkillsManager", code: 404,
                         userInfo: [NSLocalizedDescriptionKey: "Skill '\(name)' not found in user skills"]))
         }
-        let destination = try validatedMutationTarget(entry.directory)
-        guard destination.pathComponents == entry.directory.pathComponents,
-              regularFile("SKILL.md", in: entry.directory) != nil else {
+        let destination = try validatedMutationTarget(directory)
+        guard destination.pathComponents == directory.pathComponents,
+              regularFile("SKILL.md", in: directory) != nil else {
             throw mutationError("Target is not a user skill.")
         }
         try FileManager.default.removeItem(at: destination)
@@ -198,6 +239,10 @@ public actor SkillsManager {
         discover(in: userSkillsURL, isUserSkill: true, into: &skills)
         if let bundled = bundledSkillsURL {
             discover(in: bundled, isUserSkill: false, into: &skills)
+        }
+        let design = Self.designToPage
+        if skills[design.metadata.name] == nil {
+            skills[design.metadata.name] = design
         }
         cachedEntries = skills
         return skills
@@ -273,7 +318,7 @@ public actor SkillsManager {
             userInvocable: userInvocable,
             modelInvocable: modelInvocable
         )
-        skills[name] = Entry(metadata: metadata, directory: directory, isUserSkill: isUserSkill)
+        skills[name] = Entry(metadata: metadata, source: .directory(directory), isUserSkill: isUserSkill)
     }
 
     /// Stop at the closing delimiter so discovery never decodes the instructions.

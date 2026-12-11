@@ -535,6 +535,7 @@ extension AIAgentMessage {
         public let sourceAttachmentID: String?
         /// 工具随结果附带的图片（截图等）。走 provider 的多模态通道，不占文本预算。
         public let images: [ImageAttachment]
+        public let file: ChatFile?
         /// 这一步是不是失败了。展示层据此把过程区里的步骤标红。
         public let isError: Bool
 
@@ -543,12 +544,14 @@ extension AIAgentMessage {
             content: String,
             sourceAttachmentID: String? = nil,
             images: [ImageAttachment] = [],
+            file: ChatFile? = nil,
             isError: Bool = false
         ) {
             self.toolCallId = toolCallId
             self.content = content
             self.sourceAttachmentID = sourceAttachmentID
             self.images = images
+            self.file = file
             self.isError = isError
         }
 
@@ -561,6 +564,7 @@ extension AIAgentMessage {
                 [ImageAttachment].self,
                 forKey: .images
             ) ?? []
+            self.file = try container.decodeIfPresent(ChatFile.self, forKey: .file)
             let decodedContent = self.content
             self.isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
                 ?? Self.looksLikeError(decodedContent)

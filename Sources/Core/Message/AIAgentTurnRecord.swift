@@ -39,11 +39,24 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
 
     @TaskLocal static var executingRunID: UUID?
 
-    /// 最终答复的原生浏览按钮；可选字段使旧会话仍可直接解码。
-    public var offersWorkspace: Bool?
+    /// 本轮交付时的工作区内容，随历史保存。HTML 和宿主插槽共用相同的表示。
+    public var workspacePresentation: SessionWorkspace?
+
+    /// Links to saved reminders, including after this chat is restored.
+    public internal(set) var reminderIDs: [UUID]?
+
+    /// Primary repeatable action delivered by a successful tool call.
+    var chatAction: ChatAction?
+
+    public var offersWorkspace: Bool {
+        workspacePresentation != nil
+    }
+
     public var turnID: Int
     public var startedAt: Date
     public var endedAt: Date?
+    /// 最近一次实际发起模型请求的时间，用于恢复当前请求的等待时长。
+    public internal(set) var requestStartedAt: Date?
     /// 走到过的最后一个阶段。失败时停在出错那一步，不推进到 `.finished`。
     public var stage: AIAgentRunStage
     public var outcome: Outcome?

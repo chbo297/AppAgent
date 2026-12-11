@@ -87,7 +87,7 @@ extension AISession {
             setPermissionGrant(.always, for: permission)
             Logger.info("AISession", "permissionAllowedAlways: \(permission.id)")
             return nil
-        case .deny, .answer:
+        case .deny, .answer, .confirmedReminder:
             Logger.info("AISession", "permissionDenied: \(permission.id), tool=\(tool)")
             return "用户没有授予「\(permission.title)」权限，\(tool) 未执行。不要换别的工具绕过；"
                 + "如确有需要，向用户说明原因后再请求。"

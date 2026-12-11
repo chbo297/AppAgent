@@ -246,15 +246,91 @@ final class AppAgentUITests: XCTestCase {
         XCTAssertTrue(inputBar.trailingActionButton.isHidden)
     }
 
+    // 此用例需要窗口来验证输入焦点。无 App 宿主的 Catalyst XCTest 无法创建 UIWindow。
+#if !targetEnvironment(macCatalyst)
+    func testClarificationSwitchesBetweenPresetAndCustomDraft() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 640)
+        let window = UIWindow(frame: bounds)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+
+        let card = AppAgentDecisionCardView(frame: bounds)
+        host.view.addSubview(card)
+        card.configure(with: .clarification(question: "怎么去？", choices: ["步行"]))
+        card.layoutIfNeeded()
+
+        func control<T: UIView>(_ type: T.Type, _ suffix: String) throws -> T {
+            let views = card.subviews + card.subviews.flatMap(\.subviews)
+            let match = views.first { view in
+                view.accessibilityIdentifier == "appagent.decision." + suffix
+            }
+            return try XCTUnwrap(match as? T)
+        }
+
+        let custom = try control(AppAgentDecisionOptionRow.self, "custom")
+        let preset = try control(AppAgentDecisionOptionRow.self, "choice_0")
+        let input = try control(UITextView.self, "custom_input")
+        let submit = try control(UIButton.self, "confirm")
+        var answers: [DecisionOutcome] = []
+        card.onSelect = { outcome in
+            answers.append(outcome)
+        }
+        XCTAssertEqual(custom.option.label, "自定义输入")
+        XCTAssertFalse(input.isHidden)
+        XCTAssertFalse(input.isFirstResponder)
+        XCTAssertFalse(submit.isEnabled)
+
+        try invokeRegisteredAction(custom)
+        XCTAssertTrue(input.isFirstResponder)
+        XCTAssertFalse(custom.isSelected)
+        input.insertText("  ")
+        XCTAssertFalse(submit.isEnabled)
+        input.insertText("骑车🚲")
+        XCTAssertTrue(submit.isEnabled)
+        input.selectedRange = NSRange(location: 0, length: 0)
+
+        try invokeRegisteredAction(preset)
+        XCTAssertTrue(preset.isSelected)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertFalse(input.isFirstResponder)
+        XCTAssertTrue(answers.isEmpty)
+
+        try invokeRegisteredAction(custom)
+        XCTAssertFalse(preset.isSelected)
+        XCTAssertFalse(custom.isSelected)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertTrue(input.isFirstResponder)
+        XCTAssertEqual(input.text, "  骑车🚲")
+        input.insertText("去")
+        try invokeRegisteredAction(submit)
+        XCTAssertEqual(answers, [.answer("骑车🚲去")])
+
+        card.configure(with: .clarification(question: "还有补充吗？", choices: ["不用"]))
+        XCTAssertTrue(input.text.isEmpty)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertFalse(input.isFirstResponder)
+        XCTAssertFalse(submit.isEnabled)
+        input.insertText("备用回答")
+        let nextPreset = try control(AppAgentDecisionOptionRow.self, "choice_0")
+        try invokeRegisteredAction(nextPreset)
+        try invokeRegisteredAction(submit)
+        XCTAssertEqual(answers.last, .answer("不用"))
+    }
+#endif
+
     /// 等卡片期间 run 被取消（用户按停止 / 切走）：等待必须被唤醒并撤下卡片，
     /// 否则那张卡片会一直挂着等一个已经死掉的回合，executor 的 Task 也回不来。
     func testDecisionWaitUnblocksAndDismissesOnCancellation() async {
         let dismissed = expectation(description: "卡片被撤下")
-        let presenter = AppAgentDecisionPresenter()
+        let cardController = AppAgentDecisionCardController()
         let surface = NSObject()
-        presenter.attach(
+        cardController.attach(
             surface,
-            present: { _, _, _, _ in
+            showCard: { _, _, _, _ in
                 true   // 假装贴出来了，但永远不回调
             },
             dismiss: { _ in
@@ -264,7 +340,7 @@ final class AppAgentUITests: XCTestCase {
         let session = AISession(id: "cancel-while-waiting")
 
         let task = Task {
-            await presenter.respond(
+            await cardController.respond(
                 to: .toolAuthorization(tool: "app_hotfix", safetyLevel: .dangerous, detail: nil),
                 session: session
             )
@@ -280,8 +356,8 @@ final class AppAgentUITests: XCTestCase {
 
     /// 进程里从没有面板 attach 过（纯 headless 集成）：没人能回答，立刻交回责任链。
     func testDecisionReturnsNilWithoutAnySurface() async {
-        let presenter = AppAgentDecisionPresenter()
-        let outcome = await presenter.respond(
+        let cardController = AppAgentDecisionCardController()
+        let outcome = await cardController.respond(
             to: .clarification(question: "选哪个？", choices: []),
             session: AISession(id: "no-surface")
         )
@@ -291,11 +367,11 @@ final class AppAgentUITests: XCTestCase {
     /// 展示卡片的面板被释放：请求不结束、不替用户拍板，会话一直挂起；
     /// 下一个面板 attach 进来时把它重新贴出来，用户在那里作答。
     func testPendingDecisionSurvivesPanelReleaseAndReappears() async throws {
-        let presenter = AppAgentDecisionPresenter()
+        let cardController = AppAgentDecisionCardController()
         var firstPanel: NSObject? = NSObject()
-        presenter.attach(
+        cardController.attach(
             try XCTUnwrap(firstPanel),
-            present: { _, _, _, _ in
+            showCard: { _, _, _, _ in
                 true   // 贴出来了，但用户没选
             },
             dismiss: { _ in
@@ -303,7 +379,7 @@ final class AppAgentUITests: XCTestCase {
         )
         let session = AISession(id: "panel-released-while-waiting")
         let task = Task {
-            await presenter.respond(
+            await cardController.respond(
                 to: .toolAuthorization(tool: "app_hotfix", safetyLevel: .dangerous, detail: nil),
                 session: session
             )
@@ -311,13 +387,13 @@ final class AppAgentUITests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         firstPanel = nil
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(presenter.pendingCount, 1, "面板没了，请求必须继续等用户")
+        XCTAssertEqual(cardController.pendingCount, 1, "面板没了，请求必须继续等用户")
 
         var presentedSession: String?
         let secondPanel = NSObject()
-        presenter.attach(
+        cardController.attach(
             secondPanel,
-            present: { _, sessionId, _, complete in
+            showCard: { _, sessionId, _, complete in
                 presentedSession = sessionId
                 complete(.allowOnce)
                 return true
@@ -328,7 +404,7 @@ final class AppAgentUITests: XCTestCase {
         let outcome = await task.value
         XCTAssertEqual(presentedSession, session.id)
         XCTAssertEqual(outcome, .allowOnce)
-        XCTAssertEqual(presenter.pendingCount, 0)
+        XCTAssertEqual(cardController.pendingCount, 0)
     }
 }
 #endif

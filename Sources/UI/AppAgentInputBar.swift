@@ -487,13 +487,6 @@ public final class AppAgentInputBar: UIView {
     /// inputBar 自己不猜，只据此决定右侧槽显示加号还是停止。
     public private(set) var isRunActive = false
 
-    var skillSendMenu: UIMenu? {
-        didSet {
-            updateTrailingAction()
-            updatePlaceholder()
-        }
-    }
-
     /// 右侧动作槽当前形态：草稿（文字或附件）优先，其次运行中，否则加号。
     public var trailingAction: AppAgentInputBarTrailingAction {
         if hasDraftText || !attachments.isEmpty {
@@ -522,7 +515,6 @@ public final class AppAgentInputBar: UIView {
         guard isRunActive != active else { return }
         isRunActive = active
         updateTrailingAction()
-        updatePlaceholder()
     }
 
     public var isCollapsed: Bool {
@@ -1082,11 +1074,6 @@ public final class AppAgentInputBar: UIView {
         let showsPlus = action == .plus
         plusButton.isHidden = !showsPlus
         trailingActionButton.isHidden = showsPlus
-        let menu = action == .send && !isRunActive ? skillSendMenu : nil
-        if trailingActionButton.menu?.identifier != menu?.identifier {
-            trailingActionButton.menu = menu
-            trailingActionButton.accessibilityHint = menu == nil ? nil : "长按发送可选择技能"
-        }
         let hidesInputSource = action == .send
         if inputSourceButton.isHidden != hidesInputSource {
             inputSourceButton.isHidden = hidesInputSource
@@ -1170,11 +1157,8 @@ public final class AppAgentInputBar: UIView {
     }
 
     private func updatePlaceholder() {
-        let activeHint = skillSendMenu != nil && !isRunActive
-            ? "长按发送选技能"
-            : Self.activeTextInputPlaceholder
         let text = textView.isFirstResponder
-            ? activeHint
+            ? Self.activeTextInputPlaceholder
             : Self.inactiveTextInputPlaceholder
         textView.placeholder = NSAttributedString(
             string: text,
@@ -1360,11 +1344,6 @@ public final class AppAgentInputBar: UIView {
         let phase: AppAgentInputBarQuickActionsGestureEvent.Phase
         switch gr.state {
         case .began:
-            #if DEBUG
-            if let elapsed = quickActionsPressGesture.elapsedSinceTouchBegan {
-                NSLog("QUICK_ACTIONS|touchBeginToRecognized=%.3fs", elapsed)
-            }
-            #endif
             phase = .began
         case .changed:
             phase = .moved

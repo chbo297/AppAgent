@@ -351,7 +351,7 @@ public struct WebFetchTool: ToolProtocol {
             let decision = await session.requestDecision(.privateNetworkAccess(host: host, url: url.absoluteString))
             try Task.checkCancellation()
             switch decision {
-            case .deny, .answer:
+            case .deny, .answer, .confirmedReminder:
                 throw fetchError("User denied access to private-network host '\(host)'. "
                     + "Do not retry this host; answer without it or ask the user for the data.")
             case .allowForSession, .allowAlways:

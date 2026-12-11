@@ -59,16 +59,23 @@ final class AppAgentChatMessageListView: UIView {
 
     private(set) var messages: [ChatMessage] = []
 
+    var onChatAction: ((ChatMessage) -> Void)?
+    var chatActionAvailable: ((ChatAction) -> Bool)?
+    var onOpenReminder: ((UUID) -> Void)?
     var onBrowseWorkspace: ((ChatMessage) -> Void)?
-    var canBrowseWorkspace = false {
-        didSet {
-            guard canBrowseWorkspace != oldValue else {
-                return
-            }
-            for case let cell as ChatMessageCell in tableView.visibleCells {
-                cell.browseButton.isEnabled = canBrowseWorkspace
+    var workspaceButtonState: ((ChatMessage) -> (enabled: Bool, selected: Bool))?
+
+    func refreshWorkspaceButtons() {
+        for index in tableView.indexPathsForVisibleRows ?? [] where messages.indices.contains(index.row) {
+            if let cell = tableView.cellForRow(at: index) as? ChatMessageCell {
+                updateWorkspaceButton(cell, for: messages[index.row])
             }
         }
+    }
+
+    private func updateWorkspaceButton(_ cell: ChatMessageCell, for message: ChatMessage) {
+        let state = workspaceButtonState?(message) ?? (false, false)
+        cell.setWorkspaceButton(enabled: state.0, selected: state.1)
     }
 
     private var workspaceReadingPosition: (row: ChatRowIdentity, offset: CGFloat)?
@@ -365,11 +372,25 @@ final class AppAgentChatMessageListView: UIView {
         cell.onActivityDetailPositionChanged = { [weak self] position in
             self?.activityDetailPositions[identity] = position
         }
-        cell.browseButton.isEnabled = canBrowseWorkspace
+        updateWorkspaceButton(cell, for: message)
         cell.onBrowseWorkspace = { [weak self] in
             self?.onBrowseWorkspace?(message)
         }
+        cell.onChatAction = { [weak self, weak cell] in
+            guard let self, let action = message.chatAction else {
+                return
+            }
+            if self.chatActionAvailable?(action) == true {
+                self.onChatAction?(message)
+            } else {
+                cell?.setChatActionAvailable(false)
+            }
+        }
+        cell.onOpenReminder = onOpenReminder
         cell.configure(with: message, activityDetailPosition: activityDetailPositions[identity])
+        if let action = message.chatAction {
+            cell.setChatActionAvailable(chatActionAvailable?(action) == true)
+        }
     }
 
     private func reloadTableData() {
@@ -684,7 +705,7 @@ final class AppAgentChatMessageListView: UIView {
     }
 
     /// 没有 session 的 UI 调试也可在重新展示时释放终局留白；运行中不重置。
-    func beginNewPresentation() {
+    func releaseFinishedReplySpace() {
         guard reservesLatestReplyHeight, messages.last?.status != .streaming else { return }
         setMessages(messages, forceScrollToBottom: false, preservingReplyHeight: false)
     }

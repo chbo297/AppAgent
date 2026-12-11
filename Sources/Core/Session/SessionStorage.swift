@@ -53,6 +53,7 @@ public struct SessionSnapshot: Sendable, Codable {
 
     /// 工作区数据。后加的键，旧快照缺它就是空工作区。
     public let workspace: SessionWorkspace?
+    public let selectedWorkspaceRunID: UUID?
 
     public init(id: String, title: String, createdAt: Date, updatedAt: Date,
                 messages: [AIAgentMessage], metadata: [String: String]? = nil,
@@ -61,7 +62,7 @@ public struct SessionSnapshot: Sendable, Codable {
                 archivedAt: Date? = nil, ownerAgentID: String? = nil,
                 permissionGrants: [String]? = nil,
                 chatPanel: SessionChatPanel? = nil,
-                workspace: SessionWorkspace? = nil) {
+                workspace: SessionWorkspace? = nil, selectedWorkspaceRunID: UUID? = nil) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -75,6 +76,7 @@ public struct SessionSnapshot: Sendable, Codable {
         self.permissionGrants = permissionGrants
         self.chatPanel = chatPanel
         self.workspace = workspace
+        self.selectedWorkspaceRunID = selectedWorkspaceRunID
     }
 
     /// 手写解码只为一件事：**turnRecords 解不开不能拖垮整个快照**。
@@ -95,6 +97,7 @@ public struct SessionSnapshot: Sendable, Codable {
         self.ownerAgentID = try container.decodeIfPresent(String.self, forKey: .ownerAgentID)
         self.permissionGrants = try? container.decodeIfPresent([String].self, forKey: .permissionGrants)
         self.chatPanel = try? container.decodeIfPresent(SessionChatPanel.self, forKey: .chatPanel)
+        self.selectedWorkspaceRunID = try? container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceRunID)
         self.workspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
     }
 
@@ -104,7 +107,7 @@ public struct SessionSnapshot: Sendable, Codable {
                         executionPolicy: executionPolicy,
                         archivedAt: date, ownerAgentID: ownerAgentID,
                         permissionGrants: permissionGrants,
-                        chatPanel: chatPanel, workspace: workspace)
+                        chatPanel: chatPanel, workspace: workspace, selectedWorkspaceRunID: selectedWorkspaceRunID)
     }
 }
 

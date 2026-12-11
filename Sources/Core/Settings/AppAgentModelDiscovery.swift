@@ -127,7 +127,8 @@ public enum AppAgentModelDiscovery {
                 Logger.warning("ModelDiscovery", "protocol \(proto.rawValue): empty model list")
             case .failure(let error):
                 lastError = error
-                Logger.warning("ModelDiscovery", "protocol \(proto.rawValue) failed: \(error)")
+                let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                Logger.warning("ModelDiscovery", "protocol \(proto.rawValue) failed: \(reason)")
                 AppAgentDebugLog.shared.record(
                     .info,
                     message: "拉取模型列表失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)",
@@ -357,8 +358,10 @@ public enum AppAgentModelDiscovery {
         if apiProtocol == .anthropicMessages {
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            // 兼容使用 Bearer 鉴权的 Anthropic 协议网关。
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            // 官方服务仅使用 x-api-key；自定义网关保留 Bearer 兼容。
+            if url.host?.lowercased() != "api.anthropic.com" {
+                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            }
         } else {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }

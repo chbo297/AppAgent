@@ -210,13 +210,13 @@ public enum ErrorClassifier {
                 reason = .overloaded
             case "upstream_error" where matchesAny(message.lowercased(), patterns: overloadedPatterns):
                 reason = .overloaded
-            case "rate_limit_error", "rate_limit_exceeded":
+            case "rate_limit_error", "rate_limit_exceeded", "too_many_requests":
                 reason = .rateLimited
             case "authentication_error", "invalid_api_key", "permission_error", "permission_denied":
                 reason = .authError
             case "insufficient_quota", "billing_error":
                 reason = .billing
-            case "invalid_request_error", "invalid_request", "content_filter", "response.incomplete":
+            case "unsupported_parameter", "invalid_request_error", "invalid_request", "content_filter", "response.incomplete":
                 reason = .formatError
             case "context_length_exceeded":
                 reason = .contextOverflow
@@ -275,6 +275,20 @@ public enum ErrorClassifier {
                                    retryable: true, shouldCompress: false, shouldFallback: true)
 
         case 400:
+            // Prefer an explicit error code even when the message also mentions token limits.
+            if case .upstreamError(_, let code, _) = parseProviderErrorPayload(body) {
+                switch code {
+                case "unsupported_parameter":
+                    return ClassifiedError(reason: .formatError, statusCode: 400, message: body,
+                                           retryable: false, shouldCompress: false, shouldFallback: true)
+                case "context_length_exceeded":
+                    return ClassifiedError(reason: .contextOverflow, statusCode: 400, message: body,
+                                           retryable: true, shouldCompress: true, shouldFallback: false)
+                default:
+                    break
+                }
+            }
+
             // Context overflow patterns in 400 body
             if matchesAny(loweredBody, patterns: contextOverflowPatterns) {
                 return ClassifiedError(reason: .contextOverflow, statusCode: 400, message: body,
@@ -326,7 +340,7 @@ public enum ErrorClassifier {
         "context length", "context size", "maximum context",
         "token limit", "too many tokens", "reduce the length",
         "exceeds the limit", "context window", "prompt is too long",
-        "prompt exceeds max length", "max_tokens",
+        "prompt exceeds max length",
         "maximum number of tokens",
     ]
 

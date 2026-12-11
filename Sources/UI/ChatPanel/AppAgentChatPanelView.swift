@@ -4,6 +4,7 @@
 //
 
 #if canImport(UIKit)
+import BOUIKit
 import UIKit
 
 /// 对话流面板的透明根容器。
@@ -35,6 +36,7 @@ final class AppAgentChatPanelView: UIView {
 
     /// 「等用户拍板」的卡片。只在面板内部呈现，不新建 window、不遮挡宿主界面。
     let decisionCard = AppAgentDecisionCardView()
+    private(set) var displayedDecisionID: UUID?
 
     /// 内容区顶部导航栏，与拖拽手柄区相互独立。
     let navigationBar = AppAgentChatPanelNavigationBar()
@@ -47,9 +49,6 @@ final class AppAgentChatPanelView: UIView {
 
     /// 内容展示窗口；所有实际内容都添加到这里，由它自己的 bounds + 圆角裁切出最终可见范围。
     let viewportView = UIView()
-
-    /// 可见区（`viewportView`）几何变化后的通知。控制器用它把面板的展示位置和高度报给宿主。
-    var onViewportChanged: (() -> Void)?
 
     /// BODragScroll 已将 sizeFor 返回的尺寸应用到面板，列表可以按新坐标系同步视口。
     var onPanelSizeChanged: (() -> Void)?
@@ -65,28 +64,6 @@ final class AppAgentChatPanelView: UIView {
     private var compactHeight = AppAgentInputBarMetrics.barHeight
     private var appliedLayout: AppAgentChatPanelContentLayout?
 
-    /// 当前竖向收起进度：half 及以上为 0，peek 为 1。尚未布局时按 half 处理。
-    var compactProgress: CGFloat {
-        appliedLayout?.compactProgress ?? 0
-    }
-
-    /// 可见区（viewport）下沿以下的透明区域是否让触摸穿透到宿主。
-    ///
-    /// 宿主要求底部避让（`hostReservedBottomHeight` 有实际数值）时由控制器置为 true：peek 档输入栏被抬高，
-    /// 面板却仍铺到屏幕底部，不放行的话输入栏下方的宿主控件点不到。只有系统安全区时保持 false，
-    /// 安全区那一段照旧由面板承接。
-    var passesTouchesBelowViewport = false
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard super.point(inside: point, with: event) else {
-            return false
-        }
-        guard passesTouchesBelowViewport, let layout = appliedLayout else {
-            return true
-        }
-        return point.y < layout.contentAreaFrame.minY + layout.viewportFrame.maxY
-    }
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         setup()
@@ -95,6 +72,12 @@ final class AppAgentChatPanelView: UIView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setup()
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // 贴底面板收起时，输入栏下方重新露出的安全区把触摸交还给宿主。
+        let visibleBottom = contentAreaView.frame.minY + viewportView.frame.maxY
+        return point.y < visibleBottom && super.point(inside: point, with: event)
     }
 
     override func layoutSubviews() {
@@ -174,30 +157,36 @@ final class AppAgentChatPanelView: UIView {
             compactTransitionStartDisplayHeight: compactTransitionStartDisplayHeight,
             compactHeight: compactHeight
         )
-        guard layout != appliedLayout else { return }
+        let previous = appliedLayout
+        guard layout != previous else {
+            return
+        }
         appliedLayout = layout
 
-        dragHandleAreaView.frame = layout.dragHandleAreaFrame
-        grabberView.frame = layout.grabberFrame
-        contentAreaView.frame = layout.contentAreaFrame
+        dragHandleAreaView.bo_setFrame(layout.dragHandleAreaFrame, tolerance: 0)
+        grabberView.bo_setFrame(layout.grabberFrame, tolerance: 0)
+        contentAreaView.bo_setFrame(layout.contentAreaFrame, tolerance: 0)
 
         // 【竖向收起实际应用点】这两个 frame 决定 compact 过渡区间内背景和裁切窗口如何缩到 inputBar 大小。
         // 手动调试跟手尺寸、位置时，优先查看 AppAgentChatPanelContentLayout 产出的这两个 frame。
-        backgroundView.frame = layout.backgroundFrame
-        viewportView.frame = layout.viewportFrame
+        backgroundView.bo_setFrame(layout.backgroundFrame, tolerance: 0)
+        viewportView.bo_setFrame(layout.viewportFrame, tolerance: 0)
 
         // 导航栏和消息列表始终按完整 contentArea 布局；viewport 变化时只裁切，不重排内容。
-        navigationBar.frame = layout.navigationBarFrame
-        listView.frame = layout.messageListFrame
-        layoutDecisionCard()
+        navigationBar.bo_setFrame(layout.navigationBarFrame, tolerance: 0)
+        listView.bo_setFrame(layout.messageListFrame, tolerance: 0)
+        if previous?.viewportFrame != layout.viewportFrame {
+            layoutDecisionCard()
+        }
 
         // 【竖向收起形状应用点】背景和 viewport 共用同一圆角，保证边缘完全重合。
-        viewportView.layer.cornerRadius = layout.cornerRadius
-        backgroundView.layer.cornerRadius = layout.cornerRadius
+        if previous?.cornerRadius != layout.cornerRadius {
+            viewportView.layer.cornerRadius = layout.cornerRadius
+            backgroundView.layer.cornerRadius = layout.cornerRadius
+        }
 
-        // 可见区变了：冒泡给控制器去报给宿主。竖向拖拽拉高不经过 inputBar 那条路，
-        // 只有这里知道面板的展示高度变了。
-        onViewportChanged?()
+        // 最小档隐藏内容及其阴影，输入栏上方保留拖拽提示。
+        contentAreaView.isHidden = layout.compactProgress >= 1
     }
 
     /// 决策卡片底部要额外让出的高度：面板 viewport 会延伸到 inputBar 之下，
@@ -229,18 +218,16 @@ final class AppAgentChatPanelView: UIView {
 
     /// 呈现一张决策卡片。返回 false 表示现在没法呈现（还没布局过），交回决策中心兜底。
     @discardableResult
-    func presentDecision(_ request: DecisionRequest,
-                         onSelect: @escaping (DecisionOutcome) -> Void) -> Bool {
+    func showDecisionCard(_ request: DecisionRequest, id: UUID,
+                          onSelect: @escaping (DecisionOutcome) -> Void) -> Bool {
         guard viewportView.bounds.width > 0, viewportView.bounds.height > 0 else {
             Logger.info("AppAgentChatPanelView",
-                        "decisionCardCannotPresent: viewport=\(viewportView.bounds)")
+                        "cannotShowDecisionCard: viewport=\(viewportView.bounds)")
             return false
         }
+        displayedDecisionID = id
         decisionCard.configure(with: request)
-        decisionCard.onSelect = { [weak self] outcome in
-            self?.dismissDecision()
-            onSelect(outcome)
-        }
+        decisionCard.onSelect = onSelect
         decisionCard.isHidden = false
         viewportView.bringSubviewToFront(decisionCard)
         layoutDecisionCard()
@@ -248,8 +235,9 @@ final class AppAgentChatPanelView: UIView {
     }
 
     func dismissDecision() {
-        decisionCard.isHidden = true
+        displayedDecisionID = nil
         decisionCard.onSelect = nil
+        decisionCard.isHidden = true
     }
 
     private func setup() {

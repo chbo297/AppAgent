@@ -45,7 +45,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     func testEditingEndpointDiscardsLateDiscoveryModels() async throws {
         let gate = DiscoveryGate()
         let controller = makeController()
-        controller.discoverModelCandidates = { _ in try await gate.discover() }
+        controller.discoverModelCandidates = { _, _ in try await gate.discover() }
         controller.probeModelAvailability = { _, _, _ in }
         controller.runProbe(refetchList: true)
         let task = try XCTUnwrap(controller.probeTask)
@@ -66,7 +66,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     func testCancelDiscardsLateDiscoveryFailure() async throws {
         let gate = DiscoveryGate()
         let controller = makeController()
-        controller.discoverModelCandidates = { _ in try await gate.discover() }
+        controller.discoverModelCandidates = { _, _ in try await gate.discover() }
         controller.runProbe(refetchList: true)
         let task = try XCTUnwrap(controller.probeTask)
         try await waitUntil { await gate.isWaiting }
@@ -123,13 +123,12 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertNil(saved)
         XCTAssertTrue(try endpointField(controller, row: 1).isSecureTextEntry)
         let keyField = try endpointField(controller, row: 1)
-        let controls = try XCTUnwrap(keyField.rightView as? UIStackView)
-        let visibility = try XCTUnwrap(controls.arrangedSubviews.first as? UIButton)
+        let visibility = try XCTUnwrap(keyField.rightView as? UIButton)
         try invokeRegisteredAction(visibility, for: .touchUpInside)
         XCTAssertFalse(keyField.isSecureTextEntry)
         XCTAssertEqual(keyField.text, "original-key")
 
-        controller.discoverModelCandidates = { _ in
+        controller.discoverModelCandidates = { _, _ in
             try await gate.discover()
         }
         controller.probeModelAvailability = { _, _, _ in
@@ -225,7 +224,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         // 用户将未选项拖到最前；重新探查应恢复已选置前，但保留 primary/fallback 顺序。
         controller.tableView(list, moveRowAt: IndexPath(row: 2, section: 1),
                              to: IndexPath(row: 0, section: 1))
-        controller.discoverModelCandidates = { _ in
+        controller.discoverModelCandidates = { _, _ in
             candidates
         }
         controller.probeModelAvailability = { _, _, report in
@@ -260,7 +259,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             AppAgentModelCandidate(modelId: $0, apiProtocol: .openaiCompletions)
         }
         let controller = makeController()
-        controller.discoverModelCandidates = { _ in
+        controller.discoverModelCandidates = { _, _ in
             candidates
         }
         controller.probeModelAvailability = { _, _, report in
@@ -281,6 +280,95 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let retest = try XCTUnwrap(controller.probeTask)
         await retest.value
         XCTAssertEqual(modelNames(controller), ["fast", "slow", "failed"])
+    }
+
+    func testOfficialPresetsIsolateCredentialsAndSaveNativeModel() async throws {
+        let host = AppAgentEndpointSettings(
+            baseURL: "https://gateway.example/v1", apiKey: "host-fixture",
+            customHeaders: ["X-Route": "gateway"],
+            enabledModels: [.init(modelId: "primary", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true)],
+            contextWindow: 64000, maxTokens: 1024
+        )
+        for preset in [AppAgentModelService.openAI, .claude] {
+            let controller = AppAgentSettingsViewController(settings: host)
+            controller.loadViewIfNeeded()
+            let list = table(controller)
+            try choose(preset, in: list)
+            let key = try endpointField(controller, row: 0)
+            XCTAssertTrue(key.isSecureTextEntry)
+            XCTAssertEqual(key.text, "")
+            XCTAssertEqual(modelNames(controller), [])
+            key.text = "personal-fixture"
+            try invokeRegisteredAction(key, for: .editingChanged)
+            let proto: APIProtocol = preset == .openAI ? .openaiResponses : .anthropicMessages
+            let expectedURL = preset == .openAI ? "https://api.openai.com/v1" : "https://api.anthropic.com/v1"
+            controller.discoverModelCandidates = { settings, protocols in
+                XCTAssertEqual(settings.baseURL, expectedURL)
+                XCTAssertEqual(settings.apiKey, "personal-fixture")
+                XCTAssertTrue(settings.customHeaders.isEmpty)
+                XCTAssertEqual(protocols, [proto])
+                return [.init(modelId: "discovered", apiProtocol: proto)]
+            }
+            controller.probeModelAvailability = { _, _, _ in
+            }
+            controller.runProbe(refetchList: true)
+            await controller.probeTask?.value
+            controller.tableView(list, didSelectRowAt: IndexPath(row: 0, section: 1))
+            try choose(.custom, in: list)
+            var saved: AppAgentEndpointSettings?
+            controller.saveConfiguration = {
+                saved = $0
+                return true
+            }
+            let save = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+            let target = try XCTUnwrap(save.target as? NSObject)
+            _ = target.perform(try XCTUnwrap(save.action))
+            XCTAssertEqual(saved, host)
+
+            try choose(preset, in: list)
+            _ = target.perform(try XCTUnwrap(save.action))
+            XCTAssertEqual(saved?.baseURL, expectedURL)
+            XCTAssertEqual(saved?.apiKey, "personal-fixture")
+            XCTAssertEqual(saved?.enabledModels, [.init(modelId: "discovered", apiProtocol: proto)])
+            XCTAssertEqual(saved?.customHeaders, [:])
+        }
+    }
+
+    func testCustomEndpointEditsOnlyReleaseHostCredentialsForSameOrigin() throws {
+        let controller = AppAgentSettingsViewController(settings: .init(
+            baseURL: "https://gateway.example/v1", apiKey: "fixture", customHeaders: ["X-Route": "tenant"],
+            enabledModels: [.init(modelId: "primary", apiProtocol: .openaiResponses)]
+        ))
+        controller.loadViewIfNeeded()
+        let url = try endpointField(controller, row: 0)
+        let key = try endpointField(controller, row: 1)
+        for address in ["https://gateway.example/other", "https://other.example/v1"] {
+            url.text = address
+            try invokeRegisteredAction(url, for: .editingChanged)
+            try invokeRegisteredAction(url, for: .editingDidEnd)
+            let sameOrigin = address.contains("gateway.example")
+            XCTAssertEqual(key.text, sameOrigin ? "fixture" : "")
+            if !sameOrigin {
+                key.text = "replacement"
+                try invokeRegisteredAction(key, for: .editingChanged)
+            }
+            var saved: AppAgentEndpointSettings?
+            controller.saveConfiguration = {
+                saved = $0
+                return true
+            }
+            let save = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+            let target = try XCTUnwrap(save.target as? NSObject)
+            _ = target.perform(try XCTUnwrap(save.action))
+            XCTAssertEqual(saved?.customHeaders, sameOrigin ? ["X-Route": "tenant"] : [:])
+        }
+    }
+
+    private func choose(_ service: AppAgentModelService, in table: UITableView) throws {
+        let picker = try XCTUnwrap(table.tableHeaderView as? AppAgentModelServicePicker)
+        let choices = try XCTUnwrap(picker.arrangedSubviews.last as? UIStackView)
+        let button = try XCTUnwrap(choices.arrangedSubviews[service.rawValue] as? UIButton)
+        try invokeRegisteredAction(button)
     }
 
     private func modelNames(_ controller: AppAgentSettingsViewController) -> [String] {

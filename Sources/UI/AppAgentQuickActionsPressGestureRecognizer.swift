@@ -1,16 +1,10 @@
 #if canImport(UIKit)
 import UIKit
 
-/// 识别仍交给 UIKit，只补触摸起止反馈和实际耗时；不再维护第二套计时器。
+/// 长按由 UIKit 识别，触摸开始和结束时通知按钮更新按压反馈。
 final class AppAgentQuickActionsPressGestureRecognizer: UILongPressGestureRecognizer {
     var onPressChanged: ((Bool) -> Void)?
     private(set) var touchBeganTimestamp: TimeInterval?
-
-    var elapsedSinceTouchBegan: TimeInterval? {
-        touchBeganTimestamp.map { timestamp in
-            ProcessInfo.processInfo.systemUptime - timestamp
-        }
-    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if touchBeganTimestamp == nil, let touch = touches.first {

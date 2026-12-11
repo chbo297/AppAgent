@@ -4,6 +4,9 @@
 //
 
 import Foundation
+#if targetEnvironment(macCatalyst)
+import Darwin
+#endif
 
 public enum FileResourceOwner: String, Sendable {
     case agent
@@ -41,6 +44,15 @@ public struct FileResourceDescriptor: Sendable {
         self.hostSandboxRootURL = hostSandboxRootURL?.standardizedFileURL
         self.owner = owner
         self.operations = operations
+    }
+
+    func logicalURI(for relativePath: String) -> String {
+        guard relativePath != "." else {
+            return uri
+        }
+        var components = URLComponents()
+        components.path = "/" + relativePath
+        return key + components.percentEncodedPath
     }
 
     var key: String {
@@ -98,11 +110,34 @@ public struct FileResourceRegistry: Sendable {
             owner: .agent,
             operations: agentReadOnly
         )
+        #if os(iOS)
+        if let container = Self.appDataContainer {
+            let sandbox = FileResourceDescriptor.host(
+                name: "sandbox", summary: "App data container (Documents, Library and tmp).",
+                rootURL: container, operations: Set(FileResourceOperation.allCases)
+            )
+            values[sandbox.key] = sandbox
+        }
+        #endif
         for resource in hostResources {
             values[resource.key] = resource
         }
         self.resources = values
     }
+
+    #if os(iOS)
+    static var appDataContainer: URL? {
+        let container = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        #if targetEnvironment(macCatalyst)
+        // An unsandboxed Catalyst process may receive the user's home as its home directory.
+        guard let account = getpwuid(getuid()), let home = account.pointee.pw_dir,
+              !SandboxPathResolver.samePath(container, URL(fileURLWithPath: String(cString: home))) else {
+            return nil
+        }
+        #endif
+        return container
+    }
+    #endif
 
     public func adding(_ resource: FileResourceDescriptor) -> FileResourceRegistry {
         var result = resources
@@ -124,7 +159,7 @@ public struct FileResourceRegistry: Sendable {
         guard let descriptor = descriptor(for: uri),
               let components = URLComponents(string: uri),
               components.scheme != nil,
-              components.host != nil else {
+              components.host != nil, components.query == nil, components.fragment == nil else {
             return nil
         }
         let rawPath = components.percentEncodedPath.removingPercentEncoding ?? components.path

@@ -66,27 +66,34 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         XCTAssertEqual(inputBar.trailingAction, .plus)
     }
 
-    func testSkillMenuIsASecondarySendActionForAnIdleDraft() {
-        let inputBar = AppAgentInputBar(frame: .zero)
-        let menu = UIMenu(title: "Skills", children: [UIAction(title: "Summarize") { _ in
-        }])
-        inputBar.skillSendMenu = menu
-        XCTAssertNil(inputBar.trailingActionButton.menu)
-
-        inputBar.text = "Summarize the notes"
-        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
-        XCTAssertFalse(inputBar.trailingActionButton.showsMenuAsPrimaryAction)
-
-        inputBar.setRunActive(true)
-        XCTAssertNil(inputBar.trailingActionButton.menu)
-        inputBar.setRunActive(false)
-        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
-
-        inputBar.text = ""
-        XCTAssertNil(inputBar.trailingActionButton.menu)
-        inputBar.addAttachments([file("notes")])
-        XCTAssertEqual(inputBar.trailingActionButton.menu?.identifier, menu.identifier)
+#if !targetEnvironment(macCatalyst)
+    func testEmptyInputOffersVoiceUntilKeyboardTakesFocus() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+        let bar = AppAgentInputBar(frame: CGRect(x: 0, y: 0, width: 360, height: AppAgentInputBarMetrics.barHeight))
+        host.view.addSubview(bar)
+        bar.layoutIfNeeded()
+        let voicePress = try XCTUnwrap(bar.gestureRecognizers?.first { gesture in
+            type(of: gesture) == UILongPressGestureRecognizer.self
+        })
+        XCTAssertTrue(bar.gestureRecognizerShouldBegin(voicePress))
+        XCTAssertEqual(bar.textView.placeholder?.string, "发消息或按住说话...")
+        XCTAssertTrue(bar.textView.becomeFirstResponder())
+        XCTAssertFalse(bar.gestureRecognizerShouldBegin(voicePress))
+        XCTAssertEqual(bar.trailingAction, .plus)
+        XCTAssertEqual(bar.textView.placeholder?.string, "发消息...")
+        bar.setRunActive(true)
+        XCTAssertEqual(bar.textView.placeholder?.string, "发消息...")
+        XCTAssertTrue(bar.textView.resignFirstResponder())
+        XCTAssertTrue(bar.gestureRecognizerShouldBegin(voicePress))
+        XCTAssertEqual(bar.textView.placeholder?.string, "发消息或按住说话...")
     }
+#endif
 
     /// 面板展开时加号变成叉，再点一次收起、变回加号。
     func testPlusButtonTurnsIntoCloseWhilePanelIsShown() {

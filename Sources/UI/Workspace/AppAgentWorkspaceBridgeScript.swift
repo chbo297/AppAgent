@@ -195,12 +195,14 @@ enum AppAgentWorkspaceBridgeScript {
                 }
                 postRegions([[0, 0, width, height]], mergeBlocks(blocks));
             }
-            function announceLayout() {
+            function announceLayout(measureTouch = true) {
                 if (layout && layout.active) {
                     window.dispatchEvent(new CustomEvent("appagent:layout", {
                         detail: window.appAgent.workspace.layout
                     }));
-                    autoReport();
+                    if (measureTouch) {
+                        autoReport();
+                    }
                 }
             }
             function stateBytes(object) {
@@ -286,7 +288,7 @@ enum AppAgentWorkspaceBridgeScript {
             function request(body) {
                 const callID = ++invokeSeq;
                 return new Promise(resolve => {
-                    if (body.type === "switchView") {
+                    if (body.type === "switchView" || body.type === "setDisplayState") {
                         pendingSwitches.set(callID, resolve);
                     } else {
                         pendingInvoke = {
@@ -296,6 +298,13 @@ enum AppAgentWorkspaceBridgeScript {
                     body.callID = callID;
                     post(body);
                 });
+            }
+            \(AppAgentWorkspaceSheet.script)
+            function setDisplayState(state) {
+                if (state !== "expanded" && state !== "collapsed") {
+                    return Promise.resolve({ok: false, code: "invalid_state"});
+                }
+                return request({type: "setDisplayState", state});
             }
             function switchView(target) {
                 if (target !== "workspace" && target !== "chatPanel") {
@@ -327,10 +336,14 @@ enum AppAgentWorkspaceBridgeScript {
                 post({type: "send", tool, args: payload});
                 return true;
             }
+            \(AppAgentWorkspaceSlotBridge.script)
             Object.defineProperty(window, "appAgent", {
                 value: Object.freeze({
+                    ui: Object.freeze({setDisplayState}),
                     workspace: Object.freeze({
+                        slot,
                         switchView,
+                        enableSheetSwipe,
                         get layout() {
                             return layout && JSON.parse(JSON.stringify(layout));
                         },
@@ -370,9 +383,16 @@ enum AppAgentWorkspaceBridgeScript {
             });
             Object.defineProperty(window, "__appAgentWorkspaceLayout", {
                 value: value => {
+                    const geometryChanged = !layout || layout.epoch !== value.epoch
+                        || layout.active !== value.active || layout.hasSlot !== value.hasSlot
+                        || layout.width !== value.width || layout.height !== value.height;
                     layout = value;
-                    postRegions([], []);
-                    announceLayout();
+                    updateSheetLayout(value);
+                    if (geometryChanged) {
+                        postRegions([], []);
+                    }
+                    // 遮挡变化仍通知页面；实际引起的 DOM 改动由 observer 更新自动区域。
+                    announceLayout(geometryChanged);
                 },
                 writable: false,
                 configurable: false
@@ -427,4 +447,39 @@ enum AppAgentWorkspaceBridgeScript {
         })();
         """
     }
+}
+
+/// Shared by Workspace and host-owned renderers of saved pages using bridge v4.
+public enum AppAgentWorkspaceSlotBridge {
+    public static let script = """
+    const slotEvents = new EventTarget();
+    function slot(name) {
+        const current = () => layout && layout.active && layout.slot === name && layout.binding;
+        return Object.freeze({
+            get capabilities() {
+                return current() ? {commands: {...layout.commands}, events: {...layout.events}} : null;
+            },
+            invoke(command, args) {
+                const payload = actionPayload(command, args);
+                if (!current() || !payload || pendingInvoke || !Object.prototype.hasOwnProperty.call(layout.commands, command)) {
+                    return Promise.resolve({ok: false, error: "slot unavailable, busy or invalid command"});
+                }
+                return request({type: "slotCommand", slot: name, command, args: payload, binding: layout.binding});
+            },
+            on(event, listener) {
+                const key = JSON.stringify([name, event]);
+                const handle = message => listener(message.detail);
+                slotEvents.addEventListener(key, handle);
+                return () => slotEvents.removeEventListener(key, handle);
+            }
+        });
+    }
+    Object.defineProperty(window, "__appAgentSlotEvent", {
+        value: (doc, binding, name, event, payload) => {
+            if (doc === documentID && layout && layout.active && layout.slot === name && layout.binding === binding) {
+                slotEvents.dispatchEvent(new CustomEvent(JSON.stringify([name, event]), {detail: payload}));
+            }
+        }
+    });
+    """
 }

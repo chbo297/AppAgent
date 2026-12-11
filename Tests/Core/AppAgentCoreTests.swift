@@ -350,6 +350,23 @@ final class AppAgentCoreTests: XCTestCase {
         }
     }
 
+    func testHTTP400DistinguishesUnsupportedParametersFromContextOverflow() {
+        let unsupported = #"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}"#
+        let misleading = #"{"error":{"code":"unsupported_parameter","message":"Unsupported token limit parameter"}}"#
+        let overflow = #"{"error":{"code":"context_length_exceeded","message":"Request too large"}}"#
+        for body in [unsupported, misleading, "Invalid value for max_tokens"] {
+            let failure = ErrorClassifier.classify(ModelError.httpError(statusCode: 400, body: body))
+            XCTAssertEqual(failure.reason, .formatError)
+            XCTAssertFalse(failure.retryable)
+            XCTAssertFalse(failure.shouldCompress)
+        }
+        for body in [overflow, "Maximum context length exceeded"] {
+            let failure = ErrorClassifier.classify(ModelError.httpError(statusCode: 400, body: body))
+            XCTAssertEqual(failure.reason, .contextOverflow)
+            XCTAssertTrue(failure.shouldCompress)
+        }
+    }
+
     func testProviderSSEErrorPayloadIsPreserved() throws {
         let error = try XCTUnwrap(parseProviderErrorPayload(
             #"{"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"upstream_error"}}"#
@@ -2423,6 +2440,58 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(session.uiState.lastError?.localizedDescription, expected)
         XCTAssertEqual(session.turnRecord(turnID: session.currentTurnID)?.failureMessage, expected)
         XCTAssertEqual(session.turnRecord(turnID: session.currentTurnID)?.roundCount, 3)
+    }
+
+    func testExportWithProviderPlaceholdersDeliversOneAttachmentInTheTurn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let name = "20261203-001829-198_s_r5_5.json"
+        let bytes = Data(#"{"qt":"s","reqID":5}"#.utf8)
+        try bytes.write(to: directory.appendingPathComponent(name))
+        try Data().write(to: directory.appendingPathComponent("other.json"))
+        let providerCentral = ModelProviderCentral()
+        await providerCentral.register(name: "mock", provider: ScriptedToolCallProvider(
+            toolName: "file",
+            arguments: [
+                "op": .string("export"), "uri": .string("host://search-capture/" + name),
+                "uris": .array([]), "name": .string(""), "archive": .bool(false),
+                "offset": .number(1), "limit": .number(20), "order": .string("name_desc"),
+                "scope": .string("host"), "pattern": .string(""), "content": .string(""), "target": .string("content")
+            ]
+        ))
+        let toolCentral = ToolCentral()
+        let registry = FileResourceRegistry(hostResources: [
+            .host(name: "search-capture", summary: "Recorded requests", rootURL: directory)
+        ])
+        await toolCentral.register(FileTool(registry: registry))
+        let agent = makeIsolatedAgent(
+            profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            toolCentral: toolCentral, providerCentral: providerCentral,
+            modelPolicy: ModelPolicy(primary: "mock/scripted-model"), sessionStorage: InMemorySessionStorage()
+        )
+        let session = await agent.createSession(title: "Single request")
+        defer {
+            try? ChatFile.removeFiles(for: session.id)
+        }
+        for await _ in session.sendMessage("Export the selected request") {
+            continue
+        }
+        let results = session.messages.flatMap(\.content).compactMap { part -> AIAgentMessage.ToolCallResult? in
+            guard case .toolResult(let result) = part else {
+                return nil
+            }
+            return result
+        }
+        XCTAssertEqual(session.turnRecord(turnID: session.currentTurnID)?.outcome, .answered)
+        XCTAssertEqual(results.count, 1)
+        let receipt = try XCTUnwrap(results.first)
+        XCTAssertFalse(receipt.isError, receipt.content)
+        let file = try XCTUnwrap(receipt.file)
+        XCTAssertEqual(file.name, name)
+        XCTAssertEqual(try Data(contentsOf: file.localURL()), bytes)
     }
 
     /// 真实工具返回 .error 而不 throw：事件和 wire 都必须保留结构化失败。

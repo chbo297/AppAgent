@@ -2,8 +2,8 @@
 //  AppAgentSettingsViewController.swift
 //  AppAgentUI
 //
-//  AppAgent 层级内的「设置」面板：配置一个大模型接口（baseURL + apiKey）。
-//  共用 OpenAI 模型目录，按模型与协议分行。获取列表时仅检测已选模型，支持手动测试全部。
+//  官方服务预设与自定义网关共享宿主的端点配置。探测、选用及排序在草稿中进行，
+//  保存成功后才将默认和备选模型应用到会话。
 //
 
 #if canImport(UIKit)
@@ -29,16 +29,17 @@ public final class AppAgentSettingsViewController: UIViewController {
     private struct ModelRow {
         var candidate: AppAgentModelCandidate
         var enabled: Bool
+        var supportsExplicitPromptCaching = false
         var probe: ProbeState = .untested
     }
 
-    // 工作态（编辑期间的可变副本；保存时组装回 AppAgentEndpointSettings）。
-    private var baseURL: String
-    private var apiKey: String
-    private var customHeaders: [String: String]
-    private var contextWindow: Int
-    private var maxTokens: Int
+    private var draft: AppAgentEndpointSettings
+    private var credentialBaseURL: String
+    private var service: AppAgentModelService
     private var modelRows: [ModelRow]
+    private var drafts: [AppAgentModelService: (AppAgentEndpointSettings, [ModelRow])] = [:]
+    private let servicePicker = AppAgentModelServicePicker()
+
     /// 探查 / 实测进行中，避免重复触发。
     private var isBusy = false
     private var probeGeneration = UUID()
@@ -49,9 +50,9 @@ public final class AppAgentSettingsViewController: UIViewController {
     var clearConfiguration: () -> Bool = AppAgentSettingsStore.clear
 
     // 网络依赖可替换，测试可以准确控制迟到结果，不访问真实接口。
-    var discoverModelCandidates: @Sendable (AppAgentEndpointSettings) async throws -> [AppAgentModelCandidate] = { settings in
+    var discoverModelCandidates: @Sendable (AppAgentEndpointSettings, [APIProtocol]) async throws -> [AppAgentModelCandidate] = { settings, protocols in
         try await AppAgentModelDiscovery.discoverCandidates(
-            baseURL: settings.baseURL, apiKey: settings.apiKey, customHeaders: settings.customHeaders
+            baseURL: settings.baseURL, apiKey: settings.apiKey, candidateProtocols: protocols, customHeaders: settings.customHeaders
         )
     }
     var probeModelAvailability: @Sendable (
@@ -65,59 +66,56 @@ public final class AppAgentSettingsViewController: UIViewController {
         )
     }
 
-    private let tableView = UITableView(frame: .zero, style: .grouped)
+    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let baseURLField = UITextField()
     private let apiKeyField = UITextField()
-    /// apiKey 输入框右侧的「探查接口」按钮。
-    private let apiKeyProbeButton = UIButton(type: .system)
+    private let probeButton = UIButton(type: .system)
     private let apiKeyVisibilityButton = UIButton(type: .system)
-    private let apiKeyControls = UIStackView()
 
     private enum Section: Int, CaseIterable {
         case endpoint, models, clear
     }
 
     public init(settings: AppAgentEndpointSettings = AppAgentSettingsStore.loadOrDefault()) {
-        baseURL = settings.baseURL
-        apiKey = settings.apiKey
-        customHeaders = settings.customHeaders
-        contextWindow = settings.contextWindow
-        maxTokens = settings.maxTokens
-        modelRows = settings.enabledModels.map {
-            ModelRow(
-                candidate: AppAgentModelCandidate(modelId: $0.modelId, apiProtocol: $0.apiProtocol),
-                enabled: true
-            )
+        service = .initial(for: settings)
+        draft = settings
+        credentialBaseURL = settings.baseURL
+        if settings == AppAgentEndpointSettings() {
+            draft.baseURL = service.baseURL
         }
+        modelRows = Self.rows(for: settings)
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
         let settings = AppAgentSettingsStore.loadOrDefault()
-        baseURL = settings.baseURL
-        apiKey = settings.apiKey
-        customHeaders = settings.customHeaders
-        contextWindow = settings.contextWindow
-        maxTokens = settings.maxTokens
-        modelRows = settings.enabledModels.map {
-            ModelRow(
-                candidate: AppAgentModelCandidate(modelId: $0.modelId, apiProtocol: $0.apiProtocol),
-                enabled: true
-            )
+        service = .initial(for: settings)
+        draft = settings
+        credentialBaseURL = settings.baseURL
+        if settings == AppAgentEndpointSettings() {
+            draft.baseURL = service.baseURL
         }
+        modelRows = Self.rows(for: settings)
         super.init(coder: coder)
+    }
+
+    private static func rows(for settings: AppAgentEndpointSettings) -> [ModelRow] {
+        settings.enabledModels.map {
+            ModelRow(candidate: .init(modelId: $0.modelId, apiProtocol: $0.apiProtocol),
+                     enabled: true, supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
+        }
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "AppAgent 设置"
+        title = "模型配置"
         view.backgroundColor = AppAgentAppearance.overlayBackground
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .cancel, target: self, action: #selector(didTapCancel)
+            title: "取消", style: .plain, target: self, action: #selector(didTapCancel)
         )
         navigationItem.rightBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .save, target: self, action: #selector(didTapSave)
+            title: "保存", style: .done, target: self, action: #selector(didTapSave)
         )
 
         tableView.frame = view.bounds
@@ -127,39 +125,76 @@ public final class AppAgentSettingsViewController: UIViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.allowsSelectionDuringEditing = true
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 56
+        tableView.sectionHeaderTopPadding = 0
+        servicePicker.onSelect = { [weak self] service in
+            self?.selectService(service)
+        }
+        tableView.tableHeaderView = servicePicker
         // 常驻编辑态：拖拽把手始终可见，勾选仍走点击。
         tableView.isEditing = true
         view.addSubview(tableView)
 
-        configureField(baseURLField, placeholder: "接口地址，如 https://.../v1", secure: false)
+        configureField(baseURLField, placeholder: "https://example.com/v1", secure: false)
         baseURLField.keyboardType = .URL
-        baseURLField.text = baseURL
+        baseURLField.text = draft.baseURL
         baseURLField.addTarget(self, action: #selector(baseURLChanged), for: .editingChanged)
+        baseURLField.addTarget(self, action: #selector(commitEndpointEdit), for: .editingDidEnd)
 
-        configureField(apiKeyField, placeholder: "在此填写你的 API Key", secure: true)
-        apiKeyField.text = apiKey
+        configureField(apiKeyField, placeholder: "输入 API Key", secure: true)
+        apiKeyField.text = draft.apiKey
         apiKeyField.addTarget(self, action: #selector(apiKeyChanged), for: .editingChanged)
 
-        // apiKey 右侧「探查接口」按钮（让位给它，关掉清除按钮）。
         apiKeyField.clearButtonMode = .never
-        let probeIcon = UIImage(systemName: "sparkle.magnifyingglass") ?? UIImage(systemName: "magnifyingglass")
-        apiKeyProbeButton.setImage(probeIcon, for: .normal)
-        apiKeyProbeButton.tintColor = AppAgentAppearance.accent
-        apiKeyProbeButton.accessibilityLabel = "获取列表并测试已选模型"
-        apiKeyProbeButton.frame = CGRect(x: 0, y: 0, width: 34, height: 26)
-        apiKeyProbeButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
+        var probe = UIButton.Configuration.tinted()
+        probe.title = "获取列表并测试已选模型"
+        probe.image = UIImage(systemName: "waveform.path.ecg")
+        probe.imagePadding = 8
+        probe.baseForegroundColor = AppAgentAppearance.accent
+        probe.cornerStyle = .medium
+        probeButton.configuration = probe
+        probeButton.accessibilityIdentifier = "appagent_discover_models"
+        probeButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
         apiKeyVisibilityButton.tintColor = AppAgentAppearance.accent
         apiKeyVisibilityButton.accessibilityIdentifier = "appagent_toggle_api_key_visibility"
         apiKeyVisibilityButton.addTarget(self, action: #selector(toggleAPIKeyVisibility), for: .touchUpInside)
         updateAPIKeyVisibility()
-        apiKeyControls.axis = .horizontal
-        apiKeyControls.distribution = .fillEqually
-        apiKeyControls.frame = CGRect(x: 0, y: 0, width: 76, height: 32)
-        apiKeyControls.addArrangedSubview(apiKeyVisibilityButton)
-        apiKeyControls.addArrangedSubview(apiKeyProbeButton)
-        apiKeyField.rightView = apiKeyControls
+        apiKeyVisibilityButton.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        apiKeyField.rightView = apiKeyVisibilityButton
         apiKeyField.rightViewMode = .always
+        servicePicker.render(service)
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = tableView.bounds.width
+        let size = servicePicker.systemLayoutSizeFitting(
+            CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        if servicePicker.frame.size != size {
+            servicePicker.frame.size = size
+            tableView.tableHeaderView = servicePicker
+        }
+    }
+
+    private func selectService(_ selected: AppAgentModelService) {
+        guard selected != service else {
+            return
+        }
+        view.endEditing(true)
+        invalidateProbe()
+        drafts[service] = (draft, modelRows)
+        service = selected
+        (draft, modelRows) = drafts[selected] ?? (.init(baseURL: selected.baseURL), [])
+        credentialBaseURL = draft.baseURL
+        baseURLField.text = draft.baseURL
+        apiKeyField.text = draft.apiKey
+        apiKeyField.isSecureTextEntry = true
+        updateAPIKeyVisibility()
+        servicePicker.render(selected)
+        tableView.reloadData()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -171,13 +206,16 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    deinit { probeTask?.cancel() }
+    deinit {
+        probeTask?.cancel()
+    }
 
     // MARK: - Helpers
 
     private func configureField(_ field: UITextField, placeholder: String, secure: Bool) {
         field.placeholder = placeholder
-        field.font = .systemFont(ofSize: 15)
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
         field.textColor = AppAgentAppearance.primaryText
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
@@ -197,16 +235,14 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func currentSettings() -> AppAgentEndpointSettings {
-        AppAgentEndpointSettings(
-            baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            apiKey: apiKey,
-            customHeaders: customHeaders,
-            enabledModels: modelRows.filter { $0.enabled }.map {
-                AppAgentModelRef(modelId: $0.candidate.modelId, apiProtocol: $0.candidate.apiProtocol)
-            },
-            contextWindow: contextWindow,
-            maxTokens: maxTokens
-        )
+        var settings = draft
+        settings.enabledModels = modelRows.filter {
+            $0.enabled
+        }.map {
+            AppAgentModelRef(modelId: $0.candidate.modelId, apiProtocol: $0.candidate.apiProtocol,
+                             supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
+        }
+        return settings
     }
 
     private func showAlert(_ title: String, _ message: String) {
@@ -230,14 +266,37 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     @objc private func baseURLChanged() {
         let value = baseURLField.text ?? ""
-        guard value != baseURL else { return }
-        baseURL = value
+        guard value != draft.baseURL else {
+            return
+        }
+        draft.baseURL = value
         invalidateProbe()
     }
+
+    @objc private func commitEndpointEdit() {
+        defer {
+            credentialBaseURL = draft.baseURL
+        }
+        guard let previous = URLComponents(string: credentialBaseURL), previous.host != nil else {
+            return
+        }
+        let next = URLComponents(string: draft.baseURL)
+        if previous.scheme?.lowercased() != next?.scheme?.lowercased()
+            || previous.host?.lowercased() != next?.host?.lowercased() || previous.port != next?.port {
+            draft.customHeaders = [:]
+            draft.apiKey = ""
+            apiKeyField.text = ""
+            apiKeyField.isSecureTextEntry = true
+            updateAPIKeyVisibility()
+        }
+    }
+
     @objc private func apiKeyChanged() {
         let value = apiKeyField.text ?? ""
-        guard value != apiKey else { return }
-        apiKey = value
+        guard value != draft.apiKey else {
+            return
+        }
+        draft.apiKey = value
         invalidateProbe()
     }
 
@@ -247,6 +306,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     @objc private func didTapSave() {
+        commitEndpointEdit()
         let settings = currentSettings().normalized
         guard settings.hasUsableBaseURL else {
             showAlert("接口地址无效", "请填写 HTTP(S) 接口根地址，不含账号、查询参数或片段。")
@@ -295,11 +355,11 @@ public final class AppAgentSettingsViewController: UIViewController {
             return
         }
         let settings = AppAgentEndpointSettings()
-        baseURL = settings.baseURL
-        apiKey = settings.apiKey
-        customHeaders = settings.customHeaders
-        contextWindow = settings.contextWindow
-        maxTokens = settings.maxTokens
+        drafts.removeAll()
+        service = .custom
+        servicePicker.render(service)
+        draft = settings
+        credentialBaseURL = ""
         modelRows = []
         baseURLField.text = ""
         apiKeyField.text = ""
@@ -312,14 +372,17 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     // MARK: - 探查接口 + 并行实测
 
-    /// apiKey 右侧放大镜：获取模型目录并检测已选模型。
-    @objc private func didTapProbe() { runProbe(refetchList: true) }
+    @objc private func didTapProbe() {
+        runProbe(refetchList: true)
+    }
 
-    /// 模型区头部按钮：列表为空时等同「探查接口」，否则只对现有条目重测可用性。
-    @objc private func didTapRetest() { runProbe(refetchList: modelRows.isEmpty) }
+    @objc private func didTapRetest() {
+        runProbe(refetchList: false)
+    }
 
     func runProbe(refetchList: Bool) {
         view.endEditing(true)
+        commitEndpointEdit()
         let settings = currentSettings().normalized
         guard settings.hasUsableBaseURL else {
             showAlert("接口地址无效", "请填写 HTTP(S) 接口根地址，不含账号、查询参数或片段。")
@@ -338,11 +401,12 @@ public final class AppAgentSettingsViewController: UIViewController {
         let generation = UUID()
         probeGeneration = generation
         let discover = discoverModelCandidates
+        let protocols = service.protocols
 
         probeTask = Task { @MainActor [weak self] in
             if refetchList {
                 do {
-                    let candidates = try await discover(settings)
+                    let candidates = try await discover(settings, protocols)
                     guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
                     self.cancelRowReorderIfNeeded()
                     self.mergeCandidates(candidates)
@@ -375,7 +439,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         if isViewLoaded { setBusy(false) }
     }
 
-    /// 逐项更新本次选择范围内的实测结果。
+    /// 并行实测所有条目：每个结果一回来就刷新对应行，逐个点亮绿/红点。
     private func testRows(
         settings: AppAgentEndpointSettings,
         generation: UUID,
@@ -425,17 +489,11 @@ public final class AppAgentSettingsViewController: UIViewController {
         tableView.reloadRows(at: [IndexPath(row: index, section: Section.models.rawValue)], with: .none)
     }
 
-    /// 忙碌态：apiKey 右侧按钮换成转圈，并同步模型区头部按钮的标题与禁用态。
     private func setBusy(_ busy: Bool) {
         isBusy = busy
-        if busy {
-            let spinner = UIActivityIndicatorView(style: .medium)
-            spinner.frame = CGRect(x: 0, y: 0, width: 34, height: 26)
-            spinner.startAnimating()
-            apiKeyField.rightView = spinner
-        } else {
-            apiKeyField.rightView = apiKeyControls
-        }
+        probeButton.isEnabled = !busy
+        probeButton.configuration?.showsActivityIndicator = busy
+        probeButton.configuration?.title = busy ? "正在检测…" : "获取列表并测试已选模型"
         cancelRowReorderIfNeeded()
         tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
     }
@@ -494,9 +552,9 @@ public final class AppAgentSettingsViewController: UIViewController {
             $0.autocorrectionType = .no
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        for proto in AppAgentModelDiscovery.defaultCandidateProtocols {
+        for proto in service.protocols {
             let action = UIAlertAction(
-                title: "添加（\(Self.protocolDisplayName(proto))）", style: .default
+                title: service == .custom ? "添加（\(Self.protocolDisplayName(proto))）" : "添加模型", style: .default
             ) { [weak self, weak alert] _ in
                 let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let self = self, let text = text, !text.isEmpty else { return }
@@ -524,46 +582,40 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
 
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
-        case .endpoint: return 2
+        case .endpoint: return service == .custom ? 3 : 2
         case .models: return modelRows.count + 1 // +1 = 手动添加
         case .clear: return 1
         }
     }
 
-    public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { 40 }
+    public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        Section(rawValue: section) == .clear ? 12 : UITableView.automaticDimension
+    }
 
     public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        let header = UIView()
+        let part = Section(rawValue: section)
+        guard part != .clear else {
+            return nil
+        }
+        let header = UIStackView()
+        header.isLayoutMarginsRelativeArrangement = true
+        header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 2, bottom: 8, trailing: 2)
+        header.alignment = .center
         let label = UILabel()
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
-        label.textColor = AppAgentAppearance.secondaryText
-        label.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20),
-            label.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -6)
-        ])
-
-        switch Section(rawValue: section)! {
-        case .endpoint:
-            label.text = "接口"
-        case .models:
-            label.text = "模型"
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = AppAgentAppearance.primaryText
+        label.accessibilityTraits = .header
+        label.numberOfLines = 0
+        label.text = part == .models ? "模型优先级" : "连接信息"
+        header.addArrangedSubview(label)
+        if part == .models && !modelRows.isEmpty {
             let button = UIButton(type: .system)
-            let idleTitle = modelRows.isEmpty ? "探查接口" : "测试全部"
-            button.setTitle(isBusy ? "探查中…" : idleTitle, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-            button.setTitleColor(AppAgentAppearance.accent, for: .normal)
+            button.setTitle("测试全部", for: .normal)
+            button.setContentHuggingPriority(.required, for: .horizontal)
             button.isEnabled = !isBusy
             button.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(button)
-            NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
-                button.centerYAnchor.constraint(equalTo: label.centerYAnchor)
-            ])
-        case .clear:
-            label.text = "清除配置"
+            header.addArrangedSubview(button)
         }
         return header
     }
@@ -571,24 +623,47 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .endpoint:
-            return "填写地址和 API Key 后，点放大镜获取列表并测试已选模型。"
+            switch service {
+            case .openAI: return "使用 OpenAI API Key 连接 api.openai.com。"
+            case .claude: return "使用 Anthropic Console 的 API Key，连接 api.anthropic.com。"
+            case .custom: return "支持 OneAPI 等兼容网关。"
+            }
         case .models:
-            return "按模型和协议分别显示文本和工具的实测结果。可点“测试全部”检测列表中的每一项。"
-        case .clear:
-            return "清除接口、密钥和模型配置，保留聊天记录与显示偏好。"
+            return modelRows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "勾选启用，拖动可调整回退顺序。"
+        case .clear: return nil
         }
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section)! {
         case .endpoint:
-            return fieldCell(indexPath.row == 0 ? baseURLField : apiKeyField,
-                             title: indexPath.row == 0 ? "接口地址" : "API Key")
+            if service == .custom && indexPath.row == 0 {
+                return fieldCell(baseURLField, title: "接口地址")
+            }
+            if indexPath.row == (service == .custom ? 1 : 0) {
+                return fieldCell(apiKeyField, title: "API Key")
+            }
+            let cell = UITableViewCell()
+            cell.selectionStyle = .none
+            cell.backgroundColor = AppAgentAppearance.inputBarBackground
+            cell.contentView.addSubview(probeButton)
+            probeButton.translatesAutoresizingMaskIntoConstraints = false
+            let margins = cell.contentView.layoutMarginsGuide
+            NSLayoutConstraint.activate([
+                probeButton.topAnchor.constraint(equalTo: margins.topAnchor),
+                probeButton.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
+                probeButton.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+                probeButton.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+                probeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            ])
+            return cell
         case .models:
             if indexPath.row == modelRows.count {
                 let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
                 cell.backgroundColor = AppAgentAppearance.inputBarBackground
-                cell.textLabel?.text = "＋ 手动添加模型"
+                cell.imageView?.image = UIImage(systemName: "plus.circle")
+                cell.imageView?.tintColor = AppAgentAppearance.accent
+                cell.textLabel?.text = "手动添加模型"
                 cell.textLabel?.textColor = AppAgentAppearance.accent
                 return cell
             }
@@ -601,10 +676,19 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             cell.textLabel?.textColor = AppAgentAppearance.primaryText
             cell.textLabel?.numberOfLines = 1
             cell.textLabel?.lineBreakMode = .byTruncatingMiddle
-            cell.detailTextLabel?.attributedText = Self.statusLine(for: row)
-            cell.detailTextLabel?.numberOfLines = 1
+            let priority: String?
+            if row.enabled {
+                priority = modelRows.firstIndex(where: \.enabled) == indexPath.row ? "默认" : "备选"
+            } else {
+                priority = nil
+            }
+            cell.detailTextLabel?.attributedText = Self.statusLine(for: row, priority: priority)
+            cell.detailTextLabel?.numberOfLines = 0
             cell.detailTextLabel?.lineBreakMode = .byTruncatingTail
-            cell.accessibilityLabel = "\(row.candidate.modelId)，\(Self.statusText(for: row))，\(row.enabled ? "已启用" : "未启用")"
+            cell.accessibilityLabel = [row.candidate.modelId, priority, Self.statusText(for: row),
+                                       row.enabled ? "已启用" : "未启用"].compactMap {
+                $0
+            }.joined(separator: "，")
             cell.showsReorderControl = true
             return cell
         case .clear:
@@ -618,12 +702,14 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     }
 
     /// 「● 协议 · 状态」一行：圆点用颜色表达实测结果。
-    private static func statusLine(for row: ModelRow) -> NSAttributedString {
+    private static func statusLine(for row: ModelRow, priority: String?) -> NSAttributedString {
         let line = NSMutableAttributedString(
             string: "● ", attributes: [.foregroundColor: statusColor(for: row.probe)]
         )
         line.append(NSAttributedString(
-            string: statusText(for: row), attributes: [.foregroundColor: AppAgentAppearance.secondaryText]
+            string: [priority, statusText(for: row)].compactMap {
+                $0
+            }.joined(separator: " · "), attributes: [.foregroundColor: AppAgentAppearance.secondaryText]
         ))
         return line
     }
@@ -668,8 +754,10 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
 
         let titleLabel = UILabel()
         titleLabel.text = title
-        titleLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        titleLabel.textColor = AppAgentAppearance.primaryText
+        titleLabel.font = .preferredFont(forTextStyle: .caption1)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.textColor = AppAgentAppearance.secondaryText
+        field.accessibilityLabel = title
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -678,13 +766,14 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         cell.contentView.addSubview(field)
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
-            titleLabel.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
-            field.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            titleLabel.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 12),
+            field.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             field.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
-            field.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 6),
+            field.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             field.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -6)
         ])
-        field.textAlignment = .right
+        field.textAlignment = .natural
         return cell
     }
 
@@ -700,7 +789,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             promptManualAdd(afterFailure: nil)
         } else {
             modelRows[indexPath.row].enabled.toggle()
-            tableView.reloadRows(at: [indexPath], with: .none)
+            tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
         }
     }
 
@@ -729,6 +818,9 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         let dest = min(destinationIndexPath.row, modelRows.count - 1)
         let moved = modelRows.remove(at: sourceIndexPath.row)
         modelRows.insert(moved, at: dest)
+        DispatchQueue.main.async { [weak self] in
+            self?.tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        }
     }
 
     // MARK: - UITextFieldDelegate

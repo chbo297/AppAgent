@@ -66,7 +66,7 @@ protocol AppAgentVoiceInputFeedbackProviding {
     func impact(reason: String)
 }
 
-/// 默认触觉反馈实现：UIImpactFeedbackGenerator，保留日志便于对照调试。
+/// 默认触觉反馈实现：UIImpactFeedbackGenerator。
 struct AppAgentVoiceInputHapticFeedback: AppAgentVoiceInputFeedbackProviding {
     let generator: UIImpactFeedbackGenerator
 
@@ -75,7 +75,6 @@ struct AppAgentVoiceInputHapticFeedback: AppAgentVoiceInputFeedbackProviding {
     }
 
     func impact(reason: String) {
-        print("[AppAgentVoiceInput] haptic impact reason=\(reason)")
         generator.prepare()
         generator.impactOccurred(intensity: 1)
     }
@@ -288,6 +287,15 @@ final class AppAgentVoiceInputCoordinator {
         finishCancel()
     }
 
+    /// 浮层整体隐藏时结束正在展示的语音面板，包括已停止录音的文字编辑态。
+    func dismissPanel() {
+        finalizeAction = nil
+        if recognitionTask != nil {
+            stopRecognition(reason: .cancelled)
+        }
+        finish()
+    }
+
     /// 宿主 API：外部更新实时识别文本（不改变手指当前选择的抬起行为）。
     func updateTranscript(_ text: String) {
         guard var state = renderState else { return }
@@ -391,7 +399,6 @@ final class AppAgentVoiceInputCoordinator {
 
     /// 误触收尾：不刷新松手区域、不再补一次震动（按下那一下已经震过），识别按取消停掉，面板立即关闭。
     private func finishInvalidShortPress() {
-        print("[AppAgentVoiceInput] invalid short press, dismiss without capture")
         finalizeAction = nil
         stopRecognition(reason: .cancelled)
         finish()
@@ -480,7 +487,6 @@ final class AppAgentVoiceInputCoordinator {
         state.releaseAction = nextAction
         renderState = state
         if previousAction != nextAction {
-            print("[AppAgentVoiceInput] selectedAction \(previousAction) -> \(nextAction), location=\(location)")
             feedback.impact(reason: selectionHapticReason(for: nextAction))
         }
         render()

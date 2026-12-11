@@ -117,6 +117,74 @@ final class CoreConcurrencyAuditTests: XCTestCase {
         }
     }
 
+#if canImport(UIKit)
+    @MainActor
+    func testSwitchingSessionsRestoresStopButtonAndKeepsBackgroundRunAlive() async throws {
+        let aGate = ReadySignal()
+        let aFinish = ReadySignal()
+        let backgroundWrite = expectation(description: "A updated its workspace while B was visible")
+        let bGate = ReadySignal()
+        let aEntered = expectation(description: "A is preparing")
+        let bEntered = expectation(description: "B is preparing")
+        let agent = makeIsolatedAgent(
+            profile: .init(autoPersist: false, registerBuiltInTools: false),
+            context: AIAgentContext(promptBuilders: [PromptBuilder("hold") { session in
+                if session.title == "A" {
+                    aEntered.fulfill()
+                    await aGate.wait()
+                    try? session.updateSlotState(["owner": "A"], slot: "map")
+                    backgroundWrite.fulfill()
+                    await aFinish.wait()
+                } else {
+                    bEntered.fulfill()
+                    await bGate.wait()
+                }
+                return nil
+            }])
+        )
+        let a = await agent.sessionManager.createSession(title: "A", provider: AuditReplyProvider(), modelId: "audit")
+        let b = await agent.sessionManager.createSession(title: "B", provider: AuditReplyProvider(), modelId: "audit")
+        let panel = AppAgentViewController()
+        panel.agent = agent
+        panel.switchSession(to: a.id)
+        panel.loadViewIfNeeded()
+        panel.sendMessage(text: "A")
+        await fulfillment(of: [aEntered], timeout: 3)
+        panel.switchSession(to: b.id)
+        panel.sendMessage(text: "B")
+        await fulfillment(of: [bEntered], timeout: 3)
+        panel.switchSession(to: a.id)
+        XCTAssertEqual(panel.inputBar.trailingAction, .stop)
+        panel.switchSession(to: b.id)
+        panel.stopCurrentRun()
+        XCTAssertTrue(a.isRunning)
+        XCTAssertFalse(b.isRunning)
+        await bGate.signal()
+        await aGate.signal()
+        await fulfillment(of: [backgroundWrite], timeout: 3)
+        XCTAssertTrue(panel.currentSession === b)
+        XCTAssertNil(b.slotState(slot: "map")["owner"])
+        panel.switchSession(to: a.id)
+        XCTAssertEqual(panel.inputBar.trailingAction, .stop)
+        await aFinish.signal()
+        for _ in 0..<300 {
+            if !a.isRunning, b.turnRecord(turnID: 1)?.isFinished == true, panel.inputBar.trailingAction == .plus {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(a.turnRecord(turnID: 1)?.outcome, .answered)
+        XCTAssertEqual(b.turnRecord(turnID: 1)?.outcome, .cancelled)
+        XCTAssertNil(b.slotState(slot: "map")["owner"])
+        XCTAssertEqual(panel.inputBar.trailingAction, .plus)
+        panel.switchSession(to: b.id)
+        panel.switchSession(to: a.id)
+        XCTAssertEqual(a.slotState(slot: "map")["owner"], "A")
+        XCTAssertEqual(panel.inputBar.trailingAction, .plus)
+        XCTAssertEqual(panel.chatMessages.last?.text, "complete")
+    }
+#endif
+
     func testCancellingSupersededOutputStreamDoesNotClearReplacementUI() async {
         let firstEntered = expectation(description: "First run is preparing")
         let secondEntered = expectation(description: "Replacement is preparing")

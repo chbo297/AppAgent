@@ -64,22 +64,28 @@ final class AppAgentActivityTimelineTests: XCTestCase {
     /// 进行中标题跟随动作；有过程的结束轮次保留入口，不显示耗时或轮数。
     func testHeaderTitleTracksRunningStateThenSummarises() {
         let startedAt = Date(timeIntervalSince1970: 100)
-        var timeline = AppAgentActivityTimeline(startedAt: startedAt, roundCount: 2)
+        var timeline = AppAgentActivityTimeline(startedAt: startedAt, roundCount: 1)
         timeline.appendThinking("分析")
-        XCTAssertEqual(timeline.headerTitle(), "思考中…")
+        XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 思考中…")
 
         timeline.startTool(id: "c1", name: "app_runtime_inspect", argumentsPreview: "")
-        XCTAssertEqual(timeline.headerTitle(), "执行 app_runtime_inspect…")
+        XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 执行 app_runtime_inspect…")
 
         timeline.finishTool(id: "c1", resultPreview: "ok")
-        XCTAssertEqual(timeline.headerTitle(), "已完成 app_runtime_inspect，继续思考…")
+        XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 已完成 app_runtime_inspect，继续处理…")
 
-        timeline.finish(at: startedAt.addingTimeInterval(3))
+        var nextRound = AIAgentTurnRecord(turnID: 1, startedAt: startedAt, stage: .requesting, roundCount: 2)
+        nextRound.requestStartedAt = startedAt.addingTimeInterval(12)
+        ChatMessageAssembler.apply(nextRound, to: &timeline)
+        XCTAssertEqual(timeline.headerTitle(now: startedAt.addingTimeInterval(15)),
+                       "第 2 轮 · 等待模型响应 · 已等 3 秒")
+
+        timeline.finish(at: startedAt.addingTimeInterval(18))
         XCTAssertFalse(timeline.isRunning)
         let title = timeline.headerTitle()
         XCTAssertEqual(title, "处理过程")
         XCTAssertEqual(timeline.roundCount, 2)
-        XCTAssertEqual(timeline.elapsed(), 3)
+        XCTAssertEqual(timeline.elapsed(), 18)
     }
 
     /// 摘要取最新一段思考的最后一行；没有思考时退化成工具名序列。
@@ -473,11 +479,11 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         var timeline = AppAgentActivityTimeline()
         timeline.setStage(.streaming)
         timeline.appendThinking("先看清楚这段代码在干什么")
-        XCTAssertEqual(timeline.headerTitle(), "思考中…")
+        XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 思考中…")
 
         let view = AppAgentActivityView()
         view.configure(with: timeline, expanded: false)
-        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "思考中…"))
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "第 1 轮 · 思考中…"))
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "• 思考"),
                        "收起后不许再出现第二个「思考」块")
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "先看清楚这段代码在干什么"))

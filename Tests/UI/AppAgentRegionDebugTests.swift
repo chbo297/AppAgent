@@ -150,15 +150,20 @@ final class AppAgentRegionDebugTests: XCTestCase {
         ) as? UILabel)
 
         controller.refreshOutlines()
-        XCTAssertEqual(coordinator.dragScrollView.displayHeight, 486.5, accuracy: 0.01)
-        XCTAssertEqual(label.text, "displayHeight: 486.5 pt")
+        let initialHeight = coordinator.dragScrollView.displayHeight
+        let geometry = try XCTUnwrap(AppAgentChatPanelGeometry(
+            bounds: CGRect(x: 0, y: 0, width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        ))
+        let scale = max(1, coordinator.dragScrollView.traitCollection.displayScale)
+        XCTAssertEqual(initialHeight, geometry.halfHeight, accuracy: 1 / scale)
+        XCTAssertEqual(label.text, String(format: "displayHeight: %.1f pt", Double(initialHeight)))
 
         // 使用非档位高度，防止读数误用 halfHeight 或固定面板 frame.height。
         coordinator.dragScrollView.scroll(toDisplayHeight: 537.3, animated: false)
         controller.refreshOutlines()
         let actualHeight = coordinator.dragScrollView.displayHeight
         // BODragScroll 可按像素对齐；读数应跟随实际值，而不是传入的目标值。
-        let scale = max(1, coordinator.dragScrollView.traitCollection.displayScale)
         XCTAssertEqual(actualHeight, 537.3, accuracy: 1 / scale)
         XCTAssertEqual(label.text, String(format: "displayHeight: %.1f pt", Double(actualHeight)))
 

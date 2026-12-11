@@ -61,7 +61,7 @@ AISession (单次对话)
 
 AgentUI (@MainActor，UIKit 公开入口，start 返回隐藏)
   ├── agent / session      只读绑定；try setSession 校验同 Agent 的精确 active 顶层实例
-  ├── show / hide          整套 UI 含小球；setShowMode 不自动唤起隐藏 UI
+  ├── show / hide          整套 UI 含小球；setDisplayState 不自动唤起隐藏 UI
   └── workspace            AgentWorkspaceUI（只读；默认 H5，可选 configure(host:)）
 ```
 
@@ -119,7 +119,7 @@ device_info, host_info, load_tools, app_ui, app_runtime_inspect, screenshot, wor
 `app_runtime_inspect`（内存对象读取、类/方法反射、view_set / invoke，debug 组）、`app_hotfix`、`app_web_inspect`。
 两个运行时工具共用一个 `RuntimeInspectProvider`。`ui_hierarchy` / `view_tree` / `view_info` 两边都有，呈现不同：
 `app_ui` 按产品说页面名、用途和控件文字，类名只在页面没有任何说明时兜底；`app_runtime_inspect` 给类名并附页面说明
-（`HostInspectionContext.presentation`）。页面名和用途由宿主经 `HostPageCatalog.describer` 提供。
+（`HostInspectionContext.perspective`）。页面名和用途由宿主经 `HostPageCatalog.describer` 提供。
 其余 op 只属于一边，调错工具直接报错。协议与默认实现都在 `Core/HostCapability/`。
 H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注册。
 
@@ -148,7 +148,7 @@ H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注�
 
 ### Skills
 - `SkillsManager` actor: 先扫描 metadata，再按需加载 markdown 和 linked resources
-- 普通请求携带有预算的技能摘要，模型按名称 `load`，更多条目可用 `catalog/list` 查询。`session.sendMessage(_:attachments:skillName:)` 把用户选中的正文带入本轮首个请求。
+- 内置输入栏直接发送草稿，由模型按需选择技能。普通请求携带有预算的技能摘要，模型按名称 `load`，更多条目可用 `catalog/list` 查询。宿主自定义界面可用 `session.sendMessage(_:attachments:skillName:)` 把指定技能的正文带入本轮首个请求。
 
 ### Provider
 - `AnthropicProvider`: 内置实现，支持 Anthropic Messages、OpenAI Chat Completions 与 Responses。SSE 流式统一走 `URLSession.bytes`（最低 iOS 15 / macOS 12）。
@@ -217,7 +217,7 @@ AGENTS.md 只留**跨模块、违反就出事**的约定和导航。下面每份
   绑定 / 界面显示 / 面板展开 / 工作区展开 / App active 只记在 `AISession.uiBinding`（由 `AppAgentViewController` 唯一写入），
   别处不另存副本。→ `docs/Workspace.md`「会话与界面的状态」
 - **会话创建归 Core**：启动准备与默认选中归 Core，UI 不提供 newSession；`ui.session` 只读，`setSession` 必须是同 Agent 的精确 active 顶层实例。
-  `hide` 不停 run / 删数据，隐藏时改 ShowMode 不唤起；工作区开关只管 UI。→ `docs/UICustomization.md`
+  `hide` 不停 run / 删数据，隐藏时改 DisplayState 不唤起；工作区开关只管 UI。→ `docs/UICustomization.md`
 - **wire 层（`AIAgentMessage`）≠ 展示层（`ChatMessage`）**，归属只认 Core 打的 `turnID`，不靠位置猜；
   组装入口只有 `ChatMessageAssembler.assemble(...)` 一个。→ `docs/UILayer.md`
 - **跨重建的 UI 状态（行高、展开态、过程阅读位置）只能挂在稳定身份上**（`turnID` + role，

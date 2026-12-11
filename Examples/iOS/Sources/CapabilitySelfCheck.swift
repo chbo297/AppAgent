@@ -123,7 +123,7 @@ enum CapabilitySelfCheck {
                     return (false, message)
                 case .text(let text):
                     return (true, text)
-                case .json, .image:
+                case .json, .image, .file:
                     return (true, out.stringValue)
                 }
             } catch {
@@ -1154,6 +1154,9 @@ enum CapabilitySelfCheck {
         // screenshot 取代了原来的 vision_analyze：agent 真正需要的是「看自己现在长什么样」，
         // 而不是「分析一张宿主注入的外部图片」。
         let shot = ScreenshotTool()
+        for (target, passed, detail) in await checkPresentedScreenshot(session: session) {
+            rec.record("screenshot \(target) includes presented secondary window", ok: passed, detail: detail)
+        }
         // 默认内联给模型看：走 Tool.Output.image，两种协议的 mapper 各自转成多模态 block
         let inlineShot = await withBudget { () async throws -> Tool.Output in
             try await shot.execute(arguments: ["maxWidth": .number(512)], session: session)
@@ -1210,6 +1213,62 @@ enum CapabilitySelfCheck {
     // MARK: - 安全模型：op 级分级 + 只读边界
 
     /// 纯判定，不执行任何工具 —— 锁住「同一个工具里读和写不同级」这条约定。
+    @MainActor
+    private static func checkPresentedScreenshot(session: AISession) async -> [(String, Bool, String)] {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { scene in
+            scene as? UIWindowScene
+        }
+        guard let scene = scenes.first(where: { scene in
+            scene.activationState == .foregroundActive
+        }) else {
+            return [("app/screen", false, "no active scene")]
+        }
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        root.view.backgroundColor = .red
+        window.rootViewController = root
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 10)
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+        let modal = UIViewController()
+        modal.view.backgroundColor = .green
+        modal.modalPresentationStyle = .fullScreen
+        await withCheckedContinuation { done in
+            root.present(modal, animated: false) {
+                done.resume()
+            }
+        }
+        var results: [(String, Bool, String)] = []
+        let path = DefaultRuntimeInspectProvider.addressablePath(of: window, context: .init())
+        for target in ["app", "screen", "window"] {
+            var arguments: [String: JSONValue] = [
+                "target": .string(target == "window" ? "app" : target), "maxWidth": .number(128)
+            ]
+            if target == "window" {
+                guard let path else {
+                    results.append((target, false, "no window handle"))
+                    continue
+                }
+                arguments["path"] = .string(path)
+            }
+            let output = try? await ScreenshotTool().execute(arguments: arguments, session: session)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            if let data = output?.images.first?.data, let image = UIImage(data: data)?.cgImage,
+               let crop = image.cropping(to: CGRect(x: image.width / 2, y: image.height / 2, width: 1, height: 1)) {
+                pixel.withUnsafeMutableBytes { bytes in
+                    let cg = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                       bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    cg?.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+            }
+            results.append((target, pixel[1] > 180 && pixel[0] < 80 && pixel[2] < 80, "\(pixel)"))
+        }
+        return results
+    }
+
     private static func checkSafetyModel(_ rec: Recorder) {
         rec.section("op 级安全分级")
 
@@ -1428,6 +1487,8 @@ final class SelfCheckDecisionResponder: DecisionResponder, @unchecked Sendable {
                 if pending { Self.sawPendingDecision = true }
             }
             return await MainActor.run { Self.outcome }
+        case .reminder:
+            return .deny
         case .clarification(_, let choices):
             // 冒充用户点了第一个选项；开放式提问就给一句固定回答。
             return .answer(choices.first ?? "自检自动回答")

@@ -27,6 +27,75 @@ import Foundation
 /// provider 的 `onTermination` → URLSession 任务取消，不会留下白烧 token 的连接。
 enum StreamIdleGuard {
 
+    /// One instance per model request, inherited by the provider task.
+    /// Wire activity is diagnostic. Only parsed events and actual argument fragments extend the deadline.
+    final class Activity: Sendable {
+        @TaskLocal static var current: Activity?
+
+        struct Snapshot: Sendable {
+            let startedAt = Date()
+            var networkStarted = false
+            var firstContentAt: Date?
+            var firstLineAt: Date?
+            var lineCount = 0
+            var argumentFragments = 0
+            var lastLineAt: Date?
+            var lastArgumentsAt: Date?
+            var lastEventAt: Date?
+            var isFinished = false
+
+            func idle(at now: Date) -> TimeInterval {
+                now.timeIntervalSince(max(lastEventAt ?? startedAt, lastArgumentsAt ?? startedAt))
+            }
+
+            func deadlineInterval(idleLimit: TimeInterval) -> TimeInterval {
+                guard networkStarted else {
+                    return idleLimit
+                }
+                let firstContentLimit = max(idleLimit, min(90, 4 * idleLimit))
+                guard let firstContentAt else {
+                    return firstContentLimit
+                }
+                // A slow first content event can be followed by another buffered tool delta.
+                let measuredLatency = firstContentAt.timeIntervalSince(startedAt)
+                return min(firstContentLimit, max(idleLimit, 2 * measuredLatency))
+            }
+
+            var diagnostic: String {
+                func timestamp(_ date: Date?) -> String {
+                    guard let date else {
+                        return "none"
+                    }
+                    return String(format: "%.3f", date.timeIntervalSince1970)
+                }
+                return "firstSSELine=\(timestamp(firstLineAt)) lines=\(lineCount) argumentFragments=\(argumentFragments) lastSSELine=\(timestamp(lastLineAt)) lastArguments=\(timestamp(lastArgumentsAt)) lastEvent=\(timestamp(lastEventAt))"
+            }
+        }
+
+        let state = Locked(wrappedValue: Snapshot())
+
+        func receivedLine() {
+            state.mutate {
+                let now = Date()
+                $0.firstLineAt = $0.firstLineAt ?? now
+                $0.lineCount += 1
+                $0.lastLineAt = now
+            }
+        }
+
+        func receivedArguments(_ fragment: String) {
+            guard !fragment.isEmpty else {
+                return
+            }
+            state.mutate {
+                $0.argumentFragments += 1
+                let now = Date()
+                $0.firstContentAt = $0.firstContentAt ?? now
+                $0.lastArgumentsAt = now
+            }
+        }
+    }
+
     /// 包一层空闲看门狗。
     ///
     /// - Parameters:
@@ -37,17 +106,22 @@ enum StreamIdleGuard {
     static func wrap<Element: Sendable>(
         _ upstream: AsyncThrowingStream<Element, Error>,
         idleLimit: TimeInterval,
+        activity: Activity = Activity(),
         onStall: @escaping @Sendable (TimeInterval) -> Void = { _ in }
     ) -> AsyncThrowingStream<Element, Error> {
         guard idleLimit > 0 else { return upstream }
 
         let (downstream, continuation) = AsyncThrowingStream<Element, Error>.makePair()
-        let state = Locked(wrappedValue: Progress(lastElementAt: Date()))
+        let state = activity.state
 
         let relay = Task {
             do {
                 for try await element in upstream {
-                    state.mutate { $0.lastElementAt = Date() }
+                    state.mutate {
+                        let now = Date()
+                        $0.firstContentAt = $0.firstContentAt ?? now
+                        $0.lastEventAt = now
+                    }
                     continuation.yield(element)
                 }
                 state.mutate { $0.isFinished = true }
@@ -67,8 +141,10 @@ enum StreamIdleGuard {
                 let snapshot = state.wrappedValue
                 // 正常收尾与判定卡死可能同时发生；已收尾就闭嘴，别记一条假的卡死日志。
                 guard !snapshot.isFinished else { return }
-                let idle = Date().timeIntervalSince(snapshot.lastElementAt)
-                guard idle >= idleLimit else { continue }
+                let idle = snapshot.idle(at: Date())
+                guard idle >= snapshot.deadlineInterval(idleLimit: idleLimit) else {
+                    continue
+                }
                 onStall(idle)
                 // 只 finish，不在这里 cancel：finish 会触发下面的 onTermination，
                 // 由它统一收中继任务。反过来先 cancel 的话，中继抛出的 CancellationError
@@ -85,8 +161,4 @@ enum StreamIdleGuard {
         return downstream
     }
 
-    private struct Progress: Sendable {
-        var lastElementAt: Date
-        var isFinished = false
-    }
 }

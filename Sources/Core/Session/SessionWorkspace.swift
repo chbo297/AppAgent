@@ -22,6 +22,23 @@ public enum SessionChatPanel: String, Codable, Sendable, CaseIterable {
 /// 里面全是文本：文件内容、页面状态、插槽状态 SDK 都不解析，格式由写的人和读的人自己约定。
 public struct SessionWorkspace: Codable, Sendable, Equatable {
 
+    /// 浮动开关停靠的物理边，以及沿该边从左或从上算起的比例。
+    public struct TogglePosition: Codable, Sendable, Equatable {
+        public enum Edge: String, Codable, Sendable {
+            case left, right, top, bottom
+        }
+
+        public let edge: Edge
+        public let fraction: Double
+
+        public init(edge: Edge, fraction: Double) {
+            self.edge = edge
+            self.fraction = min(1, max(0, fraction))
+        }
+    }
+
+    public var togglePosition: TogglePosition?
+
     /// H5 层：模型写的页面文件，和页面自己存的状态。
     public struct H5: Codable, Sendable, Equatable {
         public var isShown: Bool
@@ -81,7 +98,7 @@ public struct SessionWorkspace: Codable, Sendable, Equatable {
     /// 有没有可显示的东西：H5 层显示且有入口文件，或有显示中的插槽。都没有时顶栏不出工作区开关，
     /// 页面也不挂出来（否则只剩一张空白底板盖住 App）。
     public var hasContent: Bool {
-        (h5.isShown && h5.files["index.html"] != nil) || shownSlot != nil
+        (h5.isShown && !(h5.files["index.html"] ?? "").isEmpty) || shownSlot != nil
     }
 }
 

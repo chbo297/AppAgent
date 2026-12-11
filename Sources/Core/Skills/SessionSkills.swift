@@ -88,7 +88,7 @@ extension SkillsManager {
         var summary = "Local skill index (name — when to use it)"
         let overflow = "\nMore skills available via skill(op: list)."
         var hasEntries = false
-        for skill in listSkills() where skill.modelInvocable {
+        for skill in listSkills() where skill.modelInvocable && skill.listedInRequestIndex {
             let description = skill.description.prefix(180).split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let line = "\n- \(skill.name) — \(description)"
             if summary.utf8.count + line.utf8.count + overflow.utf8.count > maxBytes {

@@ -25,7 +25,10 @@ denial. SDK approval does not override read-only mode or operation authorization
 
 ## Screenshot artifacts
 
-`screenshot` returns an inline image by default. With `save_as_file: true`:
+`screenshot` returns an inline JPEG by default, with no SDK approval for any scope.
+For `target: "app"` (default), scope selects a window/view, not a pixel boundary.
+Mixed App/SDK views, blur and backdrop pixels are allowed. With `save_as_file: true`,
+the PNG is saved in the existing target-based directory:
 
 | Scope | Directory under the app's Documents |
 |---|---|
@@ -36,9 +39,11 @@ SDK/all artifacts remain protected from later host-only `file` calls on
 `host://` resources. The normal `AppAgent/files` workspace and host screenshots remain usable.
 Saving a screenshot is a mutation; an inline screenshot is a read.
 
-Limited scopes reject mixed-ownership subtrees and backdrop effects rather than
-return potentially mixed pixels. Choose an isolated subtree. Even `all` captures
-one target, not a composite of every window.
+`target: "workspace"` captures this session's visible workspace; `target: "screen"`
+composes visible windows in the bound active scene. Neither composite target saves
+files. Screenshot cancellation, scene selection, dimensions/encoding and storage
+checks remain; special restrictions use the host's explicit `toolExecutionGate`.
+This exception does not widen runtime inspection, hotfix or file permissions.
 
 See [Tools](Tools.md#host-inspection-boundary) for scene binding, custom provider
 responsibilities, storage restrictions and the in-process boundary limitations.

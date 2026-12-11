@@ -2,7 +2,7 @@ import Foundation
 
 /// Copies only historical data. System prompts, tools, grants and providers are deliberately absent.
 enum SessionHistoryMerge {
-    static func merge(_ sources: [SessionSnapshot]) throws
+    static func merge(_ sources: [SessionSnapshot], into sessionID: String) throws
         -> (messages: [AIAgentMessage], records: [AIAgentTurnRecord]) {
         var messages: [AIAgentMessage] = []
         var records: [AIAgentTurnRecord] = []
@@ -38,7 +38,7 @@ enum SessionHistoryMerge {
                     }
                     turn = legacyTurn!
                 }
-                let content: [AIAgentMessage.Content] = message.content.map {
+                let content: [AIAgentMessage.Content] = try message.content.map {
                     switch $0 {
                     case .text(let text):
                         return .text(text)
@@ -57,6 +57,7 @@ enum SessionHistoryMerge {
                                 content: result.content,
                                 sourceAttachmentID: result.sourceAttachmentID,
                                 images: result.images,
+                                file: try result.file?.copy(to: sessionID),
                                 isError: result.isError
                             )
                         )
@@ -93,6 +94,10 @@ enum SessionHistoryMerge {
                 }
                 var copy = record
                 copy.turnID = mapTurn(record.turnID)
+                if copy.workspacePresentation != nil {
+                    // A merge may include both an original session and a previous copy of it.
+                    copy.runID = UUID()
+                }
                 records.append(copy)
             }
         }

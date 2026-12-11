@@ -47,11 +47,25 @@ public final class SessionUIState: @unchecked Sendable {
     /// `onChange` 在「本轮走到哪一步 / 哪一步失败了」变化时带的 key。
     public static let runStageKey = "runStage"
 
+    static let runEndedKey = "runEnded"
+
+    func notifyChange(_ key: String) {
+        dispatchCallback(onChange, key: key)
+    }
+
     public static let runActivityKey = "runActivity"
 
     private let lock = ReadersWriterLock()
 
     // MARK: - Built-in State (backing)
+
+    private var _chatContentRevision: UInt64 = 0
+
+    var chatContentRevision: UInt64 {
+        lock.read {
+            _chatContentRevision
+        }
+    }
 
     private var _isStreaming: Bool = false
     private var _streamingText: String = ""
@@ -159,6 +173,7 @@ public final class SessionUIState: @unchecked Sendable {
                 return nil
             }
             _activityTurnID = turnID
+            _chatContentRevision &+= 1
             _runActivities[turnID] = SessionRunActivity(runID: runID, turnID: turnID, startedAt: startedAt)
             return _onChange
         }
@@ -187,6 +202,7 @@ public final class SessionUIState: @unchecked Sendable {
             } else {
                 activity.events.append(.init(value: event, date: Date()))
             }
+            _chatContentRevision &+= 1
             _runActivities[turnID] = activity
             return _onChange
         }
@@ -198,6 +214,7 @@ public final class SessionUIState: @unchecked Sendable {
             guard _activityRunID == runID, _activityTurnID == turnID else {
                 return nil
             }
+            _chatContentRevision &+= 1
             _runActivities[turnID]?.events.removeSubrange(_attemptEventCount...)
             return _onChange
         }
@@ -219,6 +236,9 @@ public final class SessionUIState: @unchecked Sendable {
         lock.writeSync {
             _activityRunID = nil
             _activityTurnID = nil
+            if !_runActivities.isEmpty {
+                _chatContentRevision &+= 1
+            }
             _runActivities = [:]
             _attemptEventCount = 0
         }
@@ -234,6 +254,7 @@ public final class SessionUIState: @unchecked Sendable {
 
     func appendStreamingText(_ delta: String) {
         let callback = lock.writeSync { () -> ChangeHandler? in
+            _chatContentRevision &+= 1
             _streamingText += delta
             return _onChange
         }
@@ -241,7 +262,12 @@ public final class SessionUIState: @unchecked Sendable {
     }
 
     func resetStreamingText() {
-        lock.writeSync { _streamingText = "" }
+        lock.writeSync {
+            if !_streamingText.isEmpty {
+                _streamingText = ""
+                _chatContentRevision &+= 1
+            }
+        }
     }
 
     func appendReasoningText(_ delta: String) {
@@ -269,9 +295,11 @@ public final class SessionUIState: @unchecked Sendable {
     // MARK: - Run Stage Updates（internal，由 LLMExecutor 打点）
 
     /// 推进到某一阶段。开新一轮（`.preparing`）时顺手清掉上一轮的失败阶段。
-    func setRunStage(_ stage: AIAgentRunStage?) {
+    func setRunStage(_ stage: AIAgentRunStage?, newRequest: Bool = false) {
         let callback = lock.writeSync { () -> ChangeHandler? in
-            guard _runStage != stage else { return nil }
+            guard _runStage != stage || newRequest else {
+                return nil
+            }
             _runStage = stage
             if stage == .preparing { _failedStage = nil }
             return _onChange

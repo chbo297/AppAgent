@@ -5,8 +5,8 @@
 
 ### 挂载形态只有一种：独占一个穿透 window
 
-宿主接 UI 的唯一入口是 `@MainActor AgentUI`：`try await AgentUI.start(in:showMode:)` 返回隐藏的 UI，
-默认 Agent 与初始 Session 由 Core 准备；`show/hide` 控制包括小球在内的整套 UI，`setShowMode` 在隐藏时只记下次模式。
+宿主接 UI 的唯一入口是 `@MainActor AgentUI`：`try await AgentUI.start(in:displayState:)` 返回隐藏的 UI，
+默认 Agent 与初始 Session 由 Core 准备；`show/hide` 控制包括小球在内的整套 UI，`setDisplayState` 在隐藏时只记下次模式。
 公开绑定与定制契约见 `UICustomization.md`。内部建一个 `AppAgentWindow`（`windowLevel = .normal + 1`、
 命中自己返回 nil 所以空白处穿透），并把 `AppAgentViewController` 装成这个 window 的 rootViewController。
 窗内没有独立的「悬浮球」视图——那颗球就是**收起态的输入栏**（`AppAgentInputBar.isCollapsed`，宽度收到
@@ -16,7 +16,7 @@
 **长按小球的快捷操作（Quick actions）**：收起态整颗球、展开态左侧按钮从 `touchesBegan` 开始按满
 `AppAgentInputBar.defaultQuickActionsPressDuration`（默认 0.7 秒，宿主 App 经 `ui.quickActionsPressDuration` 修改），先触觉反馈，再当帧显示背景与文字，只有 0.16 秒轻微回弹。
 UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立则 pan 失败，松手不再重复点按。
-`AppAgentQuickActionsPressGestureRecognizer` 不另设计时器，只补按下/结束反馈与 DEBUG 实际耗时日志。
+`AppAgentQuickActionsPressGestureRecognizer` 在触摸开始和结束时更新按钮的按压反馈。
 第 0 项与原按钮融合为一行，只额外显示无尾箭头（chevron）；收起态靠行最左端，展开态靠行最右端，行为沿用展开/收起。
 所有菜单行固定56pt（沿用 `AppAgentInputBarMetrics.menuButtonSide`），无额外入口时两行面板含上下留白共124pt。
 原圆形按钮两种状态的真实边界均56×56pt、贴底，圆环图形保持24pt，中心位置不变；其他按钮仍40pt。
@@ -38,7 +38,7 @@ UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立�
 输入栏不画边框，轮廓只靠外阴影；菜单显示期间圆环去掉底色只留描边。只缩放图标图层，不改变按钮 frame/命中区。遵循系统减少动态效果设置。
 
 对话面板和会话工作区都放在会话容器 `AppAgentSessionContainerView` 里（铺满，在输入栏之下，工作区在面板之下）。
-输入栏收成小球时只有对话面板容器按收起进度淡出（`AppAgentChatPanelContainerLayout.panelAlpha`），工作区不随之收起；
+输入栏收成小球时，对话面板淡出，工作区撤下并停用交互。
 面板跟随输入栏宽度、透明度和键盘位移只作用在 `AppAgentChatPanelContainerView` 上。见 `docs/Workspace.md`「界面层级」。
 面板宽度 = 输入栏静止展开宽度 + 两侧 12pt（最多到窗口宽）：宽屏输入栏有最大宽度时面板随之封顶，peek 紧凑框与输入栏等宽；
 只跟静止展开宽度走，拖窄 / 收起手势不改面板尺寸（否则逐帧重测列表行高），旋转、分屏时才变。
@@ -52,7 +52,7 @@ UIKit 长按与 `inputBarPan` 互斥：先拖动则长按失败，长按成立�
 
 仓库内部的 `AppAgentFailureDemoViewController`（报错演示页）确实把聊天 VC 当子 VC 嵌了一层——那是
 AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主集成路径；它必须
-`registersDecisionPresenter = false`，否则两块面板会同时 attach 到 `AppAgentDecisionPresenter.shared`，抢着展示同一个请求。
+`registersDecisionCardController = false`，否则两块面板会同时 attach 到 `AppAgentDecisionCardController.shared`，抢着展示同一个请求。
 
 ### 展示状态上报：宿主怎么知道自己被挡住了
 
@@ -68,7 +68,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   可见区外面——决策卡片踩过）。用例 `testPresentationStateReportsInputBarAndChatPanelAreas`
   就锁这一条，换成容器立刻失败。
 - **发射点有四个，少一个就漏报**：`applyInputBarFrame`（输入栏 / 面板容器 / 键盘）、
-  `AppAgentChatPanelView.onViewportChanged`（**竖向拖拽拉高不经过输入栏那条路**）、
+  `BODragScroll.didBecomeIdleAtDisplayHeight`（面板竖向移动停稳后报告最终遮挡，Workspace 只同步网页布局）、
   侧栏 / 语音浮层 / 决策卡片的显隐、`AgentUI.show()/hide()`。
 - **去重只比几何与显隐**，`reason` / `animation` 不参与：同一份画面不许报两次。
 - **`opacity` 必须逐级乘祖先 alpha**：面板淡出写在**容器**上，只看 viewport 自己的 alpha 会
@@ -93,7 +93,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **每轮结束的重建不许把人拽回底部**：`listView.setMessages(_:forceScrollToBottom:)` 默认只在「本来就贴着底」时滚；只有换会话 / 首次装载 / 灌样例对话传 `true`。
 - **流消费 Task 必须认会话**：`sendMessage` 先 `currentStreamTask?.cancel()`，Task 内每个事件前 `guard !Task.isCancelled, currentSessionId == boundSessionId`，流断掉后的补收尾也过同一道闸——否则切走再切回来时旧 Task 会把上一个会话的时间线写到新列表上。
 - **工具失败只看 `ToolCallResult.isError`**，不嗅 `Error:` 前缀：那串文案是给模型看的，工具正常返回的正文（比如读出来的日志）也可能这么开头。
-- **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，但 UI 不再展示耗时和轮数。
+- **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，运行中标题显示模型轮数与当前动作。等待模型时用本次请求的起始时间按秒更新，已结束的标题不显示耗时和轮数。
 - **过程区刷新只走一条路径**：`runActivityKey` 通知经 `scheduleRunActivityRefresh` 合并，首个立即刷新、其后至多每 100 ms 一次；
   事件流只为 `.notice`（不发 runActivity 通知）催刷新。不要在事件流里对思考 / 工具事件再刷一遍：每次刷新都会重建时间线并重测行高。
 - **过程内容属于 Session，不属于 UI 消费者**：Core 在 `SessionUIState.runActivities` 按 turnID 保存临时 reasoning/工具内容；新 run 不清旧轮，重试只丢当前尝试，清历史时清空。`reloadFromSession` 按 turnID + startedAt 合并，切会话/重绑从所属 Session 重建，不用 VC 缓存补数据。wire 最终结果和 turnRecord 仍决定阶段/终局；reasoning 不跨重启持久化。
@@ -107,7 +107,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - `AppAgentActivityTranscript` 只负责展示格式；不要在 `ChatMessageAssembler` 中提前截断工具错误和输出。工具预算仍由 Core 管，展示层不做二次裁剪。
 - `AppAgentActivityView` 保留运行中阶段图标；无失败的完成轮隐藏阶段条。有终局失败或工具失败时保留失败阶段与标题，点摘要或错误图标经同一条 `onToggle` → 列表高度重算链路展开过程；终局错误正文已经在最终结果区展示，过程区不得重复渲染。工具条目自身的失败结果仍属于真实过程明细，可以在展开后查看。
 - 运行中默认展开，结束默认收起；显式选择由 `expandedActivityTurnIDs` / `collapsedActivityTurnIDs` 保存，阶段重建和终止事件均尊重用户选择。切换会话时清空。
-- 当次运行的最新 assistant 回复按「半屏有效列表区域 + 用户消息尾部仍可见」决定初始留白，内容顶对齐、空白留在下方；外层几何未就绪时先用 fallback，首次真实几何到达后接管。内容增长沿既有阶梯策略单调增加，当前连续阅读期间不因几何变化、成功、失败或折叠缩高。重新进入聊天、切回会话、页面重建或显式刷新展示时，已结束的尾回复恢复实际内容高度，仍在运行的回复保留已分配高度。`reloadFromSession` 默认代表重新浏览；运行通知 / 终局事件调用时必须显式传 `preservingReplyHeight: true`。用户消息始终按实际高度。
+- 当次运行的最新 assistant 回复按「半屏有效列表区域 + 用户消息尾部仍可见」决定初始留白，内容顶对齐、空白留在下方；外层几何未就绪时先用 fallback，首次真实几何到达后接管。内容增长沿既有阶梯策略单调增加，当前连续阅读期间不因几何变化、成功、失败或折叠缩高。同会话收起时保留绑定，重新展开先检查消息、轮次和实时输出版本；内容相同就保留现有行与滚动位置。切回会话、内容变化后重新浏览或显式刷新时，已结束的尾回复恢复实际内容高度，仍在运行的回复保留已分配高度。`reloadFromSession` 默认代表重新浏览；运行通知 / 终局事件调用时必须显式传 `preservingReplyHeight: true`。用户消息始终按实际高度。
 - **跨重建的行状态一律挂在稳定身份上，身份由有意义的字段生成**：`ChatRowIdentity` =
   `turn(turnID:role:)`。`turnID` 由 Core 分配并随快照落盘，一轮里「用户气泡 / agent 回复」用 `role`
   区分，所以这两项就唯一确定一行。**不能用 `ChatMessage.id`**（每次组装都是新 UUID）。
@@ -167,7 +167,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   resize 收窄时高度随宽度从多行线性回到单行（`expandedHeight(forWidth:context:)`），与输入区淡出同步，
   收成胶囊时不跳变。
 - **面板跟着让位**：`AppAgentChatPanelGeometry.inputBarHeight` 进入 `listBottomInset`、peek 高度和 peek 紧凑框高度，
-  长高的输入栏不盖住最后一条消息，peek 的拖拽条也不被挡。
+  长高的输入栏仍能盖住最小态面板，展开时列表底部为输入栏留出空间。
 - **文字区没有任何内边距**：`textContainerInset` 为 0、`lineFragmentPadding` 为 0，文字区高度贴合文字并在
   输入区里垂直居中；输入区左右已有按钮间距，不再额外留白。滚动时下一行不会从边距露出半截；点文字区外的
   空白由 `hitTest` 转交给文字区。
@@ -183,18 +183,13 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **无草稿 + loop 运行中 → `.stop`**：同一个蓝圆 + 白色 `stop.fill`（配上圆底就是「外圆内方」），语音按钮照常可用；
 - **其余 → `.plus`**：原来的加号。
 
+- 点发送直接提交当前文字和附件，技能由模型按需加载。空输入框未获得焦点时可长按说话，获得焦点后显示「发消息...」，长按使用系统文本编辑手势。
 - **形态只由派生决定**：点击统一走 `trailingActionTapped` 按当前形态分发，外面不要再判一遍草稿。
   `hasDraftText` 会 trim 空白（纯空格不给发送按钮，否则是个点了没反应的死按钮）；语音长按的
   `canBeginVoiceInput` 仍按「空白也算已输入」判，两者刻意不同。
-- **运行状态由宿主写入，inputBar 不自己猜**：`setRunActive(_:)`。`AppAgentViewController.isAgentRunActive`
-  的口径是「执行器手上还有活」——`session.isRunning`，加上「当前轮记录还没终局」兜住任务已摘、记录未关的那一小段；
-  并在 `reloadFromSession` / 每次 `uiState` 通知 / 发送后 / 流关闭后各同步一次。**流关闭（`for await` 结束）
-  发生在 executor `clearRunTask` 之后**，那是「已经不在跑了」最可靠的一刻，少了这次同步按钮会卡在停止态。
-- **按过停止就不再邀请第二次**：`stoppedRunTurn`（会话 id + turnID）记下用户已经停过这一轮。executor 可能还卡在
-  工具里没走到取消检查点、`turnRecord` 也就还没关，但按钮必须立刻切回加号；新一轮 turnID 一变自然失效。
-- **发送即打断**：运行中发新内容（打字发送或语音转文字）默认先取消上一轮。`LLMExecutor.run` 自己也会取消上一个
-  任务，但 UI 侧显式 `session.cancel()` 一次，上一轮才会明确记成 `.cancelled`（界面「（已停止）」），
-  而不是等兜底补一个 `runEndedWithoutResult`。同一会话重跑不占新并发额度（`RunGovernor.canAdmit` 的 `isAlreadyRunning`）。
+- 输入栏绑定当前会话执行器的 `activeRunID`。切回会话先绑定观察者并立即读取快照，活动结束时 Core 在终局写入、任务释放后通知 UI。
+- 停止只取消按钮所代表的 run。执行器同步清除该 run 的身份，迟到的停止操作不能取消后续任务。气泡从对应的 turnRecord 显示终局。
+- 在同一会话发送新消息会打断上一轮并复用并发额度。在另一个会话发送消息时，各自的执行器独立运行。
 - **撞并行上限要弹窗，不许静默 return**：上限 9（`RunGovernor(limit: 9)`，只算 `delegationDepth == 0`
   的顶层会话；`delegate_task` 派出去的子会话完全豁免）。撞线时 `sendMessage` 在任何乐观 UI 之前就阻断，
   弹 `makeConcurrencyLimitAlert(runningCount:)` 告诉用户「已经有几个在运行」，**草稿留在输入栏**
@@ -340,61 +335,13 @@ BOUIKit 0.2.0 起还提供几何层：`bo_setFrame` / `bo_setBounds` / `bo_setCe
 
 其余 frame 写入点**不必**逐个包：它们多数已在更粗粒度上短路（`AppAgentChatPanelView.applyLayout` 的 `guard layout != appliedLayout`、容器与 `AppAgentInputBar.setInputBarFrame` 的 `isApproximatelyEqual`、`applyTableViewFrame` 的自带判等），剩下的只在 `layoutSubviews` 里跑一次，包一层只是噪音。
 
-### 宿主底部预留高度：只在 peek 让出，展开时随面板回到安全区
+### 对话面板从输入栏向上展开
 
-内部 `AppAgentViewController.hostReservedBottomHeight` 表示宿主底部控件（如地图首页 tab 栏）占用、要求 SDK
-让出的高度。它**不是安全区**：系统底部安全区由 SDK 自己避让，本值叠加在安全区之上，命名上刻意不带
-inset / safeArea。
+输入栏先根据宿主预留高度、键盘或附件面板确定底边。对话面板以同一底边为锚点。最小态的裁切区域与输入栏重合，内容和阴影隐藏，输入栏上方的拖拽提示保持可见。半屏态将内容顶边移到输入栏顶边与顶部安全区下沿的中点；全屏态对齐顶部安全区下沿。键盘与附件输入期间也可切换这三个档位。拖动期间内容和手柄保持不透明。输入栏停在默认底部时，半屏和全屏的消息列表随面板铺至窗口底边，消息可从输入栏后方滚入底部安全区。输入栏抬高或贴键盘时，面板底边与输入栏对齐。
 
-- **取值协议（宿主提供、SDK 拉取）**：值来自 `AppAgentUIDelegate.appAgentHostReservedBottomHeight()`，
-  设置 `ui.delegate` 时取一次；宿主页面切换、底部遮挡变化后调用
-  `ui.invalidateHostReservedBottomHeight()`，SDK 重新取值，有变化才重排。SDK 不感知具体页面。
-- **配套页面展开时不让出**：`ui.navigationAccessory.isActive == true` 或 SDK 独立工作区开关 active 表示配套页面盖在宿主页面上，
-  `effectiveHostReservedBottomHeight` 取 0，输入栏回到安全区位置；收起后自动恢复缓存值，宿主不必为此改返回值。
-- **变化时 0.2 秒过渡**：生效值变了（上面两种情况）就走 `relayoutForHostReservedBottomChange`，在一个
-  `UIView.animate(0.2, .curveEaseInOut)` 块里重排。输入栏 frame、面板容器、peek 展示高度都在块内写入，一起移动；
-  首帧前或没有 window 时只标记布局。
-- **旋转时保持停靠档位**：旋转、安全区和宿主预留高度变化时，BODragScroll 在尺寸回调中提出要保留的展示高度。
-  静止在 peek、half 或 full 时，SDK 返回该档位在新几何下的高度；两档之间继续使用实时高度。
-  每次 `sizeFor` 都按当前画布尺寸和宿主布局参数计算吸附点、展示高度及嵌入面板的 `CGSize`；旋转时 `firstLayout` 为 false。
-  嵌入面板尺寸改变后，消息列表也按新视口布局，即使收起档的展示高度恰好没有变化。
+宿主在 `AppAgentUIDelegate.appAgentHostReservedBottomHeight()` 中返回系统安全区之外的额外预留高度，页面切换后调用 `invalidateHostReservedBottomHeight()` 刷新。宿主配套页面或 SDK 工作区展开期间预留高度归零。输入栏的位置独立于对话面板档位。
 
-- **peek**：展开态输入栏按此抬高；面板几何把这段加进 `peekHeight`，紧凑框与抬高后的输入栏对齐。
-- **peek → half 过渡**：输入栏实际让出量 = 预留高度 × 面板 `compactProgress`（`hostReservedBottomLift`），
-  随面板底部延伸同步降为 0。面板发布新展示高度时经 `onViewportChanged` 在同一帧重排输入栏，
-  因此与面板共用 BODragScroll 的动画上下文。
-- **half / full**：面板铺到屏幕底部，输入栏按安全区落位，与没有预留高度时一致。
-- **键盘**：输入栏贴键盘，不叠加预留高度；`chatPanelKeyboardLift` 以「含此刻让出量的静止位置」为基准，
-  所以键盘弹起时在 peek 也能保持紧凑框与输入栏对齐。收起态胶囊与拖动边界不受影响。
-- **触摸穿透**：面板在 peek 仍铺到屏幕底部，输入栏下方那段是透明的。预留高度超过 1 像素时，
-  `AppAgentChatPanelView.point(inside:)` 对 viewport 下沿以下一律返回 false，BODragScroll 据此放行，
-  宿主底部控件照常可点可滑；预留为 0（只有系统安全区）时保持原样由面板承接。
-
-面板 bounds 不再随预留高度变矮，几何只多了一个静态的 peek 增量，不随动画逐帧变化，和上面键盘不许改展示高度
-的约束不冲突。面板四角在任何展示高度都保持圆角（展开 20、收起过渡插值到输入栏的 16）。用例
-`testHostReservedBottomHeightLiftsInputBarOnlyAtPeekAndNotKeyboardOrCollapsedFrame`、
-`testHostReservedBottomHeightOnlyRaisesPeekAndKeepsHalfDetent`。
-
-文字或附件输入期间，对话面板只保留 peek 和 half 两个吸附点。进入输入态时保留当前展示高度。BODragScroll 用最后一档设置物理滚动上界，如果面板高于半屏，先限制松手目标，到达半屏时再移除全屏档，避免 UIKit 立即压低面板。键盘和附件互切继续使用两档，结束输入恢复三档。
-
-### 键盘顶起：只把容器整体上移，面板几何一概不动
-
-**键盘的动画参数要整份拿过来用**：`AppAgentKeyboardObserver.Animation` 同时带 `duration` 和
-`options`（曲线）。只用 duration 配 `UIView.animate(withDuration:)` 会落到 `.curveEaseInOut`，
-而系统键盘用的是私有曲线（`UIView.AnimationCurve` 常量 7）—— 同时长不同速，看起来就是 inputBar 与
-键盘「一起出发、中途分开、最后又汇合」。曲线原始值要左移 16 位才是 `AnimationOptions`。
-
-**键盘逐帧避让通过移动整个 ChatPanel 容器完成。** 各档高度由窗口几何计算。输入态切换时更新可用档位，
-键盘高度变化时更新 `AppAgentChatPanelContainerView` 的 frame（`applyChatPanelContainerLayout` 把 `view.bounds` 按 `keyboardLift`
-偏移后交给 `AppAgentChatPanelContainerLayout`）。宿主接线只剩一句（`handleKeyboardHeightChange`）：在键盘自己的
-`UIView.animate(withDuration: duration)` 块里调 `layoutInputBar(reason: .keyboard)`，inputBar 与容器在同一条
-动画上下文里一起上移。
-
-**走过的弯路别再回头**：曾经把 `keyboardLift` 从 `maximumDisplayHeight` 里扣掉、再在键盘动画块内 clamp 一次
-展示高度（为了让面板顶部停在顶部安全区下沿）。代价是键盘每次抬起都要动展示高度，而展示高度由
-`dragScrollView.contentOffset` 承载，链路上任何一次 scrollView frame 写入都会把在飞的 `bounds.origin` 隐式动画
-夹掉，实测始终有一次闪动（改成判等写 frame 也没治住）。geometry 的 `keyboardLift` 参数与 coordinator 的
-`clampDisplayHeightToMaximumHeight()` 因此整体删除。
+`AppAgentChatPanelContainerView` 把固定尺寸的滚动画布平移到输入栏底边，协调器使用画布坐标中的顶部安全区计算三个档位。停靠时在新几何中保留业务档位，拖动途中沿用实时展示高度。键盘动画使用系统通知给出的时长与曲线，输入栏、画布和面板内容在同一动画上下文中更新。
 
 **派生写入一律直接提交、继承调用方的动画上下文**。三条硬约定（都是实测踩出来的，别再回头加 trick）：
 
@@ -402,4 +349,4 @@ inset / safeArea。
 - **裁切与圆角用 `clipsToBounds` + `layer.cornerRadius`，不用 `layer.mask`**。`layer.mask` 拿不到 UIKit 动画块的隐式动画（实测 `animationKeys()` 恒空，`CATransaction.setDisableActions(false)` 也救不了），而它又是唯一的裁切者；手工给 mask 补 `CABasicAnimation` 能治全屏那次跳动，但 `path` 那条会在半屏高度制造「内容重绘半截闪白」。面板背景同理改成 `layer.backgroundColor` + `cornerRadius`、**不设 `shadowPath`**（让 UIKit 从 layer 形状自己推，形状变化才跟着 frame 一起动）。面板四角始终同半径，只用一个 `cornerRadius`，`AppAgentChatPanelShapePath` 因此整个删掉了。
 - **列表不做「高度冻结 + 按锚点平移」的中间态**。`updateVisibleArea` 直接写 tableView 高度，然后在「原来贴底」时 `scrollToBottom(animated: false)`；顺序不能反——视口变矮会把贴底的 offset 极限推高，落点必须在高度写入之后才算得对。曾经为此加过裁切容器 + 冻结高度 + 位移 + 收尾复位的一整套，结果它和 viewport 的裁切各走一条时间线，反而更跳。
 
-`Tests/UI/AppAgentChatPanelGeometryTests.swift` 锁住三条：键盘抬起既不改面板高度也不改展示高度；容器随键盘整体上移；viewport 用 `clipsToBounds` + 圆角而不是 mask 裁切。
+`Tests/UI/AppAgentChatPanelGeometryTests.swift` 锁住三条：三个档位相对输入栏和顶部安全区的位置、键盘出现与收起后的停靠位置，以及 viewport 的裁切与圆角。

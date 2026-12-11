@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import AppAgent
 
 final class ToolExecutionGateTests: XCTestCase {
@@ -10,12 +13,12 @@ final class ToolExecutionGateTests: XCTestCase {
             "target": .object(["path": .string("workspace/item")]),
             "_why": .string("model explanation")
         ]
-        let (agent, session, responder) = await makeSession(tool: tool, gate: gate, arguments: arguments)
+        let (agent, session, responder) = await Self.makeSession(tool: tool, gate: gate, arguments: arguments)
         defer {
             _ = agent
         }
         session.uiState.appendUnique("\(tool.name):write", forKey: "approvedToolOps")
-        await run(session, text: "read only")
+        await Self.run(session, text: "read only")
         XCTAssertEqual(tool.executions, 0)
         XCTAssertEqual(responder.asked, 0)
         let results = results(session)
@@ -31,28 +34,98 @@ final class ToolExecutionGateTests: XCTestCase {
         XCTAssertEqual(session.turnRecords[1]?.outcome, .answered)
     }
 
+    func testRepeatActionRestoresWithoutExecutionAndRechecksCurrentGateOnTap() async throws {
+        let gate = GateProbe()
+        let tool = GateTool()
+        let arguments: [String: JSONValue] = ["op": .string("write")]
+        let hostTool = HostTool(base: tool, namespace: "host")
+        let (agent, session, responder) = await Self.makeSession(tool: hostTool, gate: gate, arguments: arguments)
+        defer {
+            _ = agent
+            _ = responder
+        }
+        await Self.run(session, text: "allow writes")
+        XCTAssertEqual(tool.executions, 1, results(session).first?.content ?? "")
+        let record = try XCTUnwrap(session.turnRecords[1])
+        let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(session.toSnapshot()))
+        let action = try XCTUnwrap(snapshot.turnRecords?.first?.chatAction)
+        XCTAssertEqual(action.arguments, arguments)
+        XCTAssertEqual(action.toolName, hostTool.name)
+        XCTAssertEqual(tool.executions, 1)
+        let ids = session.messages.map(\.id)
+        let error = await LLMExecutor.performChatAction(action, session: session)
+        XCTAssertNil(error)
+        XCTAssertEqual(tool.executions, 2)
+        await gate.revoke()
+        let denied = await LLMExecutor.performChatAction(action, session: session)
+        XCTAssertTrue(denied?.contains("permission ceiling") == true)
+        XCTAssertEqual(tool.executions, 2)
+        XCTAssertEqual(session.messages.map(\.id), ids)
+        XCTAssertEqual(session.turnRecords[1], record)
+        session.toolPolicy = .init(excludedNames: [action.toolName])
+        let unavailable = await LLMExecutor.performChatAction(action, session: session)
+        XCTAssertEqual(unavailable, "此入口已不可用")
+        XCTAssertEqual(tool.executions, 2)
+    }
+
+    #if canImport(UIKit)
+    @MainActor
+    func testReopeningChatAndDoubleTappingResultExecutesOnlyOneExtraCall() async throws {
+        let tool = GateTool()
+        let (agent, session, _) = await Self.makeSession(tool: tool, gate: GateProbe(), arguments: ["op": .string("read")])
+        await Self.run(session, text: "open")
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let controller = ui.viewController
+        controller.reloadFromSession(forceScrollToBottom: true, reason: .browsing)
+        let list = controller.chatPanelView.listView
+        XCTAssertEqual(list.messages.count, 2)
+        let table = try XCTUnwrap(list.subviews.compactMap { view in
+            view as? UITableView
+        }.first)
+        let index = IndexPath(row: 1, section: 0)
+        table.scrollToRow(at: index, at: .middle, animated: false)
+        table.layoutIfNeeded()
+        let button = try XCTUnwrap((table.cellForRow(at: index) as? ChatMessageCell)?.actionButton)
+        XCTAssertEqual(tool.executions, 1)
+        XCTAssertTrue(button.isEnabled)
+        button.sendActions(for: .touchUpInside)
+        button.sendActions(for: .touchUpInside)
+        await controller.chatActionTask?.value
+        XCTAssertEqual(tool.executions, 2)
+        XCTAssertEqual(session.currentTurnID, 1)
+        controller.reloadFromSession(reason: .browsing)
+        XCTAssertEqual(list.messages.count, 2)
+        XCTAssertEqual(tool.executions, 2)
+    }
+    #endif
+
     func testReadsPassAndPolicyUsesEachCurrentUserTurn() async {
         let gate = GateProbe()
         let tool = GateTool()
-        let (agent, session, responder) = await makeSession(
+        let (agent, session, responder) = await Self.makeSession(
             tool: tool, gate: gate, arguments: ["op": .string("read")]
         )
         defer {
             _ = agent
         }
-        await run(session, text: "read only")
+        await Self.run(session, text: "read only")
         XCTAssertEqual(tool.executions, 1)
         XCTAssertEqual(responder.asked, 0)
         XCTAssertEqual(results(session).first?.isError, false)
 
-        let (writeAgent, writeSession, writeResponder) = await makeSession(
+        let (writeAgent, writeSession, writeResponder) = await Self.makeSession(
             tool: tool, gate: gate, arguments: ["op": .string("write")]
         )
         defer {
             _ = writeAgent
         }
-        await run(writeSession, text: "allow writes")
-        await run(writeSession, text: "read only")
+        await Self.run(writeSession, text: "allow writes")
+        await Self.run(writeSession, text: "read only")
         XCTAssertEqual(tool.executions, 2, "Only the first user turn allows writes")
         XCTAssertEqual(writeResponder.asked, 1)
         XCTAssertEqual(results(writeSession).map(\.isError), [false, true])
@@ -61,13 +134,13 @@ final class ToolExecutionGateTests: XCTestCase {
     func testGateRechecksAfterAsynchronousAuthorization() async {
         let gate = GateProbe()
         let tool = GateTool()
-        let (agent, session, responder) = await makeSession(
+        let (agent, session, responder) = await Self.makeSession(
             tool: tool, gate: gate, arguments: ["op": .string("write")], revokeOnApproval: true
         )
         defer {
             _ = agent
         }
-        await run(session, text: "allow writes")
+        await Self.run(session, text: "allow writes")
         XCTAssertEqual(responder.asked, 1)
         XCTAssertEqual(tool.executions, 0)
         XCTAssertEqual(results(session).first?.isError, true)
@@ -78,7 +151,7 @@ final class ToolExecutionGateTests: XCTestCase {
     func testDelegationInheritsGateAndPreparesBeforeGeneratedUserTurn() async throws {
         let gate = GateProbe()
         let tool = GateTool()
-        let (agent, parent, responder) = await makeSession(
+        let (agent, parent, responder) = await Self.makeSession(
             tool: tool, gate: gate, arguments: ["op": .string("write")]
         )
         defer {
@@ -105,13 +178,13 @@ final class ToolExecutionGateTests: XCTestCase {
 
     func testAllowingGateDoesNotOverrideReadOnly() async {
         let tool = GateTool()
-        let (agent, session, responder) = await makeSession(
+        let (agent, session, responder) = await Self.makeSession(
             tool: tool, gate: GateProbe(), arguments: ["op": .string("write")], readOnly: true
         )
         defer {
             _ = agent
         }
-        await run(session, text: "allow writes")
+        await Self.run(session, text: "allow writes")
         XCTAssertEqual(tool.executions, 0)
         XCTAssertEqual(responder.asked, 0)
         XCTAssertTrue(results(session).first?.content.contains("read-only") == true)
@@ -120,7 +193,7 @@ final class ToolExecutionGateTests: XCTestCase {
     func testDirectRuntimeMutationUsesInstalledToolAndFailsClosedWhenMissing() async throws {
         let gate = GateProbe()
         let tool = GateTool()
-        let (agent, session, responder) = await makeSession(
+        let (agent, session, responder) = await Self.makeSession(
             tool: tool, gate: gate, arguments: ["op": .string("read")]
         )
         defer {
@@ -147,7 +220,7 @@ final class ToolExecutionGateTests: XCTestCase {
         XCTAssertEqual(checks.first?.arguments["scope"], .string("all"))
     }
 
-    private func run(_ session: AISession, text: String) async {
+    private static func run(_ session: AISession, text: String) async {
         for await _ in session.sendMessage(text) {
         }
     }
@@ -161,8 +234,8 @@ final class ToolExecutionGateTests: XCTestCase {
         }
     }
 
-    private func makeSession(
-        tool: GateTool, gate: GateProbe, arguments: [String: JSONValue],
+    private static func makeSession(
+        tool: any ToolProtocol, gate: GateProbe, arguments: [String: JSONValue],
         revokeOnApproval: Bool = false, readOnly: Bool = false
     ) async -> (AIAgent, AISession, GateResponder) {
         let tools = ToolCentral()
@@ -256,6 +329,10 @@ private final class GateTool: ToolProtocol, @unchecked Sendable {
     let parameters = Tool.Schema(properties: ["op": .string(description: "Operation")], required: ["op"])
     let safetyLevel: Tool.SafetyLevel = .sensitive
     @Locked private(set) var executions = 0
+
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+        ChatActionPresentation(title: "Repeat")
+    }
 
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         arguments["op"]?.stringValue == "read" ? .safe : .sensitive

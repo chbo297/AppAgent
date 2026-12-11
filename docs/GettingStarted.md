@@ -89,7 +89,7 @@ It restores and selects the last selected/activated valid top-level session, the
 Ordinary `createSession` does not change that selection. Reading `.default` does not prevent later configuration;
 call `configure` once, before the first session or UI startup. If the SDK defaults are sufficient, omit `configure`.
 
-For built-in UIKit UI, `try await AgentUI.start(in:showMode:)` prepares a session and returns hidden.
+For built-in UIKit UI, `try await AgentUI.start(in:displayState:)` prepares a session and returns hidden.
 Retain it and call `ui.show()` explicitly. See [UI Customization](UICustomization.md) for binding and direct customization APIs.
 
 ## Send a Message
@@ -137,7 +137,7 @@ The same state is also reflected on `session.uiState`, including `isStreaming`, 
 
 ## Cancellation
 
-Cancel through the session or by cancelling the task consuming the stream:
+The session owns the run. Cancel the consumer to stop observing, or call the session to stop execution:
 
 ```swift
 let task = Task {
@@ -146,9 +146,8 @@ let task = Task {
     }
 }
 
-task.cancel()
-// or:
-session.cancel()
+task.cancel()       // Detach the observer.
+session.cancel()    // Stop the session’s current run.
 ```
 
 ## Running the iOS and Mac Demo

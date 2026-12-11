@@ -3,6 +3,25 @@ import XCTest
 
 #if canImport(AVFoundation)
 final class TextToSpeechCancellationTests: XCTestCase {
+    func testMissingLanguageUsesTheLanguageOfTheText() {
+        let chinese = String(repeating: "现在开始地图与验收。", count: 3)
+        XCTAssertTrue(TextToSpeechTool.speechLanguage(for: chinese, requested: nil).hasPrefix("zh"))
+        XCTAssertTrue(TextToSpeechTool.speechLanguage(for: "Read this sentence aloud.", requested: " ").hasPrefix("en"))
+        XCTAssertEqual(TextToSpeechTool.speechLanguage(for: chinese, requested: "zh-TW"), "zh-TW")
+    }
+
+    func testInvalidRepeatCountsAndOversizedRepeatedTextAreRejectedBeforePlayback() async throws {
+        let session = AISession(id: "invalid-speech-repetitions")
+        let tool = TextToSpeechTool()
+        for count: JSONValue in [.number(0), .number(-1), .number(1.5), .string("3"), .number(4001), .number(3000)] {
+            let result = try await tool.execute(arguments: ["text": .string("Hi"), "repeat_count": count], session: session)
+            guard case .error = result else {
+                XCTFail("Expected invalid repetition request to fail before playback")
+                continue
+            }
+        }
+    }
+
     func testAlreadyCancelledTaskDoesNotReportSpeechSuccess() async {
         let completed = expectation(description: "Cancelled speech terminates promptly")
         let task = Task {
