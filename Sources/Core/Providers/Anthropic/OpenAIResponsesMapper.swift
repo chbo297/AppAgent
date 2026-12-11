@@ -64,6 +64,7 @@ enum OpenAIResponsesMapper {
                     "type": "function",
                     "name": tool.name,
                     "description": tool.description,
+                    "strict": false, // Responses otherwise promotes optional fields to required.
                     "parameters": ToolSchemaMapper.inputSchema(tool.parameters)
                 ])
             }

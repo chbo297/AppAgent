@@ -321,6 +321,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- OpenAI Responses 保留工具的可选参数，避免模型补填无关字段并使业务写入失败。
 - 对话面板不再显示运行时事实帧（`--- CONTEXT BEGIN/END ---`）：它排在本轮用户消息之前，
   组装时曾落进上一轮（尤其是被打断、没有回复的那一轮）被当成 agent 正文。现按 `messageType == .context` 跳过。
 - 设置页探查 / 实测结果回来刷新模型列表时，若用户正在拖拽排序，先结束这次拖拽再刷新，

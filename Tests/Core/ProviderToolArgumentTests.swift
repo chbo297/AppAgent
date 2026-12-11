@@ -2,6 +2,29 @@ import XCTest
 @testable import AppAgent
 
 final class ProviderToolArgumentTests: XCTestCase {
+    func testResponsesToolPreservesOptionalArguments() throws {
+        let tool = ToolWithOptionalArgument()
+        let definition = try XCTUnwrap(OpenAIResponsesMapper.toTools([.content(tool)]).first)
+        let parameters = try XCTUnwrap(definition["parameters"] as? [String: Any])
+        let properties = try XCTUnwrap(parameters["properties"] as? [String: Any])
+
+        XCTAssertEqual(definition["strict"] as? Bool, false)
+        XCTAssertEqual(parameters["required"] as? [String], ["name"])
+        XCTAssertEqual(Set(properties.keys), ["name", "note"])
+    }
+
+    private struct ToolWithOptionalArgument: ToolProtocol {
+        let name = "test_optional_argument"
+        let group = "test"
+        let description = "Test a required name and optional note."
+        let parameters = Tool.Schema(properties: ["name": .string(), "note": .string()], required: ["name"])
+        let safetyLevel = Tool.SafetyLevel.safe
+
+        func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+            .text("")
+        }
+    }
+
     func testChatCompletionsRejectsMalformedArgumentsAtomically() throws {
         for raw in ["{", "[]", "null"] {
             var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
