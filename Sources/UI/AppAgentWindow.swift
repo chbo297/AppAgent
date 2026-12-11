@@ -25,8 +25,7 @@ protocol AgentUIWindow: AnyObject, Sendable {
 /// A full-screen passthrough window. Only subviews that handle touches
 /// receive interaction; taps on empty areas pass through to the window below.
 ///
-/// 穿透由 BOUIKit 的 `bo_skipsSelfInHitTest` 实现：window 与 rootViewController.view
-/// 命中自己时都返回 nil，触摸落到下层窗口；命中任意子视图时照常响应。
+/// BOUIKit 让根视图的空白区域穿透，窗口再过滤 UIKit 的全屏容器命中。
 final class AppAgentWindow: UIWindow, AgentUIWindow {
     func configureForAgentUI() {
         backgroundColor = .clear
@@ -48,10 +47,21 @@ final class AppAgentWindow: UIWindow, AgentUIWindow {
 
     override var rootViewController: UIViewController? {
         didSet {
-            // window 自身与根视图都不接触摸，只让业务子视图响应。
-            bo_skipsSelfInHitTest = true
             rootViewController?.view.bo_skipsSelfInHitTest = true
         }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event), hit !== self,
+              let controller = rootViewController, let root = controller.viewIfLoaded else {
+            return nil
+        }
+        // UIKit owns the backdrop and tap-to-dismiss behavior while a modal is presented.
+        if controller.presentedViewController != nil {
+            return hit
+        }
+        // UIKit may return a full-screen transition container after the root view passes.
+        return hit !== root && hit.isDescendant(of: root) ? hit : nil
     }
 }
 

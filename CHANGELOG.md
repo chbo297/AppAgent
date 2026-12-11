@@ -350,6 +350,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- 修复部分 iPad 上 AppAgent 透明浮层拦截宿主触摸的问题。助手的可交互区域和弹窗继续由浮层处理。
 - OpenAI Responses 保留工具的可选参数，避免模型补填无关字段并使业务写入失败。
 - 截取刚显示的视图时，若 UIKit 首次未能绘制，会在屏幕更新后对同一视图再试一次，支持带毛玻璃的页面。
 - 修正真机回归用例对沙盒路径、资源目录、聊天面板、页面安全区域和回放失败状态的预期。网页和毛玻璃截图用例等待首次布局或显示提交完成。
