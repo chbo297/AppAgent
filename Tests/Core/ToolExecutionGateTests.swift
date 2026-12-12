@@ -49,7 +49,9 @@ final class ToolExecutionGateTests: XCTestCase {
         let record = try XCTUnwrap(session.turnRecords[1])
         let snapshot = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(session.toSnapshot()))
         let action = try XCTUnwrap(snapshot.turnRecords?.first?.chatAction)
-        XCTAssertEqual(action.arguments, arguments)
+        var expectedReplay = arguments
+        expectedReplay["target"] = .string("executed")
+        XCTAssertEqual(action.arguments, expectedReplay)
         XCTAssertEqual(action.toolName, hostTool.name)
         XCTAssertEqual(tool.executions, 1)
         let ids = session.messages.map(\.id)
@@ -74,6 +76,8 @@ final class ToolExecutionGateTests: XCTestCase {
         let tool = GateTool()
         let (agent, session, _) = await Self.makeSession(tool: tool, gate: GateProbe(), arguments: ["op": .string("read")])
         await Self.run(session, text: "open")
+        XCTAssertEqual(session.turnRecords[1]?.chatAction?.presentation.title, "Repeat")
+        tool.actionTitle = "Open"
         let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
         ui.show()
         defer {
@@ -93,6 +97,14 @@ final class ToolExecutionGateTests: XCTestCase {
         let button = try XCTUnwrap((table.cellForRow(at: index) as? ChatMessageCell)?.actionButton)
         XCTAssertEqual(tool.executions, 1)
         XCTAssertTrue(button.isEnabled)
+        let configuration = try XCTUnwrap(button.configuration)
+        XCTAssertEqual(configuration.title, "Open")
+        XCTAssertEqual(configuration.baseForegroundColor, .systemBlue)
+        XCTAssertEqual(configuration.cornerStyle, .fixed)
+        XCTAssertEqual(configuration.background.cornerRadius, 0)
+        XCTAssertEqual(configuration.contentInsets.leading, 0)
+        XCTAssertEqual(configuration.imagePlacement, .trailing)
+        XCTAssertNotNil(configuration.image)
         button.sendActions(for: .touchUpInside)
         button.sendActions(for: .touchUpInside)
         await controller.chatActionTask?.value
@@ -330,8 +342,19 @@ private final class GateTool: ToolProtocol, @unchecked Sendable {
     let safetyLevel: Tool.SafetyLevel = .sensitive
     @Locked private(set) var executions = 0
 
+    @Locked var actionTitle = "Repeat"
+
+    func chatActionArguments(for arguments: [String: JSONValue], result: Tool.Output) -> [String: JSONValue]? {
+        guard case .text(let target) = result else {
+            return nil
+        }
+        var replay = arguments
+        replay["target"] = .string(target)
+        return replay
+    }
+
     func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
-        ChatActionPresentation(title: "Repeat")
+        ChatActionPresentation(title: actionTitle)
     }
 
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {

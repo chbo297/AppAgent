@@ -207,7 +207,8 @@ public final class ChatMessageCell: UITableViewCell {
     ) {
         browseRow.isHidden = !message.offersWorkspace
         browseButton.isHidden = browseRow.isHidden
-        rootStack.setCustomSpacing(message.offersWorkspace ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
+        let hasReplyAction = message.offersWorkspace || message.chatAction != nil || !message.reminderIDs.isEmpty
+        rootStack.setCustomSpacing(hasReplyAction ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
         let baseFont = UIFont.systemFont(ofSize: 15)
         if displayedMessageID != message.id {
             messageTextView.selectedRange = NSRange(location: 0, length: 0)
@@ -329,19 +330,37 @@ public final class ChatMessageCell: UITableViewCell {
 
     private func makeActionButton(_ presentation: ChatActionPresentation) -> UIButton {
         let button = UIButton(type: .system)
-        var style = UIButton.Configuration.tinted()
+        let subtitle = presentation.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thumbnail = presentation.imageAsset.flatMap { asset in
+            UIImage(named: asset)?.preparingThumbnail(of: CGSize(width: 44, height: 44))
+        }
+        let isLink = (subtitle ?? "").isEmpty && thumbnail == nil
+        var style: UIButton.Configuration = isLink ? .plain() : .tinted()
+        if isLink {
+            // 标题紧贴点击区左上沿；系统按钮的默认圆角会裁掉首字笔画。
+            style.cornerStyle = .fixed
+            style.background.cornerRadius = 0
+            style.baseForegroundColor = .systemBlue
+            style.contentInsets = .zero
+            button.contentVerticalAlignment = .top
+            style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var text = attributes
+                text.font = .preferredFont(forTextStyle: .subheadline)
+                return text
+            }
+            style.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption2)
+        }
         style.title = presentation.title
-        style.subtitle = presentation.subtitle
+        style.subtitle = isLink ? nil : subtitle
         style.titleAlignment = .leading
         style.titlePadding = 3
-        if let asset = presentation.imageAsset, let image = UIImage(named: asset) {
-            style.image = image.preparingThumbnail(of: CGSize(width: 44, height: 44))
-        }
-        if style.image == nil {
+        if let thumbnail {
+            style.image = thumbnail
+        } else {
             style.image = UIImage(systemName: "chevron.forward")
             style.imagePlacement = .trailing
         }
-        style.imagePadding = 8
+        style.imagePadding = isLink ? 4 : 8
         button.configuration = style
         button.contentHorizontalAlignment = .leading
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true

@@ -113,7 +113,7 @@ if it cannot accept the request. Pending presentation alone is no reason to retr
 
 A tool can implement `chatAction(for:)` to offer a native button for specific repeatable arguments. An `AppEntryOpeningProvider` can opt in through `chatAction(for:parameters:)`. Use a short verb and object for the title. A subtitle or optional thumbnail asset in the host application adds a summary. Return nil for discovery, intermediate work, one-time mutations, and calls that may require the user to choose a different target.
 
-The SDK keeps the last eligible successful call with the turn, including its namespaced tool name and executable arguments. Restoring history only renders it. A tap rechecks the installed tool, host declaration, permissions and execution policy before running it without a model request. The host decides whether a parameter refers to a fixed object or a value such as the current location.
+When the executable target becomes known only after the call, implement `chatActionArguments(for:result:)` to save the resolved target or return nil for an intermediate result. The SDK keeps the last eligible successful call with the turn, including its namespaced tool name and executable arguments. Restoring history only renders it. A tap rechecks the installed tool, host declaration, permissions and execution policy before running it without a model request. The host decides whether a parameter refers to a fixed object or a value such as the current location.
 
 ## ToolProtocol
 

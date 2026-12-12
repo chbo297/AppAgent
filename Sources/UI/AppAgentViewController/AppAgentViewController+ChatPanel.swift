@@ -77,7 +77,8 @@ extension AppAgentViewController {
 
     private func performChatAction(in message: ChatMessage) {
         guard chatActionTask == nil, let session = currentSession, let turnID = message.turnID,
-              let action = message.chatAction, session.turnRecord(turnID: turnID)?.chatAction == action else {
+              let action = message.chatAction, let saved = session.turnRecord(turnID: turnID)?.chatAction,
+              saved.toolName == action.toolName, saved.arguments == action.arguments else {
             return
         }
         chatActionTask = Task { @MainActor [weak self] in

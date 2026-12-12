@@ -98,6 +98,39 @@ final class ChatMessageAssemblerTests: XCTestCase {
         XCTAssertEqual(taps, 1)
     }
 
+    @MainActor
+    func testReplyActionsUseWorkspaceSpacingAndKeepTapHeight() throws {
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 380, height: 240)
+        var reply = ChatMessage(role: .assistant, text: "已打开")
+        reply.workspaceRunID = UUID()
+        cell.configure(with: reply)
+        cell.layoutIfNeeded()
+        func gap(to view: UIView) -> CGFloat {
+            view.convert(view.bounds, to: cell).minY - cell.messageTextView.convert(cell.messageTextView.bounds, to: cell).maxY
+        }
+        let reference = gap(to: cell.browseButton)
+        reply.workspaceRunID = nil
+        for subtitle: String? in [nil, "详情"] {
+            reply.chatAction = ChatAction(toolName: "open", arguments: [:],
+                                          presentation: ChatActionPresentation(title: "查看", subtitle: subtitle))
+            cell.configure(with: reply)
+            cell.layoutIfNeeded()
+            let button = try XCTUnwrap(cell.actionButton)
+            let visibleContent = subtitle == nil ? try XCTUnwrap(button.titleLabel) as UIView : button
+            XCTAssertEqual(gap(to: visibleContent), reference, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(button.bounds.height, 44)
+            if subtitle == nil {
+                for highlighted in [false, true] {
+                    button.isHighlighted = highlighted
+                    let style = try XCTUnwrap(button.configuration).updated(for: button)
+                    XCTAssertEqual(style.cornerStyle, .fixed)
+                    XCTAssertEqual(style.background.cornerRadius, 0)
+                }
+            }
+        }
+    }
+
     /// 工具结果在 wire 上是 user 角色，但绝不能渲染成用户气泡。
     func testToolResultsNeverBecomeUserBubbles() {
         let messages: [AIAgentMessage] = [

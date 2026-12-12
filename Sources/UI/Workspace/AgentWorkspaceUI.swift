@@ -582,7 +582,7 @@ public final class AgentWorkspaceUI: NSObject {
     /// 宿主受理了会打开页面的动作，给原生页面让出工作区和对话界面。
     @discardableResult
     public func revealHostInterface(for session: AISession) -> Bool {
-        guard canAffectHostUI(session: session), let owner = chatViewController?.uiOwner else {
+        guard canAffectHostUI(session: session), let controller = chatViewController else {
             Logger.info("HostUIHandoff", "handoff skipped outside requesting foreground session")
             return false
         }
@@ -590,8 +590,9 @@ public final class AgentWorkspaceUI: NSObject {
         AIAgentTurnRecord.$executingRunID.withValue(nil) {
             collapseFromPage()
         }
-        chatViewController?.viewIfLoaded?.endEditing(true)
-        owner.setDisplayState(.collapsed)
+        controller.viewIfLoaded?.endEditing(true)
+        controller.applySessionChatPanel(.collapsed, animated: false)
+        session.setChatPanel(.collapsed)
         Logger.info("HostUIHandoff", "workspace hidden and chat collapsed")
         return true
     }

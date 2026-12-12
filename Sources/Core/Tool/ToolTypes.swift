@@ -153,11 +153,15 @@ struct ChatAction: Codable, Sendable, Equatable {
     let arguments: [String: JSONValue]
     let presentation: ChatActionPresentation
 
-    func isAvailable(in session: AISession) -> Bool {
+    func currentPresentation(in session: AISession) -> ChatActionPresentation? {
         guard let tool = session.tool(named: toolName), tool.enabled else {
-            return false
+            return nil
         }
-        return tool.chatAction(for: arguments) != nil
+        return tool.chatAction(for: arguments)
+    }
+
+    func isAvailable(in session: AISession) -> Bool {
+        currentPresentation(in: session) != nil
     }
 }
 
@@ -199,6 +203,10 @@ public protocol ToolProtocol: Sendable {
     /// executor saves the last eligible successful call of a turn and checks this
     /// declaration again on tap. Implementations must be pure.
     func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation?
+
+    /// Choose the arguments for a manual replay from the actual tool output.
+    /// Return nil when the result is intermediate, or pin a target selected during execution.
+    func chatActionArguments(for arguments: [String: JSONValue], result: Tool.Output) -> [String: JSONValue]?
 
     /// Logical grouping for batch enable/disable and UI organization.
     /// SDK built-in groups: "core", "file", "skills", "media", "web", "system", "custom".
@@ -258,6 +266,10 @@ extension ToolProtocol {
 
     public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
         nil
+    }
+
+    public func chatActionArguments(for arguments: [String: JSONValue], result: Tool.Output) -> [String: JSONValue]? {
+        arguments
     }
 
     /// Single-purpose tools keep one level for every call.

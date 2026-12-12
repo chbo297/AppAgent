@@ -285,9 +285,12 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertFalse(ui.workspace.revealHostInterface(for: impostor))
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertTrue(ui.workspace.revealHostInterface(for: session))
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertFalse(ui.viewController.inputBar.isCollapsed)
+        XCTAssertTrue(ui.viewController.chatPanelCoordinator.isAtPeekDetent)
         XCTAssertFalse(session.workspace.isShown)
         XCTAssertNotNil(session.workspace.h5.files["index.html"])
-        XCTAssertEqual(session.chatPanel, .full)
+        XCTAssertEqual(session.chatPanel, .collapsed)
         try ui.switchView(to: .workspace, for: session)
         try await waitUntil {
             page.isPageReady
@@ -297,7 +300,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertEqual(ui.displayState, .expanded)
         XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
         XCTAssertTrue(session.workspace.isShown)
-        XCTAssertEqual(session.chatPanel, .full)
+        XCTAssertEqual(session.chatPanel, .collapsed)
     }
 
     func testFirstLayoutRevealsLiveProgressUntilChatReopensOrTurnEnds() async throws {
@@ -543,7 +546,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertEqual(ChatMessageAssembler.assemble(messages, turnRecords: restored).map(\.offersWorkspace), [false, true])
     }
 
-    func testOpeningHostPageWaitsForReceiptAndPreservesChatDetent() async throws {
+    func testOpeningHostPageWaitsForReceiptAndKeepsInputBarExpanded() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Host actions require an active application")
         }
@@ -598,8 +601,8 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
         XCTAssertEqual(host.calls, ["refused", "open"])
         XCTAssertEqual(host.lastParams?["parameters"]?["navigate"], .bool(true))
-        XCTAssertEqual(ui.displayState, .collapsed)
-        XCTAssertEqual(session.chatPanel, .half)
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertEqual(session.chatPanel, .collapsed)
     }
 
     func testNewDocumentDoesNotWaitForOldInvoke() async throws {

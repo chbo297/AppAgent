@@ -213,6 +213,10 @@ extension AppAgentViewController {
             alwaysShowThinkingProcess: version.showsThinking
         )
         for index in assembled.indices where assembled[index].role == .assistant {
+            if let action = assembled[index].chatAction, let presentation = action.currentPresentation(in: session) {
+                assembled[index].chatAction = ChatAction(toolName: action.toolName, arguments: action.arguments,
+                                                        presentation: presentation)
+            }
             guard let turnID = assembled[index].turnID,
                   var activity = assembled[index].activity else { continue }
             if let runtime = runtime[turnID], records[turnID]?.startedAt == runtime.startedAt {

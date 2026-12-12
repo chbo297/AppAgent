@@ -29,7 +29,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 - 没有页面时工作区容器隐藏，触摸穿透到宿主窗口。功能关闭时容器从会话容器移除。
 - 归属按窗口判定（`HostInspectionUIKit.isAppAgentOwned`），工作区页面和插槽视图都算 AppAgent 的界面，
   `app_ui` 等内省工具不会把它们当成宿主页面。插槽内容由宿主自己注册的工具操作。
-- 宿主动作需要露出原生页面时，工作区收到受理回执后收起，并将对话界面收成小球。宿主工具收到开页回执后调用 `ui.workspace.revealHostInterface(for: session)`。SDK 校验当前前台会话实例、收起工作区并将输入栏折为小球，保留页面和对话档位。网页动作先按 `workspacePageActionHidesWorkspace` 跟踪请求，再按 `workspacePageActionShouldRevealHostInterface` 核对回执，同样经此入口收起。受理和页面已展示由宿主分别报告。
+- 宿主动作需要露出原生页面时，工作区收到受理回执后收起，并将对话面板降到最低档。宿主工具收到开页回执后调用 `ui.workspace.revealHostInterface(for: session)`。SDK 校验当前前台会话实例、收起工作区、键盘和对话面板，保留工作区内容和输入栏形态。网页动作先按 `workspacePageActionHidesWorkspace` 跟踪请求，再按 `workspacePageActionShouldRevealHostInterface` 核对回执，同样经此入口收起。受理和页面已展示由宿主分别报告。
 
 ## 会话与界面的状态
 
@@ -205,7 +205,7 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
   - `invoke(action, args)`：等宿主返回，Promise 给 `{ok, result|error}`。用于取信息，或要确认宿主真的执行了的动作。
     同一时间一个，12 秒没返回按超时失败（宿主那边可能仍在执行）。
   - `send(action, args)`：单向发出，不等结果，返回是否已发出；宿主执行失败页面不知道。
-  - 宿主用 `workspacePageActionHidesWorkspace` 指定需要让出界面的动作（默认为 true，取信息类返回 false）。会话工作区等宿主受理后才收起页面并将输入栏收成小球。拒绝或等待超时时保留原页，打开页面的按钮应使用 `invoke` 显示失败原因。
+  - 宿主用 `workspacePageActionHidesWorkspace` 指定需要让出界面的动作（默认为 true，取信息类返回 false）。会话工作区等宿主受理后才收起工作区、键盘和对话面板，保留输入栏。拒绝或等待超时时保留原页，打开页面的按钮应使用 `invoke` 显示失败原因。
 - 页面不在前台时：`invoke` 直接返回失败，`send` 直接丢弃。
 - `setState` 是纯数据写入，不依赖 active layout：非空 key 最多 256 UTF-8 字节，value 为 string/null；校验后立即发送，
   原生写文档绑定的 Session，不积攒隐藏期间的 pendingState。原生先提交 Session，再同步替换页面 state 并发 `appagent:state`，

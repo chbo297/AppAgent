@@ -1529,8 +1529,11 @@ public final class LLMExecutor: @unchecked Sendable {
                 orderedResults.append(exec.content)
                 let arguments = Self.executableArguments(call.arguments)
                 if case .toolResult(let result) = exec.content, !result.isError,
-                   let presentation = session.tool(named: call.name)?.chatAction(for: arguments) {
-                    journal.attachChatAction(ChatAction(toolName: call.name, arguments: arguments,
+                   case .toolCallCompleted(_, let output) = exec.event,
+                   let tool = session.tool(named: call.name),
+                   let replay = tool.chatActionArguments(for: arguments, result: output),
+                   let presentation = tool.chatAction(for: replay) {
+                    journal.attachChatAction(ChatAction(toolName: call.name, arguments: replay,
                                                         presentation: presentation))
                 }
             }

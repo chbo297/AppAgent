@@ -73,6 +73,13 @@ public struct AppOpenEntryTool: ToolProtocol {
 
         let params = arguments["parameters"]?.objectValue ?? [:]
         try await provider.openEntry(entryKey: entryKey, parameters: params)
+        #if canImport(UIKit)
+        await MainActor.run {
+            if !Task.isCancelled {
+                _ = AgentUI.foreground?.workspace.revealHostInterface(for: session)
+            }
+        }
+        #endif
 
         return .json(.object([
             "success": .bool(true),
