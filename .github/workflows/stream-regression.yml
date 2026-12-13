@@ -1,0 +1,20 @@
+name: Stream regression
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  provider-sse:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run fixed-seed SSE regressions
+        run: swift test --filter 'ProviderSSERegressionTests|testSSEParser|testWireFraming|testEOFPreservesFinalTextInFailedTurn'

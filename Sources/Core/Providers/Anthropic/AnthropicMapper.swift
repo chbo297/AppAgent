@@ -168,8 +168,10 @@ enum AnthropicMapper {
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
         activeToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
-        inputTokens: inout Int?
+        inputTokens: inout Int?,
+        usageOnly: Bool = false
     ) throws -> [ProviderStreamEvent] {
+        guard !usageOnly || sseEvent.event == "message_delta" else { return [] }
         let decoder = JSONDecoder()
 
         guard let data = sseEvent.data.data(using: .utf8) else { return [] }
@@ -251,7 +253,7 @@ enum AnthropicMapper {
                 events.append(.usage(inputTokens: input, outputTokens: output))
             }
 
-            if let stop = parsed.delta.stopReason {
+            if !usageOnly, let stop = parsed.delta.stopReason {
                 let reason = ProviderStreamEvent.StopReason(rawValue: stop) ?? .unknown
                 Logger.debug("AnthropicMapper", "SSE message_delta: stopReason=\(stop), reason=\(reason)")
                 // 还留着的都是参数不完整的调用（见 content_block_stop），一律不执行。

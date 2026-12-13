@@ -330,6 +330,18 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(parser.flush()?.data, "[DONE]")
     }
 
+    func testSSEParserRecognizesSeparatorsBeforeCombiningMarks() {
+        let mark = "\u{0301}"
+        for separator in [":", ": "] {
+            var parser = SSEParser()
+            XCTAssertNil(parser.processLine("event\(separator)\(mark)"))
+            XCTAssertNil(parser.processLine("data\(separator)\(mark)"))
+            let event = parser.flush()
+            XCTAssertEqual(event?.event, mark, "Separator: \(String(reflecting: separator))")
+            XCTAssertEqual(event?.data, mark, "Separator: \(String(reflecting: separator))")
+        }
+    }
+
     func testOpenAIChatCompletionsParserTextDelta() throws {
         var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
         let event = SSEEvent(

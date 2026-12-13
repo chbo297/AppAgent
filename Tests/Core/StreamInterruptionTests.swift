@@ -232,7 +232,7 @@ final class StreamInterruptionTests: XCTestCase {
                             try await Task.sleep(nanoseconds: 90_000_000)
                         }
                         _ = try decoder.processLine(#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
-                        for event in try decoder.finish() {
+                        try decoder.finish { event in
                             continuation.yield(event)
                         }
                     }

@@ -274,6 +274,12 @@ Responses `response.failed` never becomes `.done(.unknown)`. Only recognized tra
 errors (server, overload, rate limit, timeout) retry; unknown, authentication, quota and request
 errors do not. Stream failures can use the configured model fallback after this retry decision.
 
+AppAgent accepts the first protocol stop reason. Later frames can still report token usage or
+an explicit upstream error. Duplicate or conflicting stop reasons and late content are ignored.
+On EOF without a stop reason, or when reading the connection fails, a buffered frame that
+decodes to text is delivered before the stream error. Buffered tool calls require a successful
+protocol ending. Retries still discard output from failed attempts.
+
 Responses releases tool calls only on `response.completed`, with complete JSON object arguments.
 Failed/incomplete responses and proxy `[DONE]` markers cannot release pending calls.
 `max_output_tokens` maps to `.maxTokens` and discards pending calls (they may be half-written).

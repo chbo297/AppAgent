@@ -59,10 +59,12 @@ public struct SSEParser {
         guard !line.isEmpty else {
             return flush()
         }
-        let fields = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let value = fields.count == 2 ? fields[1] : ""
+        // A combining mark can form a single Character with the colon or separator space.
+        let scalars = line.unicodeScalars
+        let fields = scalars.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let value = fields.count == 2 ? fields[1] : scalars.prefix(0)
         let text = value.first == " " ? value.dropFirst() : value
-        switch fields.first {
+        switch String(fields[0]) {
         case "event":
             event = String(text)
         case "data":

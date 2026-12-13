@@ -164,7 +164,8 @@ enum OpenAIResponsesMapper {
     /// accumulator across protocols.
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
-        activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
+        activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall],
+        usageOnly: Bool = false
     ) throws -> [ProviderStreamEvent] {
         let payload = sseEvent.data.trimmingCharacters(in: .whitespacesAndNewlines)
         if let error = parseProviderErrorPayload(payload, eventType: sseEvent.event) {
@@ -179,6 +180,7 @@ enum OpenAIResponsesMapper {
 
         guard let data = payload.data(using: .utf8),
               let event = try? JSONDecoder().decode(ResponsesStreamEvent.self, from: data) else {
+            if usageOnly { return [] }
             let type = (try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])?["type"] as? String
             switch type ?? sseEvent.event {
             case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta",
@@ -190,6 +192,7 @@ enum OpenAIResponsesMapper {
             }
         }
 
+        guard !usageOnly || event.type == "response.completed" || event.type == "response.incomplete" else { return [] }
         switch event.type {
         case "response.output_text.delta":
             if let delta = event.delta, !delta.isEmpty {
@@ -228,6 +231,7 @@ enum OpenAIResponsesMapper {
                     outputTokens: usage.outputTokens ?? 0
                 ))
             }
+            guard !usageOnly else { return events }
             if event.type == "response.incomplete" {
                 let reason = event.response?.incompleteDetails?.reason
                 let names = activeToolCalls.keys.sorted().compactMap { activeToolCalls[$0]?.name }

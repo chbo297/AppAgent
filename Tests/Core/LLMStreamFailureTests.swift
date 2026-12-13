@@ -117,7 +117,7 @@ final class LLMStreamFailureTests: XCTestCase {
         XCTAssertTrue(try decoder.processLine("unexpected gateway text").isEmpty)
         XCTAssertTrue(try decoder.processLine("event: response.failed").isEmpty)
         XCTAssertTrue(try decoder.processLine("data: \(payload)").isEmpty)
-        XCTAssertThrowsError(try decoder.finish()) { error in
+        XCTAssertThrowsError(try decoder.finish { _ in XCTFail("Unexpected tail event") }) { error in
             guard case ModelError.upstreamError(_, let code, let message) = error else {
                 return XCTFail("EOF 必须传播缓存的原始上游错误")
             }
@@ -387,9 +387,56 @@ final class LLMStreamFailureTests: XCTestCase {
             }
         }
         XCTAssertEqual(output, "地图")
-        XCTAssertThrowsError(try decoder.finish()) { error in
+        XCTAssertThrowsError(try decoder.finish { _ in XCTFail("Unexpected tail event") }) { error in
             XCTAssertEqual(ErrorClassifier.classify(error).reason, .transport)
         }
+    }
+
+    func testWireFramingPreservesPlainTextUpstreamErrorAtEOF() throws {
+        let message = "\u{0301}上游错误"
+        let wire = "event:error\r\ndata:\(message)"
+        let trace = ProviderWireTrace(requestID: "fixture", apiProtocol: .openaiResponses, secrets: [])
+        var lines = SSELineBuffer()
+        var decoder = ProviderSSEStreamDecoder(apiProtocol: .openaiResponses, trace: trace)
+        for byte in wire.utf8 {
+            if let line = lines.append(byte) {
+                XCTAssertTrue(try decoder.processLine(line).isEmpty)
+            }
+        }
+        XCTAssertTrue(try decoder.processLine(XCTUnwrap(lines.finish())).isEmpty)
+        XCTAssertThrowsError(try decoder.finish { _ in XCTFail("Unexpected tail event") }) { error in
+            guard case ModelError.upstreamError(let type, let code, let rawMessage) = error else {
+                return XCTFail("Expected upstreamError, received \(error)")
+            }
+            XCTAssertEqual(type, "error")
+            XCTAssertNil(code)
+            XCTAssertEqual(rawMessage, message)
+        }
+    }
+
+    func testEOFPreservesFinalTextInFailedTurn() async throws {
+        let provider = PartialFailureProvider(failures: 1, failureLines: [
+            #"data: {"type":"response.output_text.delta","delta":"最后一段正文"}"#
+        ])
+        let central = ModelProviderCentral()
+        await central.register(name: "p", provider: provider)
+        let agent = makeAgent(central: central, policy: .init(primary: "p/m"))
+        let session = await agent.createSession()
+        let executor = LLMExecutor(session: session, retryPolicy: RetryPolicy(maxRetries: 0))
+        var sequence: [String] = []
+        for await event in executor.run("测试") {
+            switch event {
+            case .streamingContent(let text): sequence.append(text)
+            case .completed: sequence.append("completed")
+            case .error(let error):
+                XCTAssertEqual(ErrorClassifier.classify(error).reason, .transport)
+                sequence.append("error")
+            default: break
+            }
+        }
+        XCTAssertEqual(sequence, ["最后一段正文", "error"])
+        XCTAssertEqual(session.messages.filter { $0.role == .assistant }.map(\.text), ["最后一段正文"])
+        XCTAssertEqual(session.turnRecord(turnID: 1)?.failedStage, .streaming)
     }
 
     func testResponsesFinalArgumentsAndItemsAreAuthoritative() throws {
@@ -744,7 +791,7 @@ private final class PartialFailureProvider: ModelProvider, @unchecked Sendable {
                                 continuation.yield(event)
                             }
                         }
-                        for event in try decoder.finish() {
+                        try decoder.finish { event in
                             continuation.yield(event)
                         }
                         continuation.finish()

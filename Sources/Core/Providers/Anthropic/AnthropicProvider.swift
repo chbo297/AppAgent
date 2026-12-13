@@ -280,21 +280,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         }
 
         var decoder = ProviderSSEStreamDecoder(apiProtocol: apiProtocol, trace: trace)
-        var lines = SSELineBuffer()
-        for try await byte in bytes {
-            if let line = lines.append(byte) {
-                try Task.checkCancellation()
-                for event in try decoder.processLine(line) {
-                    continuation.yield(event)
-                }
-            }
-        }
-        if let line = lines.finish() {
-            for event in try decoder.processLine(line) {
-                continuation.yield(event)
-            }
-        }
-        for event in try decoder.finish() {
+        try await decoder.consume(bytes) { event in
             continuation.yield(event)
         }
         trace.record(phase: "eof", payload: "lines=\(decoder.lineCount)")
@@ -584,6 +570,36 @@ struct ProviderSSEStreamDecoder {
         self.trace = trace
     }
 
+    mutating func consume<Bytes: AsyncSequence>(
+        _ bytes: Bytes,
+        yield: (ProviderStreamEvent) -> Void
+    ) async throws where Bytes.Element == UInt8 {
+        var lines = SSELineBuffer()
+        var iterator = bytes.makeAsyncIterator()
+        var receiveError: Error?
+        while true {
+            let byte: UInt8?
+            do {
+                byte = try await iterator.next()
+            } catch {
+                // Cancellation must stop consumption without publishing any buffered output.
+                if ErrorClassifier.isCancellation(error) { throw error }
+                receiveError = error
+                break
+            }
+            guard let byte else { break }
+            if let line = lines.append(byte) {
+                try Task.checkCancellation()
+                try processLine(line).forEach(yield)
+            }
+        }
+        try Task.checkCancellation()
+        if let line = lines.finish() {
+            try processLine(line).forEach(yield)
+        }
+        try finish(receiveError: receiveError, yield: yield)
+    }
+
     mutating func processLine(_ line: String) throws -> [ProviderStreamEvent] {
         StreamIdleGuard.Activity.current?.receivedLine()
         lineCount += 1
@@ -594,15 +610,24 @@ struct ProviderSSEStreamDecoder {
         return try decode(event, source: "sse")
     }
 
-    mutating func finish() throws -> [ProviderStreamEvent] {
+    mutating func finish(receiveError: Error? = nil, yield: (ProviderStreamEvent) -> Void) throws {
         var tail: [ProviderStreamEvent] = []
         if let event = parser.flush() {
-            tail = try decode(event, source: "sse_flush")
+            do {
+                tail = try decode(event, source: "sse_flush")
+            } catch {
+                throw receiveError ?? error
+            }
         }
-        guard receivedTerminal else {
-            throw ModelError.incompleteStream
+        if receivedTerminal, receiveError == nil {
+            tail.forEach(yield)
+            return
         }
-        return tail
+        // A complete text delta is useful even when the response itself is incomplete.
+        for case .textDelta(let text) in tail {
+            yield(.textDelta(text))
+        }
+        throw receiveError ?? ModelError.incompleteStream
     }
 
     private mutating func decode(_ event: SSEEvent, source: String) throws -> [ProviderStreamEvent] {
@@ -619,17 +644,17 @@ struct ProviderSSEStreamDecoder {
             sseEvent: event,
             anthropicToolCalls: &anthropicToolCalls,
             anthropicInputTokens: &anthropicInputTokens,
-            openAIToolCalls: &openAIToolCalls
+            openAIToolCalls: &openAIToolCalls,
+            usageOnly: receivedTerminal
         )
-        if events.contains(where: { event in
+        return events.filter { event in
+            if case .usage = event { return true }
+            guard !receivedTerminal else { return false }
             if case .done = event {
-                return true
+                receivedTerminal = true
             }
-            return false
-        }) {
-            receivedTerminal = true
+            return true
         }
-        return events
     }
 }
 
@@ -638,15 +663,18 @@ private func parseProviderSSEEvent(
     sseEvent: SSEEvent,
     anthropicToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
     anthropicInputTokens: inout Int?,
-    openAIToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
+    openAIToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall],
+    usageOnly: Bool
 ) throws -> [ProviderStreamEvent] {
     switch apiProtocol {
     case .anthropicMessages:
-        return try AnthropicMapper.parseSSEEvent(sseEvent, activeToolCalls: &anthropicToolCalls, inputTokens: &anthropicInputTokens)
+        return try AnthropicMapper.parseSSEEvent(
+            sseEvent, activeToolCalls: &anthropicToolCalls, inputTokens: &anthropicInputTokens, usageOnly: usageOnly
+        )
     case .openaiCompletions:
-        return try OpenAIChatCompletionsMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls)
+        return try OpenAIChatCompletionsMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls, usageOnly: usageOnly)
     case .openaiResponses:
-        return try OpenAIResponsesMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls)
+        return try OpenAIResponsesMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls, usageOnly: usageOnly)
     default:
         return []
     }

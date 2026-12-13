@@ -353,6 +353,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- 模型流只接收首个结束信号，保留尾部用量。断流时先交付已解码的尾帧正文，再报告流错误。
+- 修复 SSE 字段值以 Unicode 组合符开头时丢失数据或多留分隔空格的问题，保留上游纯文本错误正文。
 - 修复部分 iPad 上 AppAgent 透明浮层拦截宿主触摸的问题。助手的可交互区域和弹窗继续由浮层处理。
 - OpenAI Responses 保留工具的可选参数，避免模型补填无关字段并使业务写入失败。
 - 截取刚显示的视图时，若 UIKit 首次未能绘制，会在屏幕更新后对同一视图再试一次，支持带毛玻璃的页面。

@@ -172,7 +172,8 @@ enum OpenAIChatCompletionsMapper {
 
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
-        activeToolCalls: inout [Int: ActiveToolCall]
+        activeToolCalls: inout [Int: ActiveToolCall],
+        usageOnly: Bool = false
     ) throws -> [ProviderStreamEvent] {
         let payload = sseEvent.data.trimmingCharacters(in: .whitespacesAndNewlines)
         guard payload != "[DONE]" else {
@@ -195,6 +196,7 @@ enum OpenAIChatCompletionsMapper {
             ))
         }
 
+        guard !usageOnly else { return events }
         for choice in chunk.choices {
             let delta = choice.payload
             if let reasoning = delta?.reasoningContent ?? delta?.reasoning, !reasoning.isEmpty {
@@ -267,6 +269,8 @@ enum OpenAIChatCompletionsMapper {
                     activeToolCalls.removeAll()
                     events.append(.done(stopReason: .unknown))
                 }
+                // A later choice in the same chunk is also past the first stop.
+                break
             }
         }
 
