@@ -5,6 +5,14 @@
 
 import Foundation
 
+/// The outcome of asynchronous action preparation.
+public enum AppActionExecution: Sendable {
+    /// A business or data operation completed without changing the visible interface.
+    case completed(Tool.Output)
+    /// The SDK runs this closure synchronously if the originating UI binding is still current.
+    case updateUI(@MainActor @Sendable () throws -> Tool.Output)
+}
+
 /// Protocol for host apps to expose executable business actions to the agent.
 ///
 /// Actions are pre-registered operations the agent can trigger
@@ -14,8 +22,11 @@ import Foundation
 public protocol AppActionProvider: Sendable {
     /// List all available actions (so the LLM knows what it can do).
     func availableActions() async -> [AppAction]
-    /// Execute a named action with parameters.
-    func execute(action: String, parameters: [String: JSONValue]) async throws -> Tool.Output
+    /// Execute data work for the originating session. Return any visible effect as `.updateUI`.
+    /// Submit the UI change directly in the closure.
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppActionExecution
 }
 
 /// Describes an executable action within the host app.

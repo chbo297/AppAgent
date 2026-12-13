@@ -14,7 +14,8 @@ public struct AppActionTool: ToolProtocol {
     public let description = """
         Execute a business action within the app. \
         Call with no arguments to list available actions. \
-        Provide 'action' and optional 'parameters' to execute.
+        Provide 'action' and optional 'parameters' to execute. \
+        A not_foreground result means the UI step was skipped; do not automatically repeat the action.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -58,7 +59,20 @@ public struct AppActionTool: ToolProtocol {
             ]))
         }
 
+        try Task.checkCancellation()
+        let binding = ForegroundSessionBinding(session: session)
         let params = arguments["parameters"]?.objectValue ?? [:]
-        return try await provider.execute(action: actionName, parameters: params)
+        switch try await provider.prepareAction(action: actionName, parameters: params, session: session) {
+        case .completed(let output):
+            return output
+        case .updateUI(let update):
+            return try await MainActor.run {
+                try Task.checkCancellation()
+                guard binding?.isCurrent == true else {
+                    return .error("not_foreground: UI step skipped. Data work may already have completed. Do not retry automatically.")
+                }
+                return try update()
+            }
+        }
     }
 }

@@ -197,6 +197,9 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
         }
+        let revealLayout = (op == "write" || op == "show") && arguments["trigger"]?.stringValue == "now"
+        let binding = revealLayout || (op == "switch_view" && arguments["trigger"]?.stringValue == "now")
+            ? ForegroundSessionBinding(session: session) : nil
         if op == "verify" {
             guard let steps = arguments["steps"]?.arrayValue, (1...8).contains(steps.count),
                   let data = try? JSONEncoder().encode(steps), data.count <= 8192 else {
@@ -225,7 +228,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                 }
                 return .text("View display button attached to this reply")
             case "now":
-                if let error = await switchForegroundView(target, session: session) {
+                if let error = await switchForegroundView(target, binding: binding) {
                     return .error(error)
                 }
                 if target == .workspace {
@@ -242,7 +245,6 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
             }
             return .json(.object(["path": .string(path), "text": .string(text)]))
         }
-        let revealLayout = (op == "write" || op == "show") && arguments["trigger"]?.stringValue == "now"
         var previewError: String?
         var deliversPresentation = false
         if op != "read" {
@@ -261,7 +263,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                 }
                 if revealLayout {
                     // 写入成功与前台切换是两个结果；后台会话保留已提交的文件。
-                    previewError = await switchForegroundView(.workspace, session: session)
+                    previewError = await switchForegroundView(.workspace, binding: binding)
                 }
                 // 文件和状态提交即完成。WebView 在通知后异步加载，此刻的诊断可能属于上一个文档。
                 if op != "show" && op != "hide" {
@@ -283,13 +285,15 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
     }
 
     @MainActor
-    private func switchForegroundView(_ target: AppAgentViewTarget, session: AISession) -> String? {
+    private func switchForegroundView(
+        _ target: AppAgentViewTarget, binding: ForegroundSessionBinding?
+    ) -> String? {
         do {
             try Task.checkCancellation()
-            guard let switchView = Self.switchView else {
+            guard let binding, binding.isCurrent, let switchView = Self.switchView else {
                 return AppAgentViewSwitchError.notForeground.rawValue
             }
-            try switchView(target, session)
+            try switchView(target, binding.session)
             return nil
         } catch let error as AppAgentViewSwitchError {
             return error.rawValue

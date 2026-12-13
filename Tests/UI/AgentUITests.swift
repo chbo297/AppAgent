@@ -36,10 +36,12 @@ final class AgentUITests: XCTestCase {
         return reply.wrappedValue
     }
 
-    private func makeAgent(storage: any SessionStorage = InMemorySessionStorage()) -> AIAgent {
+    private func makeAgent(
+        storage: any SessionStorage = InMemorySessionStorage(), gate: (any ToolExecutionGate)? = nil
+    ) -> AIAgent {
         AIAgent(
             id: UUID().uuidString,
-            profile: .init(autoPersist: false, registerBuiltInTools: false),
+            profile: .init(autoPersist: false, toolExecutionGate: gate, registerBuiltInTools: false),
             toolCentral: ToolCentral(),
             providerCentral: ModelProviderCentral(),
             memoryStorage: InMemoryMemoryStorage(),
@@ -95,6 +97,221 @@ final class AgentUITests: XCTestCase {
     private func drainTasks() async {
         for _ in 0..<8 {
             await advanceTasks()
+        }
+    }
+
+    func testOpenEntryCanNavigateAfterChangingPagesAndCollapsingTheSameSession() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host navigation requires an active application")
+        }
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        session.addUserMessage("Open profile")
+        let ui = makeUI(agent: agent, session: session)
+        ui.show()
+        defer { dispose(ui) }
+
+        let provider = SuspendedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        let opening = Task { try await tool.execute(arguments: ["entryKey": .string("profile")], session: session) }
+        defer {
+            opening.cancel()
+            provider.resumePreparation()
+        }
+        guard await eventually("The host must begin preparing the entry", until: { provider.isPreparing }) else { return }
+        provider.visiblePage = "another page"
+        ui.setDisplayState(.collapsed, animated: false)
+        XCTAssertTrue(ui.session === session)
+        XCTAssertEqual(session.uiBinding?.isChatPanelVisible, false)
+        XCTAssertTrue(ui.isVisible)
+
+        provider.resumePreparation()
+        guard case .json(let receipt) = try await opening.value else {
+            return XCTFail("Expected a navigation receipt")
+        }
+        XCTAssertEqual(receipt["submitted"], .bool(true))
+        XCTAssertEqual(provider.visiblePage, "profile")
+        XCTAssertEqual(provider.navigationCount, 1)
+    }
+
+    func testAppActionLeavesBackgroundDataIntactAndDiscardsTheOldUIUpdate() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host UI actions require an active application")
+        }
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        let ui = makeUI(agent: agent, session: first, displayState: .collapsed)
+        ui.show()
+        defer { dispose(ui) }
+
+        let provider = ActionPreparationProbe()
+        let tool = AppActionTool(provider: provider)
+        let arguments: [String: JSONValue] = ["action": .string("show")]
+        let firstOutput = try await tool.execute(arguments: arguments, session: first)
+        XCTAssertEqual(firstOutput.stringValue, "displayed")
+        XCTAssertEqual(provider.displayCount, 1)
+        try first.updateH5State(["action": nil])
+
+        provider.shouldWait = true
+        let opening = Task { try await tool.execute(arguments: arguments, session: first) }
+        defer {
+            opening.cancel()
+            provider.resumePreparation()
+        }
+        guard await eventually("The host must suspend before preparing the UI update", until: { provider.isPreparing }) else { return }
+        try ui.setSession(second)
+        provider.resumePreparation()
+        guard case .error(let reason) = try await opening.value else {
+            return XCTFail("Expected the former session's UI update to be discarded")
+        }
+        XCTAssertTrue(reason.hasPrefix("not_foreground"))
+        XCTAssertTrue(ui.session === second)
+        XCTAssertEqual(provider.displayCount, 1)
+        XCTAssertEqual(first.workspace.h5.state["action"], "show")
+        XCTAssertNil(second.workspace.h5.state["action"])
+
+        let dataOutput = try await tool.execute(arguments: ["action": .string("save")], session: first)
+        XCTAssertEqual(dataOutput.stringValue, "saved")
+        XCTAssertEqual(first.workspace.h5.state["action"], "save")
+        try ui.setSession(first)
+        await drainTasks()
+        XCTAssertEqual(provider.displayCount, 1)
+    }
+
+    func testAppUIChecksBindingAfterWaitingForPolicyAndAllowsCollapsedOwner() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host UI actions require an active application")
+        }
+        let gate = RuntimeActionGate()
+        let agent = makeAgent(gate: gate)
+        let provider = RuntimeActionProbe()
+        let tool = RuntimeInspectTool.ui(provider: provider)
+        await agent.toolCentral.register(tool)
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        let ui = makeUI(agent: agent, session: first, displayState: .collapsed)
+        ui.show()
+        defer { dispose(ui) }
+
+        let navigation: [String: JSONValue] = ["op": .string("page_navigate"), "target": .string("tab:1")]
+        let output = try await tool.execute(arguments: navigation, session: first)
+        XCTAssertEqual(output.stringValue, "OK. navigated")
+        XCTAssertEqual(provider.effects, ["navigate"])
+        let query = try await tool.execute(arguments: ["op": .string("ui_hierarchy")], session: second)
+        XCTAssertEqual(query.stringValue, "readable")
+
+        gate.shouldWait = true
+        let pending = Task { try await tool.execute(arguments: navigation, session: first) }
+        defer {
+            pending.cancel()
+            gate.resume()
+        }
+        guard await eventually("The UI action must wait for host policy", until: { gate.isWaiting }) else { return }
+        try ui.setSession(second)
+        try ui.setSession(first)
+        gate.resume()
+        let stale = try await pending.value
+        guard case .error("not_foreground") = stale else {
+            return XCTFail("An old UI action must fail after rebinding")
+        }
+
+        try ui.setSession(second)
+        for arguments: [String: JSONValue] in [
+            navigation, ["op": .string("view_activate"), "path": .string("root")],
+            ["op": .string("page_scroll"), "direction": .string("down")]
+        ] {
+            let denied = try await tool.execute(arguments: arguments, session: first)
+            guard case .error("not_foreground") = denied else {
+                return XCTFail("A background action must fail: \(arguments)")
+            }
+        }
+        XCTAssertEqual(provider.effects, ["navigate"])
+    }
+
+    func testOpenEntryFinishesInOriginatingSessionWithoutJumpingFromAnotherSession() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host navigation requires an active application")
+        }
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        first.addUserMessage("Open profile")
+        second.addUserMessage("B is on screen")
+        let ui = makeUI(agent: agent, session: first)
+        ui.show()
+        defer { dispose(ui) }
+
+        let provider = SuspendedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        let arguments: [String: JSONValue] = ["entryKey": .string("profile")]
+        let opening = Task { try await tool.execute(arguments: arguments, session: first) }
+        defer {
+            opening.cancel()
+            provider.resumePreparation()
+        }
+        guard await eventually("The host must begin preparing the entry", until: { provider.isPreparing }) else { return }
+        try ui.setSession(second)
+        let secondMessages = ui.viewController.chatMessages.map(\.text)
+        XCTAssertTrue(secondMessages.contains("B is on screen"))
+        provider.visiblePage = "B's page"
+        provider.resumePreparation()
+        let output = try await opening.value
+        guard case .json(let receipt) = output else {
+            return XCTFail("Expected a skipped navigation receipt")
+        }
+        XCTAssertEqual(receipt["code"], .string("not_foreground"))
+        XCTAssertEqual(receipt["submitted"], .bool(false))
+        XCTAssertNil(tool.chatActionArguments(for: arguments, result: output))
+        XCTAssertTrue(ui.session === second)
+        XCTAssertEqual(ui.viewController.chatMessages.map(\.text), secondMessages)
+        XCTAssertEqual(provider.visiblePage, "B's page")
+        XCTAssertEqual(provider.navigationCount, 0)
+
+        try ui.setSession(first)
+        await drainTasks()
+        XCTAssertEqual(ui.viewController.chatMessages.last?.text, SuspendedEntryProvider.result)
+        XCTAssertEqual(provider.navigationCount, 0)
+    }
+
+    func testOpenEntryDoesNotNavigateAfterCancellationOrRebindingTheSameSession() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host navigation requires an active application")
+        }
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        first.addUserMessage("Open profile")
+        let ui = makeUI(agent: agent, session: first)
+        ui.show()
+        defer { dispose(ui) }
+
+        for cancel in [false, true] {
+            let provider = SuspendedEntryProvider()
+            let tool = AppOpenEntryTool(provider: provider)
+            let opening = Task { try await tool.execute(arguments: ["entryKey": .string("profile")], session: first) }
+            defer {
+                opening.cancel()
+                provider.resumePreparation()
+            }
+            guard await eventually("The host must begin preparing the entry", until: { provider.isPreparing }) else { return }
+            if cancel {
+                opening.cancel()
+            } else {
+                try ui.setSession(second)
+                try ui.setSession(first)
+            }
+            provider.resumePreparation()
+            do {
+                guard case .json(let receipt) = try await opening.value else {
+                    return XCTFail("Expected a skipped navigation receipt")
+                }
+                XCTAssertFalse(cancel, "Cancellation should have thrown")
+                XCTAssertEqual(receipt["code"], .string("not_foreground"))
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            }
+            XCTAssertEqual(provider.navigationCount, 0)
         }
     }
 
@@ -477,6 +694,114 @@ private final class AgentUITestSelectionStore: SessionSelectionStore, @unchecked
         selections.mutate {
             $0[agentID] = sessionID
         }
+    }
+}
+
+@MainActor
+private final class SuspendedEntryProvider: AppEntryOpeningProvider {
+    static let result = "A's latest result"
+    var visiblePage = "initial"
+    private(set) var navigationCount = 0
+    private var preparation: CheckedContinuation<Void, Never>?
+    var isPreparing: Bool { preparation != nil }
+
+    func availableEntries() async -> [AppEntry] { [] }
+
+    func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppEntryNavigation {
+        await withCheckedContinuation { preparation = $0 }
+        session.updateMessages(session.messages + [.assistant(Self.result, turnID: session.currentTurnID)])
+        return {
+            self.visiblePage = entryKey
+            self.navigationCount += 1
+        }
+    }
+
+    func resumePreparation() {
+        let continuation = preparation
+        preparation = nil
+        continuation?.resume()
+    }
+}
+
+@MainActor
+private final class ActionPreparationProbe: AppActionProvider {
+    var shouldWait = false
+    private var preparation: CheckedContinuation<Void, Never>?
+    var isPreparing: Bool { preparation != nil }
+    private(set) var displayCount = 0
+
+    func availableActions() async -> [AppAction] { [] }
+
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppActionExecution {
+        if action == "show", shouldWait {
+            await withCheckedContinuation { preparation = $0 }
+        }
+        try session.updateH5State(["action": action])
+        if action == "save" {
+            return .completed(.text("saved"))
+        }
+        return .updateUI {
+            self.displayCount += 1
+            return .text("displayed")
+        }
+    }
+
+    func resumePreparation() {
+        let continuation = preparation
+        preparation = nil
+        continuation?.resume()
+    }
+}
+
+@MainActor
+private final class RuntimeActionGate: ToolExecutionGate {
+    var shouldWait = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { continuation != nil }
+
+    func rejection(for tool: any ToolProtocol, arguments: [String: JSONValue], session: AISession) async -> String? {
+        if shouldWait {
+            await withCheckedContinuation { continuation = $0 }
+        }
+        return nil
+    }
+
+    func resume() {
+        shouldWait = false
+        let waiting = continuation
+        continuation = nil
+        waiting?.resume()
+    }
+}
+
+@MainActor
+private final class RuntimeActionProbe: RuntimeInspectProvider {
+    private(set) var effects: [String] = []
+
+    func uiHierarchy(context: HostInspectionContext) async -> String { "readable" }
+    func classList(matching filter: String?, context: HostInspectionContext) async -> [String] { [] }
+    func methodList(ofClass className: String, context: HostInspectionContext) async -> [String] { [] }
+    func propertyList(ofClass className: String, context: HostInspectionContext) async -> [String] { [] }
+    func propertyValue(keyPath: String, ofClass className: String?, context: HostInspectionContext) async -> String? { nil }
+    func invoke(className: String, selector: String, argumentsJSON: String, context: HostInspectionContext) async -> String { "" }
+
+    func navigatePage(target: String, context: HostInspectionContext) -> String {
+        effects.append("navigate")
+        return "OK. navigated"
+    }
+
+    func activateView(path: String, event: String?, context: HostInspectionContext) -> String {
+        effects.append("activate")
+        return "OK. activated"
+    }
+
+    func scrollPage(path: String?, direction: String, amount: Double?, context: HostInspectionContext) -> String {
+        effects.append("scroll")
+        return "OK. scrolled"
     }
 }
 

@@ -91,6 +91,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     private var slotSession: AISession?
     private var boundSlotContent: [String: String] = [:]
     private var boundSlotState: [String: String] = [:]
+    // Shared views can be rebound or reloaded before an in-flight capture resumes.
+    private var captureRevision = 0
 
     /// 浮动收起按钮，与对话面板顶栏的工作区开关是同一个 SDK 控件，两处长得一样。
     private let toggleButton = AppAgentPageToggleButton(style: .floating)
@@ -250,6 +252,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         let (data, runID) = session.workspaceWindowContents()
         let pageChanged = session !== self.session || boundWorkspaceRunID != runID
         if pageChanged {
+            captureRevision &+= 1
             detachSlotView()
             releaseWebView()
             self.session = session
@@ -315,6 +318,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     private func loadWebView(_ next: AppAgentWorkspaceH5Content, state: [String: String]) throws {
         releaseWebView()
+        captureRevision &+= 1
         content = next
         pageState = state
         loadFailure = nil
@@ -386,6 +390,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let slot = try slotView ?? workspace.sharedSlotView(named: name)
         if slotSession !== session || boundSlotContent != content || boundSlotState != state {
+            captureRevision &+= 1
             if let slotSession, slotSession !== session {
                 slotChannel?.receive = nil
                 slot.unbind()
@@ -429,6 +434,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let slot = slotView else {
             return
         }
+        captureRevision &+= 1
         slotChannel?.receive = nil
         slotChannel = nil
         slotView = nil
@@ -643,30 +649,74 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     // MARK: - 截图
 
-    /// 工作区截图：插槽在下（宿主给的引擎截图，没给就画视图本身），H5 快照在上，再画浮动收起按钮。
-    /// H5 用 WKWebView 自己的快照接口，普通图层渲染拿不到网页内容。
-    func captureImage(maxPixelWidth: CGFloat) async -> UIImage? {
-        let bounds = view.bounds
-        guard bounds.width > 0, bounds.height > 0 else {
+    func prepareCapture(
+        takeWebSnapshot: @escaping @MainActor @Sendable (WKWebView, WKSnapshotConfiguration) async throws -> UIImage? = {
+            try await $0.takeSnapshot(configuration: $1)
+        },
+        isStillPresented: @escaping @MainActor @Sendable () -> Bool
+    ) -> ScreenshotTool.WorkspaceCapture? {
+        guard let session, let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
             return nil
         }
+        let runID = boundWorkspaceRunID
+        let activation = activationRevision
+        let revision = captureRevision
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self, !Task.isCancelled, isStillPresented() else {
+                return false
+            }
+            return self.isWorkspaceActive && self.activationRevision == activation
+                && self.captureRevision == revision && self.boundWorkspaceRunID == runID
+                && self.isBound(to: session) && self.viewIfLoaded?.bounds == bounds
+        }
+        guard isCurrent() else {
+            return nil
+        }
+        return ScreenshotTool.WorkspaceCapture(isCurrent: isCurrent) { [weak self] width in
+            await self?.captureImage(maxPixelWidth: width, bounds: bounds, takeWebSnapshot: takeWebSnapshot,
+                                     isCurrent: isCurrent)
+        }
+    }
+
+    /// Draw the native slot, WebKit snapshot, and floating button in that order.
+    private func captureImage(
+        maxPixelWidth: CGFloat, bounds: CGRect,
+        takeWebSnapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?,
+        isCurrent: @MainActor () -> Bool
+    ) async -> UIImage? {
+        guard isCurrent() else {
+            return nil
+        }
+        let capturedWebView = webView
         var webImage: UIImage?
-        if let webView, webView.superview != nil {
+        if let capturedWebView {
+            guard isPageReady, capturedWebView.superview === canvas else {
+                return nil
+            }
             let configuration = WKSnapshotConfiguration()
             configuration.afterScreenUpdates = false
-            webImage = try? await webView.takeSnapshot(configuration: configuration)
+            guard let snapshot = try? await takeWebSnapshot(capturedWebView, configuration),
+                  isCurrent(), isPageReady, capturedWebView.superview === canvas else {
+                return nil
+            }
+            webImage = snapshot
         }
-        // 等快照期间页面可能已收起或换了内容；尺寸以截图开始时为准。
-        let slotImage = slotView.flatMap { slot in
-            slot.snapshotImage()
+        let source = slotView
+        let slotImage = source?.snapshotImage()
+        // Synchronous host code can also change the workspace binding.
+        guard isCurrent() else {
+            return nil
         }
-        let slot = slotView?.view
-        let webFrame = webView?.frame ?? bounds
+        let slot = source?.view
+        guard isCurrent() else {
+            return nil
+        }
+        let webFrame = capturedWebView?.frame ?? bounds
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
         format.scale = ScreenshotTool.renderScale(width: bounds.width, native: view.window?.screen.scale ?? UIScreen.main.scale,
                                                   maxPixelWidth: maxPixelWidth)
-        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
             (view.backgroundColor ?? .systemBackground).setFill()
             UIRectFill(bounds)
             if let slot {
@@ -683,6 +733,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             webImage?.draw(in: webFrame)
             toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
         }
+        return isCurrent() ? image : nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -710,6 +761,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard webView === self.webView else {
             return
         }
+        captureRevision &+= 1
         isPageReady = false
         self.webView?.invalidateTouchPolicy()
     }
@@ -718,6 +770,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard webView === self.webView else {
             return
         }
+        captureRevision &+= 1
         isPageReady = false
         self.webView?.invalidateTouchPolicy()
 
@@ -1037,6 +1090,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let webView else {
             return
         }
+        captureRevision &+= 1
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: AppAgentWorkspaceBridgeScript.messageHandlerName)

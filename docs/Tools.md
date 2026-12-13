@@ -103,11 +103,27 @@ entry's `key`, `name` and `description`. When present, `parameters` lists accept
 parameter names and `required` lists the required subset. Discovery submits no request.
 
 To open an entry, pass `entryKey` and an optional `parameters` object. The host's
-`AppEntryOpeningProvider.openEntry(entryKey:parameters:)` receives an empty dictionary
-when the object is omitted. Nested objects, arrays and scalars retain their JSON types.
+`AppEntryOpeningProvider.prepareEntry(entryKey:parameters:session:)` receives the originating
+session and an empty dictionary when parameters are omitted. It can prepare data asynchronously
+and returns a synchronous `AppEntryNavigation` closure that submits all UI changes on the main actor.
+Call UIKit navigation APIs directly inside that closure.
+
+The SDK checks the original session binding and cancellation immediately before submitting navigation.
+A collapsed chat panel or floating ball keeps the binding. When another session takes over,
+the tool returns `submitted: false` and `code: "not_foreground"`. The original session keeps its
+prepared data. Switching back displays that data without replaying the navigation.
+
 On acceptance the tool returns `success: true`, `submitted: true` and
 `completion: "unconfirmed"`. Check host state before retrying. The provider throws
 if it cannot accept the request. Pending presentation alone is no reason to retry.
+
+## Business actions that update the UI
+
+`AppActionProvider.prepareAction(action:parameters:session:)` returns `.completed(output)` for
+data-only work. It can run while the originating session is in the background. Return
+`.updateUI` for a visible effect and submit it synchronously inside the closure. The SDK
+validates the original binding before running that closure. A `not_foreground` response
+means the UI step was skipped. Any completed data work still belongs to the originating session.
 
 ## Actions in a chat reply
 

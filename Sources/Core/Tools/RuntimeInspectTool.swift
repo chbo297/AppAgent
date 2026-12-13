@@ -141,6 +141,23 @@ public struct RuntimeInspectTool: ToolProtocol {
     }
 
     private let provider: RuntimeInspectProvider
+    @TaskLocal private static var activeUIAction: ForegroundSessionBinding?
+
+    /// Called again at the actual UIKit operation in case a host delegate rebinds the UI synchronously.
+    @MainActor
+    public static var allowsUIAction: Bool {
+        !Task.isCancelled && (activeUIAction?.isCurrent ?? true)
+    }
+
+    @MainActor
+    private func performUIAction(
+        _ binding: ForegroundSessionBinding?, perform: @MainActor () -> String
+    ) -> Tool.Output {
+        guard !Task.isCancelled, let binding, binding.isCurrent else {
+            return .error("not_foreground")
+        }
+        return Self.$activeUIAction.withValue(binding) { mutationOutput(perform()) }
+    }
 
     /// 调试工具 app_runtime_inspect：内存对象读写、反射、视图属性修改。
     public init(provider: RuntimeInspectProvider) {
@@ -214,9 +231,14 @@ public struct RuntimeInspectTool: ToolProtocol {
         guard let depth = ToolArgumentValues.integer(arguments, "maxDepth", default: 12, range: Int.min...Int.max) else {
             return .error("'maxDepth' must be a finite, representable integer.")
         }
+        let isMutation = safetyLevel(for: arguments) != .safe
+        let uiBinding = facet == .ui && isMutation ? ForegroundSessionBinding(session: session) : nil
+        if facet == .ui && isMutation, uiBinding == nil {
+            return .error("not_foreground")
+        }
         let context = try await HostInspectionAccess.context(
             arguments: arguments, session: session, tool: name,
-            isMutation: safetyLevel(for: arguments) != .safe
+            isMutation: isMutation
         ).withPerspective(facet == .ui ? .product : .implementation)
         switch op {
         case "ui_hierarchy":
@@ -252,24 +274,24 @@ public struct RuntimeInspectTool: ToolProtocol {
 
         case "view_activate":
             guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_activate") }
-            return mutationOutput(await provider.activateView(
-                path: path, event: arguments["event"]?.stringValue, context: context
-            ))
+            return await performUIAction(uiBinding) {
+                provider.activateView(path: path, event: arguments["event"]?.stringValue, context: context)
+            }
         case "page_navigate":
             guard let target = arguments["target"]?.stringValue else {
                 return .error("'target' is required for page_navigate (e.g. \"tab:Profile\", \"pop\", \"dismiss\")")
             }
-            return mutationOutput(await provider.navigatePage(target: target, context: context))
+            return await performUIAction(uiBinding) {
+                provider.navigatePage(target: target, context: context)
+            }
         case "page_scroll":
             guard let direction = arguments["direction"]?.stringValue else {
                 return .error("'direction' is required for page_scroll (up / down / left / right)")
             }
-            return mutationOutput(await provider.scrollPage(
-                path: arguments["path"]?.stringValue,
-                direction: direction,
-                amount: arguments["amount"]?.numberValue,
-                context: context
-            ))
+            return await performUIAction(uiBinding) {
+                provider.scrollPage(path: arguments["path"]?.stringValue, direction: direction,
+                                    amount: arguments["amount"]?.numberValue, context: context)
+            }
         case "class_list":
             // 无过滤时进程内 ObjC 类是万级规模，直接返回等于烧掉整个上下文。
             let filter = arguments["filter"]?.stringValue
@@ -359,6 +381,8 @@ extension RuntimeInspectTool {
         - Typical flow: ui_hierarchy → view_tree on the interesting path → view_info → act.
 
         ACT LIKE THE USER
+        - Actions require the original session to be bound to the foreground AppAgent, including its floating ball.
+          If an action reports not_foreground, do not retry it automatically.
         - page_navigate (target): "tab:Profile" / "tab:2" / "pop" / "popToRoot" / "dismiss". Tab \
         selection runs the host's tab-bar delegate; a refused selection is reported. First choice for \
         "go to page X".

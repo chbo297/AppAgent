@@ -107,9 +107,11 @@ private actor ActionRecorder: AppActionProvider {
         [AppAction(name: "toggle_favorite", description: "切换收藏状态")]
     }
 
-    func execute(action: String, parameters: [String: JSONValue]) async throws -> Tool.Output {
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppActionExecution {
         calls.append(Call(action: action, parameters: parameters))
-        return .text("favorite toggled")
+        return .completed(.text("favorite toggled"))
     }
 }
 

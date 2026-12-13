@@ -139,8 +139,8 @@ public final class AgentWorkspaceUI: NSObject {
             try ui.switchView(to: target, for: session)
         }
         // screenshot target=workspace 同理：只截正在前台的那个会话的工作区。
-        ScreenshotTool.workspaceCapturer = { session, maxPixelWidth in
-            await AgentWorkspaceUI.active?.captureImage(session: session, maxPixelWidth: maxPixelWidth)
+        ScreenshotTool.prepareWorkspaceCapture = { session in
+            AgentWorkspaceUI.active?.prepareCapture(session: session)
         }
         chatViewController.workspace = self
         chatViewController.onWorkspaceTapped = { [weak self] in
@@ -292,13 +292,19 @@ public final class AgentWorkspaceUI: NSObject {
         return liveReport(sessionId: session.id)
     }
 
-    /// 该会话的工作区正在前台时，返回合成后的画面（插槽 + H5 + 收起按钮）；否则 nil。
-    func captureImage(session: AISession, maxPixelWidth: CGFloat) async -> UIImage? {
-        guard session.isEditingDisplayedWorkspace, canAffectHostUI(session: session), isShowing(pageId: session.id),
-              let page, page.isBound(to: session) else {
+    private func prepareCapture(session: AISession) -> ScreenshotTool.WorkspaceCapture? {
+        guard let page else {
             return nil
         }
-        return await page.captureImage(maxPixelWidth: maxPixelWidth)
+        return page.prepareCapture { [weak self, weak page] in
+            guard let self, let page, self.presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true else {
+                return false
+            }
+            return !self.isRendering && self.page === page && self.container?.currentChild === page
+                && self.isWorkspaceOnScreen && self.currentSession() === session
+                && UIApplication.shared.applicationState == .active && session.isEditingDisplayedWorkspace
+                && page.isBound(to: session)
+        }
     }
 
     private func isShowing(pageId: String) -> Bool {
@@ -410,8 +416,11 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 让界面和数据对齐：显示当前会话的工作区（如果它要显示）。
     @discardableResult
-    private func render() -> Bool {
+    private func render(requestedBy request: ForegroundSessionBinding? = nil) -> Bool {
         guard !isTornDown, !isRendering else {
+            return false
+        }
+        if let request, !request.isCurrent || Task.isCancelled {
             return false
         }
         isRendering = true
@@ -421,8 +430,13 @@ public final class AgentWorkspaceUI: NSObject {
             isRendering = false
         }
         // 整体展示状态与会话开关共同决定工作区是否可见。
-        guard isExpanded, let session = currentSession(), let binding = presentationBinding(sessionId: session.id),
-              binding.isWorkspaceExpanded else {
+        let expanded = isExpanded
+        let selected = currentSession()
+        let presentation = selected.flatMap { presentationBinding(sessionId: $0.id) }
+        if let request, !request.isCurrent || Task.isCancelled {
+            return false
+        }
+        guard expanded, let session = selected, let binding = presentation, binding.isWorkspaceExpanded else {
             container?.hidePage()
             if chatViewController?.chatPanelContainer.isHidden == true {
                 chatViewController?.chatPanelContainer.isHidden = false
@@ -438,7 +452,7 @@ public final class AgentWorkspaceUI: NSObject {
             }
             return false
         }
-        return show(session: session)
+        return show(session: session, requestedBy: request)
     }
 
     /// 展开状态变了就让对话界面同步会话的绑定状态（`AISession.uiBinding`）并报给宿主。
@@ -451,7 +465,7 @@ public final class AgentWorkspaceUI: NSObject {
         chatViewController?.workspaceExpansionDidChange()
     }
 
-    private func show(session: AISession) -> Bool {
+    private func show(session: AISession, requestedBy request: ForegroundSessionBinding?) -> Bool {
         let container = makeContainerIfNeeded()
         let page = makePageIfNeeded()
         guard container.attach(to: chatViewController) else {
@@ -466,8 +480,9 @@ public final class AgentWorkspaceUI: NSObject {
             container.hidePage()
             return false
         }
-        guard currentSession() === session, presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true,
-              UIApplication.shared.applicationState == .active, isExpanded else {
+        guard presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true, isExpanded,
+              currentSession() === session, UIApplication.shared.applicationState == .active,
+              request.map({ $0.isCurrent && !Task.isCancelled }) != false else {
             page.deactivate()
             container.hidePage()
             return false
@@ -479,22 +494,37 @@ public final class AgentWorkspaceUI: NSObject {
         return true
     }
 
-    func showForBrowsing(_ session: AISession) throws {
+    func showForBrowsing(_ binding: ForegroundSessionBinding) throws {
+        let session = binding.session
         guard isEnabled else {
             throw AppAgentViewSwitchError.unavailable
         }
         guard hasDisplayableContent(session.displayedWorkspace) else {
             throw AppAgentViewSwitchError.noContent
         }
-        if chatViewController?.uiOwner?.displayState == .collapsed {
-            chatViewController?.uiOwner?.setDisplayState(.expanded, animated: false)
-        }
         if !session.displayedWorkspace.isShown {
             try session.updateWorkspace { data in
                 data.isShown = true
             }
         }
-        guard render() else {
+
+        guard Self.active === self, binding.isCurrent, !Task.isCancelled else {
+            throw AppAgentViewSwitchError.notForeground
+        }
+        if chatViewController?.uiOwner?.displayState == .collapsed {
+            chatViewController?.uiOwner?.setDisplayState(.expanded, animated: false)
+        }
+        guard binding.isCurrent, !Task.isCancelled else {
+            throw AppAgentViewSwitchError.notForeground
+        }
+        let presented = render(requestedBy: binding)
+
+        // 插槽和宿主回调可能在渲染中切换会话。旧请求不能收起新会话的输入栏。
+        guard Self.active === self, binding.isCurrent, !Task.isCancelled else {
+            render()
+            throw AppAgentViewSwitchError.notForeground
+        }
+        guard presented else {
             throw AppAgentViewSwitchError.unavailable
         }
     }

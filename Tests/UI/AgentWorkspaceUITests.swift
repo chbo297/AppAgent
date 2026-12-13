@@ -291,6 +291,144 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(landscape, [landscapeBottom, landscapeLeft, landscapeBottom, landscapeLeft].map(Double.init))
     }
 
+    func testWorkspaceScreenshotReportsCancellationBeforeInterpretingMissingImage() async {
+        let workspace = ScreenshotTool.WorkspaceCapture(isCurrent: { true }, render: { _ in
+            await Task.yield()
+            withUnsafeCurrentTask { $0?.cancel() }
+            return nil
+        })
+
+        let capture = Task {
+            await ScreenshotTool.captureComposite(
+                .workspace, session: AISession(id: "cancelled-capture"), maxPixelWidth: 320,
+                context: .init(), workspace: workspace
+            )
+        }
+
+        guard case .error(let message) = await capture.value else {
+            return XCTFail("Expected a cancelled screenshot error")
+        }
+        XCTAssertEqual(message, "Screenshot cancelled.")
+    }
+
+    func testWorkspaceScreenshotPinsPresentationBeforeHostGate() async throws {
+        let gate = WorkspaceScreenshotGate()
+        let tools = ToolCentral()
+        let tool = ScreenshotTool()
+        await tools.register(tool)
+        let agent = makeIsolatedAgent(
+            profile: AIAgentProfile(autoPersist: false, toolExecutionGate: gate, registerBuiltInTools: false),
+            toolCentral: tools
+        )
+        let session = await agent.createSession()
+        let previous = ScreenshotTool.prepareWorkspaceCapture
+        defer { ScreenshotTool.prepareWorkspaceCapture = previous }
+        ScreenshotTool.prepareWorkspaceCapture = { _ in
+            let generation = gate.generation
+            return ScreenshotTool.WorkspaceCapture(isCurrent: { gate.generation == generation }) { _ in
+                XCTFail("The screenshot must not render a presentation selected during the gate check")
+                return nil
+            }
+        }
+
+        let output = try await tool.execute(arguments: ["target": .string("workspace")], session: session)
+        guard case .error(let message) = output else {
+            return XCTFail("Expected the workspace change to invalidate the request")
+        }
+        XCTAssertEqual(gate.generation, 1)
+        XCTAssertTrue(message.contains("changed before capture"), message)
+    }
+
+    func testWorkspaceScreenshotDiscardsReboundLayersAfterWebSnapshot() async throws {
+        let controller = AppAgentViewController()
+        let workspace = AgentWorkspaceUI(chatViewController: controller)
+        let host = WorkspaceExtensionSpy()
+        workspace.configure(host: host)
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        page.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+        }
+
+        let first = AISession(id: "same-id")
+        let second = AISession(id: "same-id")
+        for session in [first, second] {
+            try session.updateWorkspace { data in
+                data.h5.files["index.html"] = "<main>workspace</main>"
+                data.slots["canvas"] = SessionWorkspace.Slot(isShown: true)
+            }
+        }
+        try page.render(session: first)
+        page.setWorkspaceActive(true)
+        let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
+        let webImage = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
+
+        func capture(
+            snapshot: @escaping @MainActor @Sendable (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?
+        ) async throws -> UIImage? {
+            for _ in 0..<500 {
+                if page.isPageReady {
+                    let capture = try XCTUnwrap(page.prepareCapture(takeWebSnapshot: snapshot, isStillPresented: { true }))
+                    return await capture.render(320)
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("The workspace document did not finish loading")
+            throw CocoaError(.fileReadUnknown)
+        }
+
+        let switched = try await capture { _, _ in
+            await Task.yield()
+            try page.render(session: second)
+            XCTAssertTrue(slot.session === second)
+            return webImage
+        }
+        XCTAssertNil(switched)
+        XCTAssertEqual(slot.snapshotCount, 0, "An old screenshot must never read the new session's slot")
+
+        try page.render(session: first)
+        let roundTrip = try await capture { _, _ in
+            await Task.yield()
+            try page.render(session: second)
+            try page.render(session: first)
+            XCTAssertTrue(slot.session === first)
+            return webImage
+        }
+        XCTAssertNil(roundTrip, "Returning to the same session does not restore the original document binding")
+        XCTAssertEqual(slot.snapshotCount, 0)
+
+        let replacedDocument = try await capture { _, _ in
+            await Task.yield()
+            try first.updateWorkspace { data in
+                data.h5.files["index.html"] = "<main>replacement</main>"
+            }
+            try page.render(session: first)
+            return webImage
+        }
+        XCTAssertNil(replacedDocument, "New HTML must invalidate the screenshot even when the slot stays bound")
+        XCTAssertEqual(slot.snapshotCount, 0)
+
+        let reboundSlot = try await capture { _, _ in
+            await Task.yield()
+            try first.updateSlotContent(["layer": "updated"], slot: "canvas")
+            try page.render(session: first)
+            XCTAssertEqual(slot.lastContent["layer"], "updated")
+            return webImage
+        }
+        XCTAssertNil(reboundSlot, "The same document can still have a new native binding")
+        XCTAssertEqual(slot.snapshotCount, 0)
+
+        let missingWebImage = try await capture { _, _ in nil }
+        XCTAssertNil(missingWebImage, "A missing H5 snapshot must not be reported as a complete workspace image")
+        XCTAssertEqual(slot.snapshotCount, 0)
+
+        let stable = try await capture { _, _ in webImage }
+        XCTAssertNotNil(stable)
+        XCTAssertEqual(slot.snapshotCount, 1)
+    }
+
     func testHostlessH5IgnoresStoredSlotsAndExtensionDisable() throws {
         let controller = AppAgentViewController()
         let workspace = AgentWorkspaceUI(chatViewController: controller)
@@ -620,6 +758,99 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         XCTAssertEqual(report.objectValue?["passed"], .bool(true))
         XCTAssertNil(session.workspace.h5.state["filter"])
+    }
+
+    func testWorkspaceToolKeepsBackgroundWritesAndAllowsBoundSmallBallToSwitchViews() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Workspace switching requires an active application")
+        }
+        let owner = agent()
+        let first = await owner.createSession()
+        let second = await owner.createSession()
+        let ui = AgentUI(agent: owner, session: second, window: AgentUITestWindow(), displayState: .collapsed)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+
+        let tool = AppAgentWorkspaceTool()
+        let navigate: [String: JSONValue] = ["op": .string("switch_view"), "target": .string("chatPanel"), "trigger": .string("now")]
+        let denied = try await tool.execute(arguments: navigate, session: first)
+        guard case .error("not_foreground") = denied else {
+            return XCTFail("A background session must not open the foreground chat panel")
+        }
+        XCTAssertEqual(ui.displayState, .collapsed)
+
+        let write = try await tool.execute(arguments: [
+            "op": .string("write"), "trigger": .string("now"),
+            "files": .object(["index.html": .string("<p>A's result</p>")])
+        ], session: first)
+        guard case .json(let overview) = write else { return XCTFail("Expected a successful write") }
+        XCTAssertEqual(overview["previewError"], .string("not_foreground"))
+        XCTAssertTrue(ui.session === second)
+        XCTAssertEqual(ui.displayState, .collapsed)
+        XCTAssertTrue(second.workspace.h5.files.isEmpty)
+
+        try ui.setSession(first)
+        XCTAssertEqual(first.workspace.h5.files["index.html"], "<p>A's result</p>")
+        XCTAssertEqual(ui.displayState, .collapsed, "The skipped preview must not run on rebind")
+        let switched = try await tool.execute(arguments: navigate, session: first)
+        XCTAssertEqual(switched.stringValue, "chatPanel")
+        XCTAssertEqual(ui.displayState, .expanded)
+    }
+
+    func testWorkspaceRequestDoesNotHideReplacementSession() async throws {
+        final class SwitchOnPresentation: AppAgentUIDelegate {
+            var onPresentation: (() -> Void)?
+
+            func appAgentUIStateDidChange(_ state: AppAgentUIState) {
+                if state.isWorkspaceExpanded {
+                    let callback = onPresentation
+                    onPresentation = nil
+                    callback?()
+                }
+            }
+        }
+
+        for returnBeforeCommit in [false, true] {
+            let agent = agent()
+            let first = await agent.createSession()
+            let next = await agent.createSession()
+            for session in [first, next] {
+                try session.updateWorkspace { data in
+                    data.slots["canvas"] = SessionWorkspace.Slot(isShown: true)
+                    data.isShown = session === next
+                }
+            }
+            let ui = AgentUI(agent: agent, session: first, window: AgentUITestWindow())
+            let host = WorkspaceExtensionSpy()
+            ui.workspace.configure(host: host)
+            ui.show()
+            defer {
+                ui.hide()
+                ui.workspace.tearDown()
+            }
+            let observer = SwitchOnPresentation()
+            observer.onPresentation = {
+                do {
+                    try ui.setSession(next)
+                    if returnBeforeCommit {
+                        try ui.setSession(first)
+                    }
+                } catch {
+                    XCTFail(error.localizedDescription)
+                }
+            }
+            ui.delegate = observer
+            XCTAssertThrowsError(try ui.switchView(to: .workspace, for: first, animated: false))
+            let selected = returnBeforeCommit ? first : next
+            XCTAssertTrue(ui.session === selected)
+            XCTAssertFalse(ui.state.isInputBarCollapsed)
+            XCTAssertFalse(ui.viewController.chatPanelContainer.isHidden)
+            XCTAssertEqual(selected.uiBinding?.isChatPanelVisible, true)
+            XCTAssertNotNil(ui.workspace.liveReport(session: selected))
+        }
     }
 
     func testForegroundH5NeedsNoHostAndWorkspaceToggleLeavesHostAccessoryAlone() async throws {
@@ -1024,6 +1255,7 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
     private(set) var saveCount = 0
     private(set) var unbindCount = 0
     private(set) var disposeCount = 0
+    private(set) var snapshotCount = 0
     private(set) var safeAreas: [UIEdgeInsets] = []
     private(set) var frameAtSafeArea: CGRect = .zero
 
@@ -1043,6 +1275,11 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
         return nil
     }
 
+    func snapshotImage() -> UIImage? {
+        snapshotCount += 1
+        return nil
+    }
+
     func unbind() {
         unbindCount += 1
         session = nil
@@ -1050,6 +1287,15 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
 
     func dispose() {
         disposeCount += 1
+    }
+}
+@MainActor
+private final class WorkspaceScreenshotGate: ToolExecutionGate {
+    private(set) var generation = 0
+
+    func rejection(for tool: any ToolProtocol, arguments: [String: JSONValue], session: AISession) async -> String? {
+        generation += 1
+        return nil
     }
 }
 #endif

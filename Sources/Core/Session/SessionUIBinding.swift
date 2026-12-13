@@ -7,6 +7,9 @@
 //
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// 会话绑定在对话界面上时的界面状态（`AISession.uiBinding`；nil = 没有绑定在任何对话界面上）。
 ///
@@ -44,8 +47,8 @@ public struct SessionUIBinding: Sendable, Equatable {
         isUIVisible && isApplicationActive && isWorkspaceExpanded
     }
 
-    /// 会话在前台：对话面板和工作区至少有一个在用户眼前。只有前台会话可以改动当前界面；
-    /// 专注浏览工作区时也算前台。
+    /// 对话面板或工作区至少有一个在用户眼前，供依赖可见内容的界面门禁使用。
+    /// `open_entry` 检查的是前台 AgentUI 的会话绑定，对话面板收起后仍可开页。
     public var isForeground: Bool {
         isChatPanelVisible || isWorkspaceVisible
     }
@@ -54,7 +57,40 @@ public struct SessionUIBinding: Sendable, Equatable {
 /// 写入方身份 + 状态，放在同一把锁里，保证「谁写的」和「写了什么」一起变。
 struct SessionUIBindingRecord: Sendable {
     let owner: ObjectIdentifier
+    /// Preserved when the panel changes shape. Renewed on unbind or full UI hide/show.
+    let id: UUID
     let binding: SessionUIBinding
+}
+
+/// Identifies an originating UI binding across async work and synchronous host callbacks.
+struct ForegroundSessionBinding: Sendable {
+    let session: AISession
+    let id: UUID
+
+    init?(session: AISession) {
+        guard let record = session.uiBindingRecord, record.binding.isUIVisible, record.binding.isApplicationActive else {
+            return nil
+        }
+        self.session = session
+        self.id = record.id
+    }
+
+    @MainActor
+    var isCurrent: Bool { Self.currentID(for: session) == id }
+
+    @MainActor
+    static func currentID(for session: AISession) -> UUID? {
+        #if canImport(UIKit)
+        guard let ui = AgentUI.foreground, ui.isVisible, ui.session === session, ui.agent.sessionManager.isActive(session),
+              ui.viewController.isApplicationActive, UIApplication.shared.applicationState == .active,
+              let record = session.uiBindingRecord, record.owner == ObjectIdentifier(ui.viewController) else {
+            return nil
+        }
+        return record.id
+        #else
+        return nil
+        #endif
+    }
 }
 
 extension AISession {
@@ -70,7 +106,8 @@ extension AISession {
             guard record == nil || record?.owner == owner || takesOver else {
                 return
             }
-            record = SessionUIBindingRecord(owner: owner, binding: binding)
+            let id = record?.owner == owner && record?.binding.isUIVisible == binding.isUIVisible ? record?.id : nil
+            record = SessionUIBindingRecord(owner: owner, id: id ?? UUID(), binding: binding)
         }
     }
 

@@ -23,7 +23,8 @@ final class HostToolsTests: XCTestCase {
 
     // MARK: - Entry opening submission
 
-    private actor QueuedEntryProvider: AppEntryOpeningProvider {
+    @MainActor
+    private final class QueuedEntryProvider: AppEntryOpeningProvider {
         struct Request: Sendable, Equatable {
             let entryKey: String
             let parameters: [String: JSONValue]
@@ -54,14 +55,15 @@ final class HostToolsTests: XCTestCase {
             ]
         }
 
-        func openEntry(
+        func prepareEntry(
             entryKey: String,
-            parameters: [String: JSONValue]
-        ) async throws {
+            parameters: [String: JSONValue],
+            session: AISession
+        ) async throws -> AppEntryNavigation {
             guard entryKey == "profile" || entryKey == "home" else {
                 throw Rejection.unknownEntry
             }
-            pendingRequests.append(Request(entryKey: entryKey, parameters: parameters))
+            return { self.pendingRequests.append(Request(entryKey: entryKey, parameters: parameters)) }
         }
 
         func finishPresentation() {
@@ -72,9 +74,15 @@ final class HostToolsTests: XCTestCase {
         }
     }
 
+    private func makeEntryTool(provider: QueuedEntryProvider) -> AppOpenEntryTool {
+        let id = UUID()
+        return AppOpenEntryTool(provider: provider, foregroundBindingID: { _ in id })
+    }
+
+    @MainActor
     func testEntryRequestIsSubmittedBeforePresentation() async throws {
         let provider = QueuedEntryProvider()
-        let tool = AppOpenEntryTool(provider: provider)
+        let tool = makeEntryTool(provider: provider)
         let parameters: [String: JSONValue] = [
             "user_id": .string("123"),
             "options": .object(["values": .array([.number(7), .bool(false), .null])])
@@ -94,19 +102,20 @@ final class HostToolsTests: XCTestCase {
             "Product entry request submitted for 'profile'; presentation and flow completion are unconfirmed."
         )
 
-        let pending = await provider.pendingRequests
-        let presentedBeforeCompletion = await provider.presentedEntryKey
+        let pending = provider.pendingRequests
+        let presentedBeforeCompletion = provider.presentedEntryKey
         XCTAssertEqual(pending, [.init(entryKey: "profile", parameters: parameters)])
         XCTAssertNil(presentedBeforeCompletion)
 
-        await provider.finishPresentation()
-        let presentedAfterCompletion = await provider.presentedEntryKey
+        provider.finishPresentation()
+        let presentedAfterCompletion = provider.presentedEntryKey
         XCTAssertEqual(presentedAfterCompletion, "profile")
     }
 
+    @MainActor
     func testEntryRejectionDoesNotReportSubmission() async throws {
         let provider = QueuedEntryProvider()
-        let tool = AppOpenEntryTool(provider: provider)
+        let tool = makeEntryTool(provider: provider)
         do {
             _ = try await tool.execute(arguments: ["entryKey": .string("unknown")], session: makeSession())
             XCTFail("A rejected request must propagate the provider error")
@@ -114,12 +123,13 @@ final class HostToolsTests: XCTestCase {
             // A real rejection before submission remains an error.
         }
 
-        let pending = await provider.pendingRequests
-        let presented = await provider.presentedEntryKey
+        let pending = provider.pendingRequests
+        let presented = provider.presentedEntryKey
         XCTAssertTrue(pending.isEmpty)
         XCTAssertNil(presented)
     }
 
+    @MainActor
     func testEntryListingDoesNotSubmitRequest() async throws {
         let provider = QueuedEntryProvider()
         let tool = AppOpenEntryTool(provider: provider)
@@ -135,15 +145,16 @@ final class HostToolsTests: XCTestCase {
         XCTAssertNil(entries.last?["parameters"])
         XCTAssertNil(entries.last?["required"])
         XCTAssertNil(result["submitted"])
-        let pending = await provider.pendingRequests
+        let pending = provider.pendingRequests
         XCTAssertTrue(pending.isEmpty)
     }
 
+    @MainActor
     func testEntryOpensWithParametersOmitted() async throws {
         let provider = QueuedEntryProvider()
-        let tool = AppOpenEntryTool(provider: provider)
+        let tool = makeEntryTool(provider: provider)
         _ = try await tool.execute(arguments: ["entryKey": .string("home")], session: makeSession())
-        let pending = await provider.pendingRequests
+        let pending = provider.pendingRequests
         XCTAssertEqual(pending, [.init(entryKey: "home", parameters: [:])])
     }
 

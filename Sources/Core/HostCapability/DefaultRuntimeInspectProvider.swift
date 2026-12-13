@@ -220,16 +220,19 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
 
     // MARK: - 模拟用户操作（语义级）
 
-    public func activateView(path: String, event: String?, context: HostInspectionContext) async -> String {
-        await MainActor.run { Self.activate(path: path, event: event, context: context) }
+    @MainActor
+    public func activateView(path: String, event: String?, context: HostInspectionContext) -> String {
+        Self.activate(path: path, event: event, context: context)
     }
 
-    public func navigatePage(target: String, context: HostInspectionContext) async -> String {
-        await MainActor.run { Self.navigate(target: target, context: context) }
+    @MainActor
+    public func navigatePage(target: String, context: HostInspectionContext) -> String {
+        Self.navigate(target: target, context: context)
     }
 
-    public func scrollPage(path: String?, direction: String, amount: Double?, context: HostInspectionContext) async -> String {
-        await MainActor.run { Self.scroll(path: path, direction: direction, amount: amount, context: context) }
+    @MainActor
+    public func scrollPage(path: String?, direction: String, amount: Double?, context: HostInspectionContext) -> String {
+        Self.scroll(path: path, direction: direction, amount: amount, context: context)
     }
 
     /// 只做「按 path 找到视图 + 查方法签名 + 对作用域白名单」，一行运行时状态都不改 ——
@@ -370,6 +373,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             if let rejection = activationRejection(for: found.control) {
                 return rejection
             }
+            guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
             found.control.sendActions(for: controlEvent)
             return "OK. 已激活 \(location(path: path, hops: found.hops, object: found.control, context: context)) "
                 + "via sendActions(\(eventName(controlEvent)))"
@@ -382,6 +386,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
                 + "via accessibilityActivate()"
                 + pageChangeNote(from: before, context: context)
         }
+        guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
         return "(no activatable target at or above '\(path)': 没有 UIControl 祖先，accessibilityActivate() 也不接受。"
             + "只挂手势识别器的视图无法可靠触发——页面跳转请用 page_navigate，其它状态改动用 view_set / property_set)"
     }
@@ -433,7 +438,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         var hops = 0
         while let current = node, hops <= 6 {
             if HostInspectionUIKit.includes(current, context: context),
-               activationRejection(for: current) == nil, current.accessibilityActivate() {
+               activationRejection(for: current) == nil, RuntimeInspectTool.allowsUIAction, current.accessibilityActivate() {
                 return (current, hops)
             }
             node = current.superview
@@ -493,6 +498,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             guard let nav = chain.compactMap({ $0 as? UINavigationController }).last else {
                 return "(no UINavigationController in the scoped window)"
             }
+            guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
             let popped = key == "poptoroot"
                 ? nav.popToRootViewController(animated: true)
                 : nav.popViewController(animated: true).map { [$0] }
@@ -504,6 +510,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             guard let presenter = chain.last(where: { $0.presentedViewController != nil }) else {
                 return "(nothing is presented modally)"
             }
+            guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
             presenter.dismiss(animated: true)
             return "OK. 已关闭模态页（动画进行中，要确认结果就再调一次 ui_hierarchy）"
         default:
@@ -542,14 +549,18 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         guard index != tab.selectedIndex else {
             return "OK. 已经在 tab \(index)，未做改动 · \(describePage(before))"
         }
+        guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
         // 先问 delegate。跳过这一步就不是「模拟用户点击」而是绕开宿主自己的规则了。
         if let delegate = tab.delegate,
            delegate.tabBarController?(tab, shouldSelect: children[index]) == false {
             return "(the host's UITabBarControllerDelegate refused to select tab \(index))"
         }
+        guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
         tab.selectedIndex = index
         // 程序化改 selectedIndex 时 UIKit 不会发 didSelect，用户点击时会——补上才算等价。
-        tab.delegate?.tabBarController?(tab, didSelect: children[index])
+        if RuntimeInspectTool.allowsUIAction {
+            tab.delegate?.tabBarController?(tab, didSelect: children[index])
+        }
         return "OK. 已切到 tab \(index)" + pageChangeNote(from: before, context: context)
     }
 
@@ -573,6 +584,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             guard let axis = accessibilityScrollDirection(direction) else {
                 return "(unknown direction '\(direction)'; use up / down / left / right)"
             }
+            guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
             guard start.accessibilityScroll(axis) else {
                 return "(nothing scrollable at or under the given path, and accessibilityScroll() was refused)"
             }
@@ -593,6 +605,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         offset.x = min(max(offset.x, -inset.left), max(-inset.left, content.width + inset.right - size.width))
         let previous = scrollView.contentOffset
         guard offset != previous else { return "OK. 已经到 \(direction) 方向的尽头，未做改动" }
+        guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
         scrollView.setContentOffset(offset, animated: true)
         return "OK. \(HostUINaming.view(scrollView, context: context)) 往 \(direction) 滚 \(screens) 屏："
             + "contentOffset (\(Int(previous.x)), \(Int(previous.y))) → (\(Int(offset.x)), \(Int(offset.y)))"

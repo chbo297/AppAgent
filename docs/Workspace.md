@@ -70,7 +70,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 
 - 原生入口 `ui.switchView(to:for:animated:)` 操作当前 UI 绑定的会话，输入栏在小球状态也能调用。目标 `.workspace` 展示当前工作区并临时让出对话面板；`.chatPanel` 恢复会话的收起、半屏或全屏档位。两种目标下 Agent 都保持展开。
 - 每个会话共用一个工作窗口。成功回答若生成了展示，SDK 按该轮保存交付时的文件、页面状态、插槽内容和状态，并默认展示最新结果。纯文字回答沿用当前窗口。点击回复正文左下角的窗口图标可切换到该轮，再点可收起；顶栏开关控制当前展示。按钮选中表示该轮正在窗口中展示。
-- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 可立即切换到 workspace 或 chatPanel。没有逐轮展示数据的旧会话仍可从顶栏打开保存的当前工作区。
+- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 只在发起会话仍绑定前台时切换到 workspace 或 chatPanel，收成小球仍可切换。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可从顶栏打开保存的当前工作区。
 - H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换，读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
 
 新建可视化答案时，模型先写包含标题、主要分区和已知内容的首屏，在同一次 `write` 上带 `trigger: now`。原生插槽就绪时也可在 `show` 上带该参数。工具先提交会话数据，再通过已有的前台切换入口展开 Workspace、临时让出对话面板。对于已经画好的框架，可直接调用 `switch_view(target: workspace, trigger: now)` 专注查看。单独调用普通 `show` 会保留聊天面板的当前状态。回执中的 `onScreen` 表示工作区已在屏幕上，`focused` 表示工作区在屏幕上且对话面板已让出。切换未成功时，回执中的 `previewError` 说明原因。首屏依赖页面状态时，在同一次 `write` 传入 `state`，页面文件和状态一起校验并提交。主会话在每批操作后用 `edit` 或 `set_state` 展示已核验的进度，用户可随时回到聊天。执行失败、取消或重启恢复中断轮次时，属于该轮且正在显示的草稿会收起，文件与页面状态仍可查看。
@@ -105,6 +105,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 ## 截图
 
 `screenshot target=workspace` 截当前会话正在前台的工作区：插槽在下、H5（WKWebView 快照）在上、再画收起按钮。
+等待 H5 快照期间，如果工作区收起、切换会话或答案，或者网页或插槽重新绑定，本次截图作废。
 插槽默认按普通视图渲染；内容由 OpenGL / Metal 引擎绘制时，宿主实现 `AppAgentWorkspaceSlotView.snapshotImage()`
 返回引擎截图（百度地图子图区返回 `BMMapViewAPI.snapshot`）。`target=screen` 按窗口层级合成整屏。两者都是用户眼前的画面，
 不走宿主检查边界、不需要授权、不落盘。`target=app`（默认）合成所选场景与 scope 内的可见窗口，包括其中 present 的页面。显式传 `path:"W<n>:root"` 可只截指定窗口，传子路径可截局部视图。

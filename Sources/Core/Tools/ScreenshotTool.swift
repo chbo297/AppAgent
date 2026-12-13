@@ -76,6 +76,12 @@ public struct ScreenshotTool: ToolProtocol {
                 return .error("save_as_file only works with target app.")
             }
         }
+        #if canImport(UIKit)
+        // Pin the presentation before the asynchronous host gate. Render only after the gate allows it.
+        let workspace = target == .workspace ? await MainActor.run {
+            Self.prepareWorkspaceCapture?(session)
+        } : nil
+        #endif
         let context: HostInspectionContext
         do {
             context = try await Self.captureContext(
@@ -87,7 +93,8 @@ public struct ScreenshotTool: ToolProtocol {
         #if canImport(UIKit)
         if target != .app {
             let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
-            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth, context: context)
+            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth,
+                                               context: context, workspace: workspace)
         }
         let requestedPath = arguments["path"]?.stringValue
         let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
@@ -242,14 +249,19 @@ public struct ScreenshotTool: ToolProtocol {
         }
     }
 
-    /// 工作区截图由 UI 层装上（`AgentWorkspaceUI`）：该会话的工作区正在前台时返回合成好的画面，否则 nil。
-    /// Core 不引用 UI，和 `AppAgentWorkspaceTool.liveReporter` 一样只经这一个 hook 回接。
-    @MainActor static var workspaceCapturer: ((AISession, CGFloat) async -> UIImage?)?
+    /// The UI owns the presentation identity. Core checks it again before encoding.
+    struct WorkspaceCapture: Sendable {
+        let isCurrent: @MainActor @Sendable () -> Bool
+        let render: @MainActor @Sendable (CGFloat) async -> UIImage?
+    }
+
+    @MainActor static var prepareWorkspaceCapture: ((AISession) -> WorkspaceCapture?)?
 
     /// workspace / screen：用户眼前的画面，不走宿主检查边界，也不需要授权。
     @MainActor
     static func captureComposite(
-        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext
+        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext,
+        workspace: WorkspaceCapture?
     ) async -> Tool.Output {
         guard !Task.isCancelled else {
             return .error("Screenshot cancelled.")
@@ -261,11 +273,24 @@ public struct ScreenshotTool: ToolProtocol {
         let source: String
         switch target {
         case .workspace:
-            guard let capturer = workspaceCapturer, let captured = await capturer(session, maxPixelWidth) else {
+            guard let workspace else {
                 if AppAgentWorkspaceTool.liveReporter?(session) != nil {
                     return .error("The workspace is on screen but its composed image is unavailable. Retry after the current layout finishes.")
                 }
                 return .error("This conversation's workspace is not on screen. Use workspace(op: switch_view, target: workspace, trigger: now) and retry.")
+            }
+            guard workspace.isCurrent() else {
+                return .error("The workspace changed before capture. Retry on the intended page.")
+            }
+            let captured = await workspace.render(maxPixelWidth)
+            guard !Task.isCancelled else {
+                return .error("Screenshot cancelled.")
+            }
+            guard workspace.isCurrent() else {
+                return .error("The workspace changed during capture. Retry on the intended page.")
+            }
+            guard let captured else {
+                return .error("The workspace image is unavailable. Retry after the current layout finishes.")
             }
             image = captured
             source = "this conversation's workspace"

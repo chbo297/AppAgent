@@ -5,6 +5,9 @@
 
 import Foundation
 
+/// Submits navigation synchronously on the main actor after the SDK checks the session binding.
+public typealias AppEntryNavigation = @MainActor @Sendable () throws -> Void
+
 /// Protocol for host apps to expose openable product entries to the agent.
 ///
 /// An entry is a product-level destination: opening it may present one page or
@@ -18,14 +21,18 @@ public protocol AppEntryOpeningProvider: Sendable {
     /// Opt individual entries and parameter combinations into manual reopening.
     func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation?
 
-    /// Submit a request to open a specific entry.
+    /// Prepare an entry for the originating session. Asynchronous work may update that session's data.
+    /// Put all UI changes in the returned closure. The SDK may discard it if the session switched
+    /// or the task was cancelled. Submit navigation in the closure itself, without deferring it.
     ///
-    /// A normal return means the host accepted/submitted the request. It does not
+    /// A normal return from the closure means the host accepted/submitted the request. It does not
     /// confirm that the destination is visible or that the flow has completed.
     /// Throw when the request cannot be accepted/submitted. Once submitted, do not
     /// throw solely because presentation is pending or its completion is unknown;
     /// reporting failure at that point can cause a duplicate request on retry.
-    func openEntry(entryKey: String, parameters: [String: JSONValue]) async throws
+    func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppEntryNavigation
 }
 
 extension AppEntryOpeningProvider {

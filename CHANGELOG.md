@@ -353,6 +353,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- `app_action` 的界面改动、`app_ui` 的点按／导航／滚动和 Workspace 切换在提交前校验原会话绑定。小球态仍可操作，后台数据继续写回原会话。`AppActionProvider` 改用 `prepareAction` 区分数据和 UI，运行时 UI 操作改为主线程同步接口。
+- `open_entry` 在主线程提交宿主导航前检查会话绑定和取消，收成小球时仍可跳转。切走后结果留在原会话，切回不补跳。宿主改用 `AppEntryOpeningProvider.prepareEntry` 异步准备并返回同步导航闭包。
+- 修复工作区截图等待宿主门禁或网页快照时可能交付错误画面的问题。会话、答案、文档或插槽绑定失效时丢弃截图，H5 快照缺失或请求取消时返回错误。
 - 模型流只接收首个结束信号，保留尾部用量。断流时先交付已解码的尾帧正文，再报告流错误。
 - 修复 SSE 字段值以 Unicode 组合符开头时丢失数据或多留分隔空格的问题，保留上游纯文本错误正文。
 - 修复部分 iPad 上 AppAgent 透明浮层拦截宿主触摸的问题。助手的可交互区域和弹窗继续由浮层处理。

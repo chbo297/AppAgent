@@ -314,7 +314,7 @@ enum CapabilitySelfCheck {
         }
         // page_navigate 的端到端回归：一次调用换页，且结果里就能看出页面真的动了
         // （不用再补一轮 ui_hierarchy 去确认）。切走再切回，不留下副作用。
-        if let tabTruth, tabTruth.count > 1 {
+        if let tabTruth, tabTruth.count > 1, canCheckForegroundActions(session) {
             let other = (tabTruth.selected + 1) % tabTruth.count
             let switched = await withBudget { () async throws -> String in
                 try await runtime.execute(arguments: [
@@ -338,6 +338,10 @@ enum CapabilitySelfCheck {
             await check(rec, "page_navigate 拒绝不存在的 tab", runtime,
                         ["op": .string("page_navigate"), "target": .string("tab:不存在的页面")],
                         expect: .errorContains("no tab matches"), session: session)
+        } else if !canCheckForegroundActions(session) {
+            await check(rec, "后台 page_navigate 不切页", runtime,
+                        ["op": .string("page_navigate"), "target": .string("tab:0")],
+                        expect: .errorContains("not_foreground"), session: session)
         }
         // Use a handle obtained through approved SDK inspection, then try it in host scope.
         // Guessing a valid path must not bypass ownership at read/write/screenshot entry points.
@@ -799,6 +803,12 @@ enum CapabilitySelfCheck {
         _ rec: Recorder, session: AISession, runtime: SelfCheckRuntimeTools,
         windowPrefix: String, hiddenPath: String
     ) async {
+        guard canCheckForegroundActions(session) else {
+            await check(rec, "后台 view_activate 不点按", runtime,
+                        ["op": .string("view_activate"), "path": .string(hiddenPath)],
+                        expect: .errorContains("not_foreground"), session: session)
+            return
+        }
         guard let paths = await MainActor.run(body: { installProbeButton(windowPrefix: windowPrefix) }) else {
             rec.record("探针按钮已挂载", ok: false, detail: "no window available")
             return
@@ -1096,6 +1106,11 @@ enum CapabilitySelfCheck {
     }
     // MARK: - 需宿主注入 Provider 的工具
 
+    private static func canCheckForegroundActions(_ session: AISession) -> Bool {
+        let binding = session.uiBinding
+        return binding?.isUIVisible == true && binding?.isApplicationActive == true
+    }
+
     private static func checkHostProviderTools(_ rec: Recorder, session: AISession) async {
         rec.section("app_state / open_entry / app_action (demo providers)")
         // open_entry 会真的切 tab，记下原位置，这一节结束后还原。
@@ -1109,8 +1124,20 @@ enum CapabilitySelfCheck {
 
         let openEntry = AppOpenEntryTool(provider: DemoEntryProvider())
         await check(rec, "open_entry list entries", openEntry, [:], session: session)
-        await check(rec, "open_entry(profile)", openEntry,
-                    ["entryKey": .string("profile")], session: session)
+        let shouldNavigate = canCheckForegroundActions(session)
+        let opening = await withBudget {
+            try await openEntry.execute(arguments: ["entryKey": .string("profile")], session: session)
+        }
+        let profileTab: Bool = await MainActor.run { DemoAgentHolder.hostTabBarController?.selectedIndex == 2 }
+        let tabUnchanged: Bool = await MainActor.run { DemoAgentHolder.hostTabBarController?.selectedIndex == previousTab }
+        if case .json(let receipt)? = opening {
+            let ok = shouldNavigate
+                ? receipt["submitted"] == .bool(true) && profileTab
+                : receipt["code"] == .string("not_foreground") && tabUnchanged
+            rec.record("open_entry(profile)", ok: ok, detail: opening?.stringValue ?? "")
+        } else {
+            rec.record("open_entry(profile)", ok: false, detail: opening?.stringValue ?? "no result")
+        }
         await check(rec, "open_entry(unknown) rejected", openEntry,
                     ["entryKey": .string("nowhere")],
                     expect: .errorContains("nowhere"), session: session)
@@ -1120,10 +1147,11 @@ enum CapabilitySelfCheck {
         await check(rec, "app_action(toggle_dark_mode)", action, [
             "action": .string("toggle_dark_mode"),
             "parameters": .object(["enabled": .bool(true)])
-        ], session: session)
+        ], expect: shouldNavigate ? .ok : .errorContains("not_foreground"), session: session)
         await check(rec, "app_action(unknown) rejected", action,
                     ["action": .string("nope")],
                     expect: .errorContains("nope"), session: session)
+        guard shouldNavigate else { return }
         // 深浅色是全局观感，测完复位成跟随系统。
         let styleReset = await withBudget { () async throws -> Bool in
             await MainActor.run {
@@ -1536,12 +1564,14 @@ struct DemoEntryProvider: AppEntryOpeningProvider {
         ]
     }
 
-    func openEntry(entryKey: String, parameters: [String: JSONValue]) async throws {
+    func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppEntryNavigation {
         guard let index = Self.tabs[entryKey] else {
             throw NSError(domain: "DemoEntry", code: 404,
                           userInfo: [NSLocalizedDescriptionKey: "Unknown entry '\(entryKey)'"])
         }
-        try await MainActor.run {
+        return {
             guard let tabs = DemoAgentHolder.hostTabBarController else {
                 throw NSError(domain: "DemoEntry", code: 503,
                               userInfo: [NSLocalizedDescriptionKey: "Host tab bar unavailable"])
@@ -1560,24 +1590,27 @@ struct DemoActionProvider: AppActionProvider {
         ]
     }
 
-    func execute(action: String, parameters: [String: JSONValue]) async throws -> Tool.Output {
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession
+    ) async throws -> AppActionExecution {
         switch action {
         case "toggle_dark_mode":
             let enabled = parameters["enabled"]?.boolValue ?? true
-            await MainActor.run {
+            return .updateUI {
                 DemoAgentHolder.hostTabBarController?.overrideUserInterfaceStyle = enabled ? .dark : .light
+                return .json(.object(["success": .bool(true), "dark": .bool(enabled)]))
             }
-            return .json(.object(["success": .bool(true), "dark": .bool(enabled)]))
         case "bump_tab":
-            let index = await MainActor.run { () -> Int in
-                guard let tabs = DemoAgentHolder.hostTabBarController else { return -1 }
+            return .updateUI {
+                guard let tabs = DemoAgentHolder.hostTabBarController else {
+                    return .error("Host tab bar unavailable")
+                }
                 let next = (tabs.selectedIndex + 1) % max(1, tabs.viewControllers?.count ?? 1)
                 tabs.selectedIndex = next
-                return next
+                return .json(.object(["success": .bool(true), "tab": .number(Double(next))]))
             }
-            return .json(.object(["success": .bool(true), "tab": .number(Double(index))]))
         default:
-            return .error("Unknown action '\(action)'")
+            return .completed(.error("Unknown action '\(action)'"))
         }
     }
 }

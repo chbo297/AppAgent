@@ -217,14 +217,20 @@ public final class AgentUI {
 
     /// 切换当前会话的查看目标；原对话档位由会话继续持有。
     public func switchView(to target: AppAgentViewTarget, for session: AISession, animated: Bool = true) throws {
-        guard Self.foreground === self, self.session === session, viewController.isApplicationActive,
-              UIApplication.shared.applicationState == .active else {
+        guard Self.foreground === self, let binding = ForegroundSessionBinding(session: session), binding.isCurrent,
+              !Task.isCancelled else {
             throw AppAgentViewSwitchError.notForeground
         }
         if target == .workspace {
-            try workspace.showForBrowsing(session)
+            try workspace.showForBrowsing(binding)
+            guard binding.isCurrent, !Task.isCancelled else {
+                throw AppAgentViewSwitchError.notForeground
+            }
             viewController.chatPanelView.listView.rememberWorkspaceReadingPosition()
             viewController.inputBar.endEditing(true)
+            guard binding.isCurrent, !Task.isCancelled else {
+                throw AppAgentViewSwitchError.notForeground
+            }
             viewController.chatPanelContainer.isHidden = true
             viewController.notifyUIStateChangeIfNeeded(reason: .workspace)
         } else {
