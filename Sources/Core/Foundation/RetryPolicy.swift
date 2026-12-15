@@ -11,7 +11,7 @@ import Foundation
 /// Reference: hermes-agent `retry_utils.py`.
 public struct RetryPolicy: Sendable {
     /// Maximum consecutive retries for the current model, excluding the initial request. Default: 3.
-    /// Resets after a successful stream or model fallback; retries also consume the turn's maxIterations.
+    /// Resets after a successful stream or model fallback. Transport retries stay in the current round.
     public var maxRetries: Int
     /// Base delay in seconds for the first retry. Default: 1.0.
     public var baseDelay: TimeInterval
@@ -30,6 +30,14 @@ public struct RetryPolicy: Sendable {
         self.baseDelay = baseDelay
         self.maxDelay = maxDelay
         self.jitterFactor = jitterFactor
+    }
+
+    // 同一请求尚未发出时只补试一次。已发出的请求、HTTP 响应和流中断仍用原有预算。
+    func limit(for failure: ClassifiedError, waitingForConnection: Bool) -> Int {
+        if waitingForConnection && failure.isTransportFailure {
+            return min(1, maxRetries)
+        }
+        return maxRetries
     }
 
     /// Calculate the delay for a given attempt number (0-based).
@@ -80,5 +88,16 @@ public struct HTTPRetryAdvice: Sendable {
             return nil
         }
         return seconds
+    }
+}
+
+extension ClassifiedError {
+    var isTransportFailure: Bool {
+        switch reason {
+        case .connection, .dns, .transport, .timeout, .offline:
+            return statusCode == nil
+        default:
+            return false
+        }
     }
 }

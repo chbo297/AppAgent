@@ -246,16 +246,43 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         }
     }
 
+    // URLSession 的委托不继承任务局部值。每次请求只关联自己的计时状态。
+    private final class UploadObserver: NSObject, URLSessionTaskDelegate {
+        let activity: StreamIdleGuard.Activity
+
+        init(_ activity: StreamIdleGuard.Activity) {
+            self.activity = activity
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            guard totalBytesSent > 0 else {
+                return
+            }
+            activity.state.mutate {
+                if $0.metrics.firstUpload == nil {
+                    $0.metrics.firstUpload = ProcessInfo.processInfo.systemUptime
+                }
+            }
+        }
+    }
+
     private func receiveResponse(
         request: URLRequest,
         apiProtocol: APIProtocol,
         trace: ProviderWireTrace,
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
-        StreamIdleGuard.Activity.current?.state.mutate {
+        let activity = StreamIdleGuard.Activity.current
+        let observer = request.httpBody?.isEmpty == false ? activity.map(UploadObserver.init) : nil
+        activity?.state.mutate {
             $0.networkStarted = true
+            $0.uploadPendingSince = observer == nil ? nil : Date()
         }
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request, delegate: observer)
+        activity?.state.mutate {
+            $0.metrics.headersReceived = ProcessInfo.processInfo.systemUptime
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             continuation.finish(throwing: ModelError.invalidResponse)
             return

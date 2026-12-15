@@ -46,6 +46,7 @@ final class StreamInterruptionTests: XCTestCase {
             XCTAssertEqual(provider.attempts, failures == 1 ? 2 : 4)
             XCTAssertEqual(fallback.attempts, 0, "连接故障即使有半截正文也不探测其他模型")
             let record = try XCTUnwrap(session.turnRecord(turnID: 1))
+            XCTAssertEqual(record.roundCount, 1)
             if failures == 1 {
                 XCTAssertNil(finalError)
                 XCTAssertNil(session.uiState.lastError)
@@ -157,6 +158,61 @@ final class StreamInterruptionTests: XCTestCase {
     }
 
     // MARK: - 看门狗本身
+
+    func testConnectionBudgetEndsOnUploadOrHeadersWithoutCuttingOffThinking() {
+        var snapshot = StreamIdleGuard.Activity.Snapshot()
+        snapshot.networkStarted = true
+        let start = snapshot.startedAt.addingTimeInterval(5)
+        snapshot.uploadPendingSince = start
+        XCTAssertTrue(snapshot.waitingForConnection)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 15)
+        XCTAssertEqual(snapshot.idle(at: start.addingTimeInterval(8)), 8)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 3), 3)
+        snapshot.metrics.firstUpload = 1
+        XCTAssertFalse(snapshot.waitingForConnection)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        snapshot.metrics.firstUpload = nil
+        snapshot.metrics.headersReceived = 2
+        XCTAssertFalse(snapshot.waitingForConnection)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+    }
+
+    func testUnsentRequestRetriesOnceWithoutSpendingAnotherRound() async throws {
+        for limit in [1, 4] {
+            let provider = NetworkFailureProvider(failures: 4, error: URLError(.timedOut), pending: true)
+            let central = ModelProviderCentral()
+            await central.register(name: "p", provider: provider)
+            let agent = AIAgent(
+                id: "connect-\(UUID().uuidString)",
+                profile: AIAgentProfile(maxIterations: limit, autoPersist: false, registerBuiltInTools: false),
+                toolCentral: ToolCentral(), providerCentral: central, modelPolicy: ModelPolicy(primary: "p/m"),
+                memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage()
+            )
+            let session = await agent.createSession(title: "连接超时")
+            let executor = LLMExecutor(session: session, retryPolicy: RetryPolicy(baseDelay: 0))
+            var rounds: [Int] = []
+            var notices: [String] = []
+            var errors: [Error] = []
+            for await event in executor.run("测试") {
+                switch event {
+                case .started(let round):
+                    rounds.append(round)
+                case .notice(let text):
+                    notices.append(text)
+                case .error(let error):
+                    errors.append(error)
+                default:
+                    break
+                }
+            }
+            XCTAssertEqual(rounds, [1])
+            XCTAssertEqual(session.turnRecord(turnID: 1)?.roundCount, 1)
+            XCTAssertEqual(provider.attempts, min(limit, 2))
+            XCTAssertEqual(errors.count, 1)
+            XCTAssertEqual(ErrorClassifier.classify(try XCTUnwrap(errors.first)).reason, .timeout)
+            XCTAssertEqual(notices.contains("尚未连上模型服务，正在重试（1/1）"), limit > 1)
+        }
+    }
 
     func testNetworkRequestHasBoundedTimeForBufferedContent() {
         var snapshot = StreamIdleGuard.Activity.Snapshot()
@@ -372,13 +428,15 @@ private final class NetworkFailureProvider: ModelProvider, @unchecked Sendable {
     let models = [ModelSpec(id: "m")]
     let requestTimeout: TimeInterval = 5
     let failures: Int
+    let pending: Bool
     let error: Error
     @Locked private(set) var attempts = 0
 
     init(failures: Int, error: Error = NSError(
         domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost,
         userInfo: [NSLocalizedDescriptionKey: "找不到指定主机"]
-    )) {
+    ), pending: Bool = false) {
+        self.pending = pending
         self.failures = failures
         self.error = error
     }
@@ -395,7 +453,14 @@ private final class NetworkFailureProvider: ModelProvider, @unchecked Sendable {
         }
         return AsyncThrowingStream { continuation in
             if attempt <= failures {
-                continuation.yield(.textDelta("未完成正文"))
+                if pending {
+                    StreamIdleGuard.Activity.current?.state.mutate {
+                        $0.networkStarted = true
+                        $0.uploadPendingSince = Date()
+                    }
+                } else {
+                    continuation.yield(.textDelta("未完成正文"))
+                }
                 continuation.finish(throwing: error)
             } else {
                 continuation.yield(.textDelta("恢复成功"))

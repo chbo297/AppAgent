@@ -792,6 +792,10 @@ public final class LLMExecutor: @unchecked Sendable {
 
         var skillContext: AIAgentMessage?
         var didPrepareSkills = false
+
+        // 每次请求都占用会话的总预算。传输重试沿用当前展示轮次，独立记录尝试次数。
+        var round = 0
+        var retryingTransport = false
         while state.iteration < maxIterations {
             // Check cancellation
             guard !Task.isCancelled else {
@@ -811,8 +815,12 @@ public final class LLMExecutor: @unchecked Sendable {
 
             state.iteration += 1
             currentIteration = state.iteration
-            journal.advanceRound(state.iteration)
-            continuation.yield(.started(turn: state.iteration))
+            if !retryingTransport {
+                round += 1
+                journal.advanceRound(round)
+                continuation.yield(.started(turn: round))
+            }
+            retryingTransport = false
             Logger.info("LLMExecutor", "--- iteration \(state.iteration)/\(maxIterations) start, messageCount=\(state.currentMessages.count) ---")
 
             // 1. Get available tools (filtered, sorted)
@@ -1082,7 +1090,9 @@ public final class LLMExecutor: @unchecked Sendable {
                     secrets: [state.provider.apiKey] + Array(state.provider.customHeaders.values)
                 ) ?? error
                 let classified = ErrorClassifier.classify(error)
-                Logger.error("LLMExecutor", "streamError: iteration=\(state.iteration), reason=\(classified.reason), retryable=\(classified.retryable), retryCount=\(state.retryCount)/\(retryPolicy.maxRetries), error=\(error.localizedDescription)")
+                let connecting = activity.state.wrappedValue.waitingForConnection
+                let retryLimit = retryPolicy.limit(for: classified, waitingForConnection: connecting)
+                Logger.error("LLMExecutor", "streamError: iteration=\(state.iteration), reason=\(classified.reason), retryable=\(classified.retryable), retryCount=\(state.retryCount)/\(retryLimit), error=\(error.localizedDescription)")
                 AppAgentDebugLog.shared.record(
                     .failure,
                     message: classified.message,
@@ -1106,13 +1116,14 @@ public final class LLMExecutor: @unchecked Sendable {
                         journal.notice("对话超出模型长度上限，已自动压缩较早的内容后重试")
                         continue
                     }
-                } else if classified.retryable && state.retryCount < retryPolicy.maxRetries {
+                } else if classified.retryable && state.retryCount < retryLimit
+                            && (!classified.isTransportFailure || state.iteration < maxIterations) {
                     state.retryCount += 1
                     let delay = classified.retryDelay ?? retryPolicy.delay(for: state.retryCount - 1)
-                    Logger.info("LLMExecutor", "retrying in \(String(format: "%.1f", delay))s (attempt \(state.retryCount)/\(retryPolicy.maxRetries))")
+                    Logger.info("LLMExecutor", "retrying in \(String(format: "%.1f", delay))s (attempt \(state.retryCount)/\(retryLimit))")
                     AppAgentDebugLog.shared.record(
                         .retry,
-                        message: String(format: "%.1fs 后重试（%d/%d）", delay, state.retryCount, retryPolicy.maxRetries),
+                        message: String(format: "%.1fs 后重试（%d/%d）", delay, state.retryCount, retryLimit),
                         sessionId: session.id,
                         provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
@@ -1121,6 +1132,11 @@ public final class LLMExecutor: @unchecked Sendable {
                         attempt: state.retryCount,
                         reason: classified.reason.rawValue
                     )
+                    if classified.isTransportFailure {
+                        retryingTransport = true
+                        let reason = connecting ? "尚未连上模型服务" : "模型请求中断"
+                        journal.notice("\(reason)，正在重试（\(state.retryCount)/\(retryLimit)）")
+                    }
                     do {
                         try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     } catch {

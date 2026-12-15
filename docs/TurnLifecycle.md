@@ -57,9 +57,8 @@ iOS 把 App 切到后台几秒后挂起进程，协作线程池整体停摆，SS
   上界取自 `AIAgentExecutionPolicy.streamIdleTimeout`（默认 25s，`<= 0` 关闭），宿主可按端点排队情况调。
 - **判死时只 `finish(throwing:)`，不先 cancel**。反过来的话，中继任务被取消后抛的 `CancellationError`
   会和 `streamStalled` 抢着结束下游，消费方看到的错误类型就变成不确定的了。取消统一交给 `onTermination`。
-- **传输中断 ≠ 模型不可用**。`ErrorClassifier` 把 `streamStalled` 和非超时的 `URLError` 归入
-  `.transport`：`retryable = true`、**`shouldFallback = false`**。端点是好的、断的是连接，换模型解决不了，
-  只会白探测一轮候选。
+- 内置流式请求在开始上传或收到响应头之前，按连接等待处理。默认连接预算 15 秒，保留更短的宿主空闲限制。发生可重试的连接故障时，至多补试一次。禁用空闲看门狗时不额外设置连接计时器。
+- 上传开始后沿用首内容等待上限和流式空闲保护。传输失败不会切换模型。离线或取消时直接结束。每次传输重试都计入请求预算，沿用当前展示轮次并通过 `journal.notice` 告知用户。请求日志里的 `iteration` 表示请求序号，展示轮次由 `TurnJournal` 记录。
 - **重试前必须 `journal.attemptDiscarded()`**。`assistantText` 是每次迭代的局部变量、重来时从空开始，
   但 `uiState.streamingText` 不会自己清 —— 漏掉这一句，界面上就是「半截回答」后面紧跟一遍完整回答。
   这条以前只有模型回退分支调、重试分支没调；看门狗上线后重试成了最常走的路径，它也从偶发变成必现。

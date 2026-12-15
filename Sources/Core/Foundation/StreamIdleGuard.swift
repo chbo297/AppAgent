@@ -35,6 +35,14 @@ enum StreamIdleGuard {
         struct Snapshot: Sendable {
             let startedAt = Date()
             var networkStarted = false
+            var metrics = RequestMetrics()
+            var uploadPendingSince: Date?
+
+            // 只对能够报告上传进度的请求启用短连接预算。收到任何响应即退出这个阶段。
+            var waitingForConnection: Bool {
+                uploadPendingSince != nil && metrics.firstUpload == nil && metrics.headersReceived == nil
+                    && firstLineAt == nil && firstContentAt == nil
+            }
             var firstContentAt: Date?
             var firstLineAt: Date?
             var lineCount = 0
@@ -45,12 +53,18 @@ enum StreamIdleGuard {
             var isFinished = false
 
             func idle(at now: Date) -> TimeInterval {
-                now.timeIntervalSince(max(lastEventAt ?? startedAt, lastArgumentsAt ?? startedAt))
+                if waitingForConnection, let start = uploadPendingSince {
+                    return now.timeIntervalSince(start)
+                }
+                return now.timeIntervalSince(max(lastEventAt ?? startedAt, lastArgumentsAt ?? startedAt))
             }
 
             func deadlineInterval(idleLimit: TimeInterval) -> TimeInterval {
                 guard networkStarted else {
                     return idleLimit
+                }
+                if waitingForConnection {
+                    return min(15, idleLimit)
                 }
                 let firstContentLimit = max(idleLimit, min(90, 4 * idleLimit))
                 guard let firstContentAt else {
@@ -149,7 +163,11 @@ enum StreamIdleGuard {
                 // 只 finish，不在这里 cancel：finish 会触发下面的 onTermination，
                 // 由它统一收中继任务。反过来先 cancel 的话，中继抛出的 CancellationError
                 // 会和这里的 streamStalled 抢着 finish，消费方看到的错误类型就不确定了。
-                continuation.finish(throwing: ModelError.streamStalled(idleSeconds: idle))
+                if snapshot.waitingForConnection {
+                    continuation.finish(throwing: URLError(.timedOut))
+                } else {
+                    continuation.finish(throwing: ModelError.streamStalled(idleSeconds: idle))
+                }
                 return
             }
         }
@@ -161,4 +179,9 @@ enum StreamIdleGuard {
         return downstream
     }
 
+}
+
+struct RequestMetrics: Sendable {
+    var firstUpload: TimeInterval?
+    var headersReceived: TimeInterval?
 }
