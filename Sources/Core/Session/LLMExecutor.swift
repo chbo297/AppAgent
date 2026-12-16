@@ -1649,11 +1649,23 @@ public final class LLMExecutor: @unchecked Sendable {
         toolTimeout: UInt64, uiPlan: UIPlan? = nil
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
         let outcome = await runSingleTool(call: call, session: session, toolTimeout: toolTimeout, uiPlan: uiPlan)
-        guard let guide = session.tool(named: call.name)?.usageGuide,
-              case .toolResult(let result) = outcome.1,
-              session.claimToolGuide(call.name) else {
+        guard let tool = session.tool(named: call.name), case .toolResult(let result) = outcome.1 else {
             return outcome
         }
+        var sections: [String] = []
+        if let guide = tool.usageGuide, !guide.isEmpty, session.claimToolGuide(call.name) {
+            sections.append(guide)
+        }
+
+        // Only declared operations can allocate a guide key. The namespace is part of the tool name.
+        if let op = call.arguments["op"]?.stringValue, let section = tool.operationGuides[op],
+           !section.isEmpty, session.claimToolGuide(call.name, operation: op) {
+            sections.append(section)
+        }
+        guard !sections.isEmpty else {
+            return outcome
+        }
+        let guide = sections.joined(separator: "\n\n")
         let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
             toolCallId: result.toolCallId,
             content: result.content + Self.toolGuideSuffix(name: call.name, guide: guide),

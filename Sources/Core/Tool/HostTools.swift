@@ -90,6 +90,11 @@ struct HostTool: ToolProtocol {
     var usageGuide: String? {
         base.usageGuide
     }
+
+    var operationGuides: [String: String] {
+        base.operationGuides
+    }
+
     var enabled: Bool {
         base.enabled
     }

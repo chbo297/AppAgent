@@ -41,8 +41,17 @@ final class ToolUsageGuideTests: XCTestCase {
             description.contains(GuideProbeTool.guide)
         }, "手册不能进工具定义")
 
+        XCTAssertTrue(results[0].content.contains("LIST_SECTION"))
+        XCTAssertFalse(results[0].content.contains("DETAIL_SECTION"))
+        XCTAssertTrue(results[1].content.contains("DETAIL_SECTION"))
+        XCTAssertFalse(results[1].content.contains("LIST_SECTION"))
+        XCTAssertFalse(results[1].content.contains("OTHER_SECTION"))
+        XCTAssertFalse(session.claimToolGuide(tool.name, operation: "list"))
+        XCTAssertTrue(session.claimToolGuide("second", operation: "list"))
+
         // 压缩会截掉旧结果里的手册；执行器在压缩时清空登记，下次调用重新附上。
         session.deliveredToolGuides = []
+        XCTAssertTrue(session.claimToolGuide(tool.name, operation: "list"))
         XCTAssertTrue(session.claimToolGuide(tool.name))
         XCTAssertFalse(session.claimToolGuide(tool.name))
     }
@@ -72,6 +81,7 @@ private final class GuideProbeTool: ToolProtocol, @unchecked Sendable {
     let description = "自检用：验证使用手册只在第一次调用时下发"
     let parameters = Tool.Schema(properties: [:], required: [])
     let usageGuide: String? = GuideProbeTool.guide
+    let operationGuides = ["list": "LIST_SECTION", "detail": "DETAIL_SECTION", "unused": "OTHER_SECTION"]
     private let failFirst: Bool
     @Locked private var calls = 0
 
@@ -127,7 +137,7 @@ private final class TwoCallProvider: ModelProvider, @unchecked Sendable {
         let toolName = toolName
         return AsyncThrowingStream { continuation in
             if round <= 2 {
-                continuation.yield(.toolCall(.init(id: "call-\(round)", name: toolName, arguments: [:])))
+                continuation.yield(.toolCall(.init(id: "call-\(round)", name: toolName, arguments: ["op": .string(round == 1 ? "list" : "detail")])))
                 continuation.yield(.done(stopReason: .toolUse))
             } else {
                 continuation.yield(.textDelta("收尾"))

@@ -165,15 +165,20 @@ public final class AISession: @unchecked Sendable {
     @Locked
     var interfaceSavePending = false
 
-    /// 已经随结果下发过 `usageGuide` 的工具名。只在内存里：重启 App 或上下文压缩后清空，
-    /// 下次调用再附一次，保证模型眼前总有一份手册。
+    /// 按工具和操作记录随结果下发的说明。操作为空表示通用手册。
+    /// 只在内存中保存，重启或压缩上下文后重新下发。
+    struct DeliveredGuide: Hashable {
+        let name: String
+        let operation: String?
+    }
+
     @Locked
-    var deliveredToolGuides: Set<String> = []
+    var deliveredToolGuides: Set<DeliveredGuide> = []
 
     /// 原子地登记「这次要下发 name 的手册」；同一批并发调用里只有一个能拿到 true。
-    func claimToolGuide(_ name: String) -> Bool {
+    func claimToolGuide(_ name: String, operation: String? = nil) -> Bool {
         $deliveredToolGuides.mutate { delivered in
-            delivered.insert(name).inserted
+            delivered.insert(DeliveredGuide(name: name, operation: operation)).inserted
         }
     }
 

@@ -8,6 +8,7 @@ final class HostToolSetTests: XCTestCase {
         let name: String
         var deferredGroup: String? = nil
         let description = "Echo."
+        let operationGuides = ["read": "Read result fields"]
         let parameters = Tool.Schema(properties: [:], required: [])
 
         func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
@@ -26,6 +27,7 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertNil(tools["route"])
         XCTAssertEqual(tool.origin, .host(namespace: "bdmap"))
         XCTAssertEqual(tool.localName, "route")
+        XCTAssertEqual(tool.operationGuides, ["read": "Read result fields"])
         let output = try await tool.execute(arguments: [:], session: AISession(id: "s"))
         guard case .text(let text) = output else {
             return XCTFail("expected text")

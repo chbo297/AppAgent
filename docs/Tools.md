@@ -188,6 +188,10 @@ public enum Tool.Output: Sendable {
 
 The executor records the tool result beside its call and normally returns it to the model.
 
+### Follow-up instructions
+
+Keep first-call requirements, permissions and side effects in the tool definition. A tool can supply a common `usageGuide` and an `operationGuides` dictionary keyed by explicit `op` values. Use these for result interpretation, pagination or later actions. Both sections can accompany the first matching result, including a failure. The name and operation are tracked separately per session and reset after context compression. Unknown or omitted operations receive only the common guide. Host tools keep their namespace. These sections add no extra model requests.
+
 ### Ordering calls
 
 The model can group independent reads or prepare work early when the order of a list has no effect on the result. Respect dependencies, requested timing, visible stages and approval pauses. For a sequence of calls in one response, only consecutive safe, non-UI reads can run together. A mutation or UI action separates those groups so that later reads see the updated state. The executor returns results in the original order.

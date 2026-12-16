@@ -207,6 +207,13 @@ public protocol ToolProtocol: Sendable {
     /// 这个工具时，执行器把它附在结果后面交给模型，之后不再重复；上下文压缩后再附一次。
     /// nil 表示 `description` 已经足够。
     var usageGuide: String? { get }
+
+    /// Follow-up instructions keyed by an explicit op. Each section is sent once with its first result.
+    /// Keep requirements for making the first call in the schema.
+    var operationGuides: [String: String] {
+        get
+    }
+
     /// Whether this tool is currently enabled (default: true).
     /// Rechecked before preflight, after preflight, and immediately before execution.
     /// Mutable implementations must synchronize access; disabling does not stop work already started.
@@ -289,6 +296,11 @@ extension ToolProtocol {
     public var usageGuide: String? {
         nil
     }
+
+    public var operationGuides: [String: String] {
+        [:]
+    }
+
     public var enabled: Bool { true }
     public var group: String { "custom" }
     public var deferredGroup: String? {
