@@ -13,11 +13,11 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply, ChatMessage(role: .user, text: "下一问")])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        let cell = try visibleCell(in: table, at: path)
+        let cell = try visibleCell(in: list, at: path)
         let header = try XCTUnwrap(descendants(UIControl.self, in: cell).first {
             $0.accessibilityValue == "已收起"
         })
-        let collapsedHeight = table.rectForRow(at: path).height
+        let collapsedHeight = list.messageFrame(at: path.row).height
         let followingTop = table.rectForRow(at: IndexPath(row: 1, section: 0)).minY
         let selection = NSRange(location: 0, length: 2)
         cell.messageTextView.selectedRange = selection
@@ -27,14 +27,14 @@ final class AppAgentRowRefreshTests: XCTestCase {
 
         for _ in 0..<20 {
             try invokeRegisteredAction(header)
-            XCTAssertTrue(try visibleCell(in: table, at: path) === cell)
+            XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
             XCTAssertEqual(header.accessibilityValue, "已展开")
-            XCTAssertGreaterThan(table.rectForRow(at: path).height, collapsedHeight)
+            XCTAssertGreaterThan(list.messageFrame(at: path.row).height, collapsedHeight)
             XCTAssertGreaterThan(table.rectForRow(at: IndexPath(row: 1, section: 0)).minY, followingTop)
             try invokeRegisteredAction(header)
-            XCTAssertTrue(try visibleCell(in: table, at: path) === cell)
+            XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
             XCTAssertEqual(header.accessibilityValue, "已收起")
-            XCTAssertEqual(table.rectForRow(at: path).height, collapsedHeight, accuracy: 0.5)
+            XCTAssertEqual(list.messageFrame(at: path.row).height, collapsedHeight, accuracy: 0.5)
             XCTAssertEqual(table.rectForRow(at: IndexPath(row: 1, section: 0)).minY, followingTop, accuracy: 0.5)
             XCTAssertEqual(cell.messageTextView.selectedRange, selection)
             // 检查实际子视图树，不只看 visibleCells：退出中的旧 cell 也不能留下第二份正文。
@@ -53,11 +53,11 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let table = table(in: list)
         table.layoutIfNeeded()
         let path = IndexPath(row: 0, section: 0)
-        let cell = try visibleCell(in: table, at: path)
+        let cell = try visibleCell(in: list, at: path)
         let collapsedY = cell.messageTextView.convert(.zero, to: cell.contentView).y
         let size = table.contentSize
         let offset = table.contentOffset
-        XCTAssertEqual(table.rectForRow(at: path).height, 400)
+        XCTAssertEqual(list.messageFrame(at: path.row).height, 400)
 
         let edits = RowRefreshTextEditProbe()
         cell.messageTextView.textStorage.delegate = edits
@@ -67,8 +67,8 @@ final class AppAgentRowRefreshTests: XCTestCase {
             XCTAssertGreaterThan(cell.messageTextView.convert(.zero, to: cell.contentView).y, collapsedY)
             list.toggleActivityExpanded(messageID: reply.id)
             XCTAssertEqual(cell.messageTextView.convert(.zero, to: cell.contentView).y, collapsedY, accuracy: 0.5)
-            XCTAssertTrue(try visibleCell(in: table, at: path) === cell)
-            XCTAssertEqual(table.rectForRow(at: path).height, 400)
+            XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
+            XCTAssertEqual(list.messageFrame(at: path.row).height, 400)
             XCTAssertEqual(table.contentSize, size)
             XCTAssertEqual(table.contentOffset, offset)
         }
@@ -83,27 +83,115 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        let cell = try visibleCell(in: table, at: path)
-        var previousHeight = table.rectForRow(at: path).height
+        let cell = try visibleCell(in: list, at: path)
+        let footer = try XCTUnwrap(table.tableFooterView)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        var previousHeight = list.messageFrame(at: path.row).height
         XCTAssertEqual(previousHeight, 400)
         for count in [30, 50, 70] {
             let text = String(repeating: "逐步增加的正文。\n\n", count: count)
             list.updateMessage(text: text, status: .streaming, messageID: reply.id)
             table.layoutIfNeeded()
-            XCTAssertTrue(try visibleCell(in: table, at: path) === cell)
+            XCTAssertTrue(table.tableFooterView === footer)
+            XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
             XCTAssertEqual(cell.messageTextView.text, AppAgentMarkdown.attributed(
                 text, baseFont: .systemFont(ofSize: 15), color: AppAgentAppearance.primaryText
             ).string)
-            XCTAssertGreaterThan(table.rectForRow(at: path).height, previousHeight)
-            previousHeight = table.rectForRow(at: path).height
+            XCTAssertGreaterThan(list.messageFrame(at: path.row).height, previousHeight)
+            previousHeight = list.messageFrame(at: path.row).height
             assertHeightsMatch(in: list)
         }
         timeline.finish()
         list.updateActivity(timeline, expanded: false, messageID: reply.id)
         list.updateMessage(text: "完成", status: .complete, messageID: reply.id)
-        XCTAssertTrue(try visibleCell(in: table, at: path) === cell)
+        XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
         XCTAssertEqual(cell.messageTextView.text, "完成")
-        XCTAssertEqual(table.rectForRow(at: path).height, previousHeight)
+        XCTAssertEqual(list.messageFrame(at: path.row).height, previousHeight)
+    }
+
+    func testRestoresWorkspaceReadingPositionInsideLiveReplyAndClearsFooterOnSessionSwitch() {
+        let reply = ChatMessage(role: .assistant, text: String(repeating: "正在生成的段落。\n\n", count: 80),
+                                status: .streaming, turnID: 1)
+        let list = makeList([reply])
+        let table = table(in: list)
+        let position = list.messageFrame(at: 0).minY + 34
+        table.setContentOffset(CGPoint(x: 0, y: position), animated: false)
+        table.layoutIfNeeded()
+        XCTAssertTrue(table.indexPathsForVisibleRows?.isEmpty ?? true)
+        list.rememberWorkspaceReadingPosition()
+        table.setContentOffset(CGPoint(x: 0, y: 0), animated: false)
+        list.restoreWorkspaceReadingPosition()
+        XCTAssertEqual(table.contentOffset.y, position, accuracy: 0.5)
+
+        list.setMessages([])
+        list.setMessages([ChatMessage(role: .assistant, text: "另一会话", turnID: 1)])
+        table.layoutIfNeeded()
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        XCTAssertEqual(list.visibleMessageCell(at: 0)?.messageTextView.text, "另一会话")
+    }
+
+    func testRepeatedStreamingSnapshotSkipsVisibleRowConfiguration() throws {
+        let reply = ChatMessage(role: .assistant, text: "开始", status: .streaming)
+        let list = makeList([reply])
+        let table = table(in: list)
+        let path = IndexPath(row: 0, section: 0)
+        let cell = try visibleCell(in: list, at: path)
+        var configurations = 0
+        list.workspaceButtonState = { _ in
+            configurations += 1
+            return (false, false)
+        }
+
+        list.updateMessage(text: reply.text, status: .streaming, messageID: reply.id)
+        XCTAssertEqual(configurations, 0)
+        list.updateMessage(text: reply.text, status: .complete, messageID: reply.id)
+        XCTAssertEqual(configurations, 1, "同一正文仍要应用终局状态")
+        XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
+        XCTAssertTrue(cell.streamingCaretView.isHidden)
+    }
+
+    func testReadingHistoryStaysInPlaceAfterHeightChanges() throws {
+        let earlierReply = completedReply(turnID: 1)
+        let history = (2...61).map {
+            ChatMessage(role: .user, text: "历史 \($0) " + String(repeating: "这是一段用来测试换行的历史内容。", count: 5),
+                        turnID: $0)
+        }
+        let streaming = ChatMessage(role: .assistant, text: "开始", status: .streaming, turnID: 62)
+        let list = makeList([earlierReply] + history + [streaming])
+        let table = table(in: list)
+        let reading = IndexPath(row: 30, section: 0)
+        let offset: CGFloat = 17
+        table.setContentOffset(CGPoint(x: 0, y: table.rectForRow(at: reading).minY + offset), animated: false)
+        table.layoutIfNeeded()
+        let onePixel = 1 / table.traitCollection.displayScale
+        func assertReadingPosition(_ file: StaticString = #filePath, _ line: UInt = #line) {
+            table.layoutIfNeeded()
+            XCTAssertEqual(table.indexPathsForVisibleRows?.min(), reading, file: file, line: line)
+            XCTAssertEqual(table.contentOffset.y - table.rectForRow(at: reading).minY, offset,
+                           accuracy: onePixel, file: file, line: line)
+        }
+        assertReadingPosition()
+
+        let earlierPath = IndexPath(row: 0, section: 0)
+        let collapsed = table.rectForRow(at: earlierPath).height
+        list.toggleActivityExpanded(messageID: earlierReply.id)
+        XCTAssertGreaterThan(table.rectForRow(at: earlierPath).height, collapsed)
+        assertReadingPosition()
+
+        let tailPath = IndexPath(row: list.messages.count - 1, section: 0)
+        let originalTailHeight = list.messageFrame(at: tailPath.row).height
+        list.updateMessage(text: String(repeating: "流式正文逐渐变高。\n\n", count: 65),
+                           status: .streaming, messageID: streaming.id)
+        assertReadingPosition()
+        XCTAssertGreaterThan(list.messageFrame(at: tailPath.row).height, originalTailHeight)
+
+        let originalReadingTop = table.rectForRow(at: reading).minY
+        list.frame.size.width = 300
+        list.setNeedsLayout()
+        list.layoutIfNeeded()
+        assertReadingPosition()
+        XCTAssertGreaterThan(table.rectForRow(at: reading).minY, originalReadingTop)
     }
 
     func testOffscreenHeightChangeIsAppliedWithoutDequeuingTarget() throws {
@@ -116,17 +204,17 @@ final class AppAgentRowRefreshTests: XCTestCase {
         table.layoutIfNeeded()
         let path = IndexPath(row: 0, section: 0)
         XCTAssertNil(table.cellForRow(at: path))
-        let collapsedHeight = table.rectForRow(at: path).height
+        let collapsedHeight = list.messageFrame(at: path.row).height
         list.toggleActivityExpanded(messageID: reply.id)
         table.layoutIfNeeded()
-        XCTAssertGreaterThan(table.rectForRow(at: path).height, collapsedHeight)
+        XCTAssertGreaterThan(list.messageFrame(at: path.row).height, collapsedHeight)
         XCTAssertNil(table.cellForRow(at: path), "离屏更新不能主动创建目标 cell")
         list.toggleActivityExpanded(messageID: reply.id)
-        XCTAssertEqual(table.rectForRow(at: path).height, collapsedHeight, accuracy: 0.5)
+        XCTAssertEqual(list.messageFrame(at: path.row).height, collapsedHeight, accuracy: 0.5)
         assertHeightsMatch(in: list)
         table.scrollToRow(at: path, at: .top, animated: false)
         table.layoutIfNeeded()
-        let cell = try visibleCell(in: table, at: path)
+        let cell = try visibleCell(in: list, at: path)
         XCTAssertEqual(cell.messageTextView.text, "今天是周四（2026年9月24日）。")
     }
 
@@ -145,7 +233,7 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let table = table(in: list)
         table.layoutIfNeeded()
         XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
-        XCTAssertEqual(try visibleCell(in: table, at: IndexPath(row: 0, section: 0)).messageTextView.text,
+        XCTAssertEqual(try visibleCell(in: list, at: IndexPath(row: 0, section: 0)).messageTextView.text,
                        "今天是周四（2026年9月24日）。")
         assertHeightsMatch(in: list)
 
@@ -155,7 +243,7 @@ final class AppAgentRowRefreshTests: XCTestCase {
         list.toggleActivityExpanded(messageID: next.id)
         list.updateMessage(text: "新的会话正文", status: .complete, messageID: next.id)
         table.layoutIfNeeded()
-        XCTAssertEqual(try visibleCell(in: table, at: IndexPath(row: 0, section: 0)).messageTextView.text,
+        XCTAssertEqual(try visibleCell(in: list, at: IndexPath(row: 0, section: 0)).messageTextView.text,
                        "新的会话正文")
         assertHeightsMatch(in: list)
     }
@@ -187,8 +275,8 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply, ChatMessage(role: .user, text: "下一问")])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        _ = try visibleCell(in: table, at: path)
-        let originalHeight = table.rectForRow(at: path).height
+        _ = try visibleCell(in: list, at: path)
+        let originalHeight = list.messageFrame(at: path.row).height
         // 不先点过程区：setMessages 的 reload 可能早已由 UIKit 布局消费，
         // 但列表自己的 needsReloadLayout 仍为 true，也必须登记零高期间的新内容。
         list.updateVisibleArea(visibleHeight: 0, bottomInset: 0)
@@ -198,9 +286,9 @@ final class AppAgentRowRefreshTests: XCTestCase {
         list.updateVisibleArea(visibleHeight: 600, bottomInset: 0)
         list.layoutIfNeeded()
         table.layoutIfNeeded()
-        XCTAssertGreaterThan(table.rectForRow(at: path).height, originalHeight)
+        XCTAssertGreaterThan(list.messageFrame(at: path.row).height, originalHeight)
         assertHeightsMatch(in: list)
-        XCTAssertEqual(try visibleCell(in: table, at: path).messageTextView.text,
+        XCTAssertEqual(try visibleCell(in: list, at: path).messageTextView.text,
                        AppAgentMarkdown.attributed(text, baseFont: .systemFont(ofSize: 15),
                                                    color: AppAgentAppearance.primaryText).string)
     }
@@ -210,8 +298,8 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply, ChatMessage(role: .user, text: "下一问")])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        _ = try visibleCell(in: table, at: path)
-        let originalHeight = table.rectForRow(at: path).height
+        _ = try visibleCell(in: list, at: path)
+        let originalHeight = list.messageFrame(at: path.row).height
         list.updateVisibleArea(visibleHeight: 0, bottomInset: 0)
         XCTAssertEqual(table.bounds.height, 0)
         // 只更新展开态，不借正文刷新来提交这次高度变化。
@@ -219,9 +307,9 @@ final class AppAgentRowRefreshTests: XCTestCase {
         list.updateVisibleArea(visibleHeight: 600, bottomInset: 0)
         list.layoutIfNeeded()
         table.layoutIfNeeded()
-        XCTAssertGreaterThan(table.rectForRow(at: path).height, originalHeight)
+        XCTAssertGreaterThan(list.messageFrame(at: path.row).height, originalHeight)
         assertHeightsMatch(in: list)
-        let cell = try visibleCell(in: table, at: path)
+        let cell = try visibleCell(in: list, at: path)
         XCTAssertTrue(descendants(UIControl.self, in: cell).contains {
             $0.accessibilityValue == "已展开"
         })
@@ -328,22 +416,22 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        let initialHeight = try XCTUnwrap(table.delegate?.tableView?(table, heightForRowAt: path))
+        let initialHeight = list.messageFrame(at: path.row).height
         XCTAssertEqual(initialHeight, 400)
         for _ in 0..<20 {
-            XCTAssertEqual(table.delegate?.tableView?(table, heightForRowAt: path), initialHeight)
+            XCTAssertEqual(list.messageFrame(at: path.row).height, initialHeight)
         }
 
         let text = String(repeating: "逐步增加的正文。\n\n", count: 40)
         list.updateMessage(text: text, status: .streaming, messageID: reply.id)
         table.layoutIfNeeded()
-        let grown = try XCTUnwrap(table.delegate?.tableView?(table, heightForRowAt: path))
+        let grown = list.messageFrame(at: path.row).height
         XCTAssertGreaterThan(grown, initialHeight)
         XCTAssertEqual((grown - initialHeight).truncatingRemainder(
             dividingBy: AppAgentChatMessageListView.latestReplyHeightStep
         ), 0, accuracy: 0.01, "增长必须按台阶走，不能直接用裸内容高度")
         for _ in 0..<20 {
-            XCTAssertEqual(table.delegate?.tableView?(table, heightForRowAt: path), grown)
+            XCTAssertEqual(list.messageFrame(at: path.row).height, grown)
         }
         assertHeightsMatch(in: list)
     }
@@ -359,12 +447,12 @@ final class AppAgentRowRefreshTests: XCTestCase {
         let list = makeList([reply])
         let table = table(in: list)
         let path = IndexPath(row: 0, section: 0)
-        let wideHeight = try XCTUnwrap(table.delegate?.tableView?(table, heightForRowAt: path))
+        let wideHeight = list.messageFrame(at: path.row).height
 
         list.frame = CGRect(x: 0, y: 0, width: 240, height: 600)
         list.layoutIfNeeded()
         table.layoutIfNeeded()
-        let narrowHeight = try XCTUnwrap(table.delegate?.tableView?(table, heightForRowAt: path))
+        let narrowHeight = list.messageFrame(at: path.row).height
         XCTAssertGreaterThan(narrowHeight, wideHeight)
         assertHeightsMatch(in: list)
 
@@ -372,7 +460,7 @@ final class AppAgentRowRefreshTests: XCTestCase {
         list.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         list.layoutIfNeeded()
         table.layoutIfNeeded()
-        XCTAssertEqual(table.delegate?.tableView?(table, heightForRowAt: path), narrowHeight)
+        XCTAssertEqual(list.messageFrame(at: path.row).height, narrowHeight)
         assertHeightsMatch(in: list)
     }
 
@@ -449,9 +537,9 @@ final class AppAgentRowRefreshTests: XCTestCase {
         list.participantScrollView as! UITableView
     }
 
-    private func visibleCell(in table: UITableView, at path: IndexPath) throws -> ChatMessageCell {
-        table.layoutIfNeeded()
-        return try XCTUnwrap(table.cellForRow(at: path) as? ChatMessageCell)
+    private func visibleCell(in list: AppAgentChatMessageListView, at path: IndexPath) throws -> ChatMessageCell {
+        table(in: list).layoutIfNeeded()
+        return try XCTUnwrap(list.visibleMessageCell(at: path.row))
     }
 
     private func assertHeightsMatch(in list: AppAgentChatMessageListView,
@@ -461,9 +549,13 @@ final class AppAgentRowRefreshTests: XCTestCase {
         var total: CGFloat = 0
         for row in list.messages.indices {
             let path = IndexPath(row: row, section: 0)
-            let height = table.delegate?.tableView?(table, heightForRowAt: path) ?? 0
-            XCTAssertEqual(table.rectForRow(at: path).height, height, accuracy: 0.5, file: file, line: line)
-            total += height
+            let frame = list.messageFrame(at: row)
+            XCTAssertEqual(frame.minY, total, accuracy: 0.5, file: file, line: line)
+            if row < table.numberOfRows(inSection: 0) {
+                let height = table.delegate?.tableView?(table, heightForRowAt: path) ?? 0
+                XCTAssertEqual(frame.height, height, accuracy: 0.5, file: file, line: line)
+            }
+            total += frame.height
         }
         XCTAssertEqual(table.contentSize.height, total, accuracy: 0.5, file: file, line: line)
     }

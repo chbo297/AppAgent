@@ -93,7 +93,7 @@ final class ChatMessageHeightCache {
 
     /// 命中缓存就直接返回；否则用模板 cell 测一次并记下来。
     /// 这里只缓存实际内容高度；最新回复的占位和单调增长由列表单独持有。
-    func height(for message: ChatMessage, width: CGFloat) -> CGFloat {
+    func height(for message: ChatMessage, width: CGFloat, markdownCache: AppAgentMarkdown.Cache? = nil) -> CGFloat {
         guard width > 0 else { return Self.fallbackHeight }
 
         let bucket = Self.bucket(for: width)
@@ -106,7 +106,7 @@ final class ChatMessageHeightCache {
 
         // 按桶宽（向下取整）测量：桶宽 ≤ 真实宽度，算出来的高度只会偏大不会偏小，
         // 避免同桶内的零点几 pt 差异让文字少留一行、被 `clipsToBounds` 裁掉。
-        let height = measure(message, width: bucket)
+        let height = measure(message, width: bucket, markdownCache: markdownCache)
         entries[identity, default: [:]][bucket] = (input, height)
         touch(bucket)
         return height
@@ -138,9 +138,15 @@ final class ChatMessageHeightCache {
         }
     }
 
-    private func measure(_ message: ChatMessage, width: CGFloat) -> CGFloat {
+    private func measure(_ message: ChatMessage, width: CGFloat, markdownCache: AppAgentMarkdown.Cache?) -> CGFloat {
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.height)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        #endif
         measurementCell.bounds = CGRect(x: 0, y: 0, width: width, height: Self.fallbackHeight)
-        measurementCell.configure(with: message)
+        measurementCell.configure(with: message, markdownCache: markdownCache)
         // 只求解一次：`systemLayoutSizeFitting` 自己会跑约束引擎，前面再 layoutIfNeeded 是白跑一遍。
         let fittingSize = measurementCell.contentView.systemLayoutSizeFitting(
             CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),

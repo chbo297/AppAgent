@@ -74,6 +74,7 @@ public final class SessionUIState: @unchecked Sendable {
     private var _activityTurnID: Int?
     private var _runActivities: [Int: SessionRunActivity] = [:]
     private var _attemptEventCount = 0
+    private var _attemptTextLength = 0
     private var _lastError: Error?
     /// 本轮走到了哪一步（`nil` = 没有正在跑的轮次）。
     private var _runStage: AIAgentRunStage?
@@ -107,6 +108,15 @@ public final class SessionUIState: @unchecked Sendable {
 
     /// The text being accumulated during the current streaming response.
     public var streamingText: String { lock.read { _streamingText } }
+
+    func currentAttemptTextExcerpt(runID: UUID) -> String {
+        lock.read {
+            guard _activityRunID == runID else {
+                return ""
+            }
+            return String(_streamingText.dropFirst(_attemptTextLength).suffix(96))
+        }
+    }
 
     /// 本轮累计的「思考过程」文本（推理模型才有；仅用于展示）。
     public var reasoningText: String { lock.read { _reasoningText } }
@@ -186,6 +196,7 @@ public final class SessionUIState: @unchecked Sendable {
                 return
             }
             _attemptEventCount = _runActivities[turnID]?.events.count ?? 0
+            _attemptTextLength = _streamingText.count
         }
     }
 
@@ -265,6 +276,7 @@ public final class SessionUIState: @unchecked Sendable {
         lock.writeSync {
             if !_streamingText.isEmpty {
                 _streamingText = ""
+                _attemptTextLength = 0
                 _chatContentRevision &+= 1
             }
         }

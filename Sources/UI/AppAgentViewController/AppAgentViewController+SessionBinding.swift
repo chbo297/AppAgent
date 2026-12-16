@@ -6,6 +6,85 @@
 #if canImport(UIKit)
 import UIKit
 
+#if APPAGENT_LONG_CHAT_BENCHMARK
+/// Only built for an instrumented replay. The runner supplies the switches and collects timings.
+@MainActor
+enum AppAgentChatBenchmarkHooks {
+    typealias Sample = (time: CFTimeInterval, parses: Int)
+
+    enum Phase: Int, CaseIterable {
+        case markdown, height, table, scroll, cell
+    }
+
+    struct Breakdown {
+        var times = Array(repeating: CFTimeInterval.zero, count: Phase.allCases.count)
+        var heightRequests = 0
+        var batchUpdates = 0
+        var offsetWrites = 0
+    }
+
+    private struct Interval {
+        let phase: Phase
+        let start: CFTimeInterval
+        var children: CFTimeInterval = 0
+    }
+
+    private static var breakdown: Breakdown?
+    private static var intervals: [Interval] = []
+
+    static var refreshInterval = AppAgentStreamingTextFrame.defaultInterval
+    static var immediateRefresh = false
+    static var sharesMarkdown = true
+    static var usesTailReplyFooter = true
+    static var beginRefresh: (@MainActor () -> Sample?)?
+    static var endRefresh: (@MainActor (Sample?) -> Void)?
+    static var recordMarkdownParse: (@MainActor () -> Void)?
+    static var recordTerminal: (@MainActor (ChatMessage?) -> Void)?
+
+    static func beginBreakdown() {
+        precondition(breakdown == nil && intervals.isEmpty)
+        breakdown = Breakdown()
+    }
+
+    static func finishBreakdown() -> Breakdown {
+        precondition(intervals.isEmpty)
+        defer {
+            breakdown = nil
+        }
+        return breakdown ?? Breakdown()
+    }
+
+    static func enter(_ phase: Phase) -> Bool {
+        guard breakdown != nil else {
+            return false
+        }
+        intervals.append(Interval(phase: phase, start: CACurrentMediaTime()))
+        return true
+    }
+
+    static func leave(_ entered: Bool) {
+        guard entered, let interval = intervals.popLast() else {
+            return
+        }
+        let elapsed = CACurrentMediaTime() - interval.start
+        breakdown?.times[interval.phase.rawValue] += max(0, elapsed - interval.children)
+        if !intervals.isEmpty {
+            intervals[intervals.count - 1].children += elapsed
+        }
+    }
+
+    static func recordHeightRequest() {
+        breakdown?.heightRequests += 1
+    }
+    static func recordBatchUpdate() {
+        breakdown?.batchUpdates += 1
+    }
+    static func recordOffsetWrite() {
+        breakdown?.offsetWrites += 1
+    }
+}
+#endif
+
 /// 一个还没被回答的决策请求：卡片内容 + 回答通道。
 struct AppAgentPendingDecision {
     /// 由 `AppAgentDecisionCardController` 分配；请求被取消时靠它找回这一条。
@@ -50,6 +129,85 @@ public enum AppAgentChatReloadReason {
 
     /// 是否保留当前回复已分配的高度。
     var preservesReplyHeight: Bool { self == .runningUpdate }
+}
+
+/// 首段正文立即出现，后续在刷新间隔结束后的显示帧应用最新快照。
+@MainActor
+final class AppAgentStreamingTextFrame: NSObject {
+    static let defaultInterval: TimeInterval = 0.4
+
+    private let interval: TimeInterval
+    private var lastRefresh: CFTimeInterval?
+    private var delayTask: Task<Void, Never>?
+    private var link: CADisplayLink?
+    private var pending: (() -> Bool)?
+
+    init(interval: TimeInterval = AppAgentStreamingTextFrame.defaultInterval) {
+        self.interval = interval
+        super.init()
+    }
+
+    func schedule(_ apply: @escaping () -> Bool) {
+        pending = apply
+        guard link == nil, delayTask == nil else {
+            return
+        }
+        if interval > 0, lastRefresh == nil {
+            displayTick()
+            return
+        }
+        let remaining = (lastRefresh ?? 0) + interval - CACurrentMediaTime()
+        guard remaining > 0 else {
+            observeNextFrame()
+            return
+        }
+        delayTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                try Task.checkCancellation()
+            } catch {
+                return
+            }
+            self?.delayTask = nil
+            self?.observeNextFrame()
+        }
+    }
+
+    private func observeNextFrame() {
+        let link = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func cancel() {
+        lastRefresh = nil
+        pending = nil
+        stopObserving()
+    }
+
+    private func stopObserving() {
+        delayTask?.cancel()
+        delayTask = nil
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func onFrame(_ link: CADisplayLink) {
+        displayTick()
+    }
+
+    func displayTick() {
+        stopObserving()
+        guard let apply = pending else {
+            return
+        }
+        pending = nil
+        let previous = lastRefresh
+        lastRefresh = CACurrentMediaTime()
+        if !apply() {
+            lastRefresh = previous
+        }
+    }
 }
 
 // MARK: - Session ↔ UI
@@ -251,6 +409,9 @@ extension AppAgentViewController {
                 forceScrollToBottom: forceScrollToBottom,
                 preservingReplyHeight: preservingReplyHeight
             )
+            #if APPAGENT_LONG_CHAT_BENCHMARK
+            AppAgentChatBenchmarkHooks.recordTerminal?(chatPanelView.listView.messages.last)
+            #endif
         }
         // 换会话 / 重新装载也要让输入栏右侧的发送↔停止跟上这个会话的运行状态。
         refreshInputBarRunState()
@@ -339,49 +500,32 @@ extension AppAgentViewController {
             guard !deferChatUpdatesIfNeeded() else {
                 return
             }
-            // 定位口径和 `applyActivity` 一致：写「最后一条 assistant 气泡」，不是
-            // 「最后一行」——本轮还没吐正文时列表末尾是刚插入的用户气泡。
-            guard let index = chatMessages.lastIndex(where: { $0.role == .assistant }),
-                  chatMessages[index].status == .streaming else { return }
-            let streamingText = session.uiState.streamingText
-
-            // 最终结果第一次开始输出时：先让过程区按「总是显示思考过程」开关收起（开）或
-            // 隐藏（关），再往下展示结果文案。组装器已据 `finalAnswerStarted` 得出目标态，
-            // 这里只在「当前展示态和目标不一致」时做一次性重建触发它，避免每个 delta 全量重建。
-            let hasFinalText = !streamingText
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if hasFinalText,
-               let turnID = chatMessages[index].turnID,
-               !expandedActivityTurnIDs.contains(turnID),
-               chatMessages[index].activity?.shouldDisplayActivity == true {
-                let needsChange = AppAgentSettingsStore.alwaysShowThinkingProcess
-                    ? chatMessages[index].isActivityExpanded          // 开：要从展开收成一行
-                    : !chatMessages[index].suppressResolvedActivity   // 关：要把过程入口藏掉
-                if needsChange {
-                    // 重建会让组装器按 finalAnswerStarted 置 autoExpandWhileStreaming=false（收起）
-                    // 或 suppressResolved=true（隐藏）；下一个 delta 目标态已达成，needsChange 即为
-                    // false，不会反复重建。运行通知必须 preservingReplyHeight 保住已分配高度。
-                    reloadFromSession(reason: .runningUpdate)
-                    return
-                }
+            #if APPAGENT_LONG_CHAT_BENCHMARK
+            if AppAgentChatBenchmarkHooks.immediateRefresh {
+                applyStreamingText(from: session)
+                return
             }
-
-            chatMessages[index].text = streamingText
-            workspace?.scheduleProgressRefresh()
-            chatPanelView.listView.updateMessage(
-                text: streamingText,
-                status: .streaming,
-                messageID: chatMessages[index].id
-            )
+            #endif
+            let turnID = session.currentTurnID
+            let runID = inputBarRunID
+            streamingTextFrame.schedule { [weak self, weak session] in
+                guard let self, self.allowsUIUpdates, let session, self.currentSession === session,
+                      session.currentTurnID == turnID, session.executor.activeRunID == runID else {
+                          return false
+                      }
+                return self.applyStreamingText(from: session)
+            }
 
         case "isStreaming":
             if !session.uiState.isStreaming {
+                streamingTextFrame.cancel()
                 // 本轮结束：用组装器根据 turnRecord 重建正文、过程和错误。
                 // 不用 forceScrollToBottom，让翻历史的用户不被拽回底部。
                 reloadFromSession(reason: .runningUpdate)
             }
 
         case SessionUIState.runEndedKey, "lastError":
+            streamingTextFrame.cancel()
             // 错误从 turnRecord 挂进所属轮次的 assistant 气泡。
             // 若 `isStreaming` 已经先变为 false（通常是），上面的分支已经重建过了；
             // 但 `setStreaming(false)` 和 `setError` 是两次独立的 dispatchCallback，
@@ -427,6 +571,65 @@ extension AppAgentViewController {
         default:
             break
         }
+    }
+
+    @discardableResult
+    private func applyStreamingText(from session: AISession) -> Bool {
+        guard !deferChatUpdatesIfNeeded() else {
+            return false
+        }
+        // 定位口径和 `applyActivity` 一致：写「最后一条 assistant 气泡」，不是
+        // 「最后一行」——本轮还没吐正文时列表末尾是刚插入的用户气泡。
+        guard let index = chatMessages.lastIndex(where: {
+            $0.role == .assistant
+        }),
+              chatMessages[index].status == .streaming else {
+                  return false
+              }
+        let streamingText = session.uiState.streamingText
+
+        // 最终结果第一次开始输出时：先让过程区按「总是显示思考过程」开关收起（开）或
+        // 隐藏（关），再往下展示结果文案。组装器已据 `finalAnswerStarted` 得出目标态，
+        // 这里只在「当前展示态和目标不一致」时做一次性重建触发它，避免每个 delta 全量重建。
+        if let turnID = chatMessages[index].turnID,
+           !expandedActivityTurnIDs.contains(turnID),
+           chatMessages[index].activity?.shouldDisplayActivity == true {
+            let needsChange = AppAgentSettingsStore.alwaysShowThinkingProcess
+                ? chatMessages[index].isActivityExpanded          // 开：要从展开收成一行
+                : !chatMessages[index].suppressResolvedActivity   // 关：要把过程入口藏掉
+            if needsChange, !streamingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // 重建会让组装器按 finalAnswerStarted 置 autoExpandWhileStreaming=false（收起）
+                // 或 suppressResolved=true（隐藏）；下一个 delta 目标态已达成，needsChange 即为
+                // false，不会反复重建。运行通知必须 preservingReplyHeight 保住已分配高度。
+                #if APPAGENT_LONG_CHAT_BENCHMARK
+                let sample = AppAgentChatBenchmarkHooks.beginRefresh?()
+                defer {
+                    AppAgentChatBenchmarkHooks.endRefresh?(sample)
+                }
+                #endif
+                reloadFromSession(reason: .runningUpdate)
+                return true
+            }
+        }
+
+        // 主队列上连续到达的通知可能都读到同一份累计正文。
+        guard chatMessages[index].text != streamingText else {
+            return false
+        }
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let sample = AppAgentChatBenchmarkHooks.beginRefresh?()
+        defer {
+            AppAgentChatBenchmarkHooks.endRefresh?(sample)
+        }
+        #endif
+        chatMessages[index].text = streamingText
+        workspace?.scheduleProgressRefresh()
+        chatPanelView.listView.updateMessage(
+            text: streamingText,
+            status: .streaming,
+            messageID: chatMessages[index].id
+        )
+        return true
     }
 
     // MARK: - 等用户拍板
@@ -697,7 +900,7 @@ extension AppAgentViewController {
             reloadFromSession(reason: .runningUpdate)
             return
         }
-        if !chatMessages.contains(where: {
+        if !chatMessages.reversed().contains(where: {
             $0.role == .assistant && $0.turnID == record.turnID && $0.activity?.startedAt == record.startedAt
         }) {
             // 工具事件可能先于 preparing 的主线程通知，先建立带正确 turnID 的气泡。

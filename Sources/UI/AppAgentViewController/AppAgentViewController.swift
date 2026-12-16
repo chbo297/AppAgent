@@ -361,6 +361,11 @@ class AppAgentViewController: UIViewController {
     // MARK: - Data
 
     var chatMessages: [ChatMessage] = []
+    #if APPAGENT_LONG_CHAT_BENCHMARK
+    let streamingTextFrame = AppAgentStreamingTextFrame(interval: AppAgentChatBenchmarkHooks.refreshInterval)
+    #else
+    let streamingTextFrame = AppAgentStreamingTextFrame()
+    #endif
     var lastChatContent: ChatContentVersion?
     /// 用户手动展开过过程区的轮次号集合。列表每轮结束都会 `reloadFromSession`
     /// 重建，只有把这个状态记在 VC 层、再传给 assembler，才能让用户点开的过程区
@@ -561,6 +566,7 @@ class AppAgentViewController: UIViewController {
 
     /// 面板不再展示正在跑的那一轮（切会话、换绑 agent）。
     func detachStreamConsumer() {
+        streamingTextFrame.cancel()
         chatActionTask?.cancel()
         chatActionTask = nil
         currentStreamTask?.cancel()

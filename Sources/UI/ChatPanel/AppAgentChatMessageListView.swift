@@ -71,6 +71,9 @@ final class AppAgentChatMessageListView: UIView {
                 updateWorkspaceButton(cell, for: messages[index.row])
             }
         }
+        if let footer = latestReplyFooter, let reply = messages.last {
+            updateWorkspaceButton(footer.cell, for: reply)
+        }
     }
 
     private func updateWorkspaceButton(_ cell: ChatMessageCell, for message: ChatMessage) {
@@ -81,11 +84,13 @@ final class AppAgentChatMessageListView: UIView {
     private var workspaceReadingPosition: (row: ChatRowIdentity, offset: CGFloat)?
 
     func rememberWorkspaceReadingPosition() {
-        guard let first = tableView.indexPathsForVisibleRows?.min(), messages.indices.contains(first.row) else {
+        let first = tableView.indexPathsForVisibleRows?.min()?.row
+            ?? (visibleTailReplyCell == nil ? nil : messages.indices.last)
+        guard let first, messages.indices.contains(first) else {
             return
         }
-        workspaceReadingPosition = (ChatRowIdentity(messages[first.row]),
-                                    tableView.contentOffset.y - tableView.rectForRow(at: first).minY)
+        workspaceReadingPosition = (ChatRowIdentity(messages[first]),
+                                    tableView.contentOffset.y - messageFrame(at: first).minY)
     }
 
     func restoreWorkspaceReadingPosition() {
@@ -102,7 +107,7 @@ final class AppAgentChatMessageListView: UIView {
         pendingScrollTraceSource = nil
         pendingScrollSyncMode = nil
         tableView.layoutIfNeeded()
-        let top = tableView.rectForRow(at: IndexPath(row: row, section: 0)).minY + position.offset
+        let top = messageFrame(at: row).minY + position.offset
         tableView.setContentOffset(CGPoint(x: 0, y: max(-tableView.adjustedContentInset.top,
                                                         min(tableView.bo_maximumContentOffsetY, top))), animated: false)
     }
@@ -113,12 +118,18 @@ final class AppAgentChatMessageListView: UIView {
     var onActivityToggled: ((ChatMessage) -> Void)?
 
     private let tableView = UITableView()
+    private var latestReplyFooter: LatestReplyFooter?
     private var appliedBottomInset: CGFloat = 0
     /// reloadData 延迟到布局才更新 cell；增量更新前先提交，避免操作上一份快照的行。
     private var needsReloadLayout = false
 
     /// 行高自己算并缓存，不走系统估算（见 `ChatMessageHeightCache` 头部注释）。
     private let heightCache = ChatMessageHeightCache()
+    #if APPAGENT_LONG_CHAT_BENCHMARK
+    private let latestReplyMarkdown: AppAgentMarkdown.Cache? = AppAgentChatBenchmarkHooks.sharesMarkdown ? .init() : nil
+    #else
+    private let latestReplyMarkdown: AppAgentMarkdown.Cache? = .init()
+    #endif
 
     /// 过程明细的阅读位置，按行身份持有。
     ///
@@ -139,6 +150,32 @@ final class AppAgentChatMessageListView: UIView {
 
     /// 消息列表滚动视图；过程明细的嵌套 scrollView 由 BODragScroll 按触点祖先链发现。
     var participantScrollView: UIScrollView { tableView }
+
+    private var historyRowCount: Int {
+        messages.count - (latestReplyFooter == nil ? 0 : 1)
+    }
+
+    private var visibleTailReplyCell: ChatMessageCell? {
+        guard let footer = latestReplyFooter, footer.frame.intersects(tableView.bounds) else {
+            return nil
+        }
+        return footer.cell
+    }
+
+    // A message's logical index covers both history rows and the live reply.
+    func messageFrame(at row: Int) -> CGRect {
+        if row == historyRowCount, let footer = latestReplyFooter {
+            return footer.frame
+        }
+        return tableView.rectForRow(at: IndexPath(row: row, section: 0))
+    }
+
+    func visibleMessageCell(at row: Int) -> ChatMessageCell? {
+        if row == historyRowCount, latestReplyFooter != nil {
+            return visibleTailReplyCell
+        }
+        return tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? ChatMessageCell
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -183,12 +220,14 @@ final class AppAgentChatMessageListView: UIView {
     ) {
         let wasFollowingLatestMessage = isFollowingBottom(source: "setMessages")
         let isRunningReply = messages.last?.role == .assistant && messages.last?.status == .streaming
-        if isSameLatestReply(in: messages) {
+        let sameLatestReply = isSameLatestReply(in: messages)
+        if sameLatestReply {
             // 乐观占位（还没拿到 turnID）转成权威记录时行身份会变，阅读位置要跟着搬过去，
             // 否则「本轮刚读到一半」会在第一次权威重建时归零。
             migrateActivityDetailPosition(to: messages)
         } else {
             resetLatestReplyHeight()
+            latestReplyMarkdown?.clear()
         }
         if isRunningReply {
             reservesLatestReplyHeight = true
@@ -204,7 +243,7 @@ final class AppAgentChatMessageListView: UIView {
         reserveLatestReplyHeight()
         scrollTrace.observe("reloadData", on: tableView,
                             details: "rows=\(messages.count) forceFollow=\(forceScrollToBottom) follow=\(wasFollowingLatestMessage)") {
-            reloadTableData()
+            reloadTableData(keepingLatestReplyFooter: sameLatestReply)
         }
         if messages.isEmpty {
             workspaceReadingPosition = nil
@@ -233,7 +272,7 @@ final class AppAgentChatMessageListView: UIView {
         reserveLatestReplyHeight()
         scrollTrace.observe("reloadData", on: tableView,
                             details: "rows=\(messages.count) override=\(String(describing: followLatest)) follow=\(shouldFollowLatestMessage)") {
-            reloadTableData()
+            reloadTableData(keepingLatestReplyFooter: false)
         }
         if shouldFollowLatestMessage {
             scrollToBottom(animated: true, source: "append")
@@ -287,7 +326,11 @@ final class AppAgentChatMessageListView: UIView {
                 return
             }
             latestReplyAllocatedHeight = nextAllocation
-            reloadTableData()
+            if latestReplyFooter != nil {
+                resizeLatestReplyFooter(to: rowHeight(at: messages.count - 1))
+            } else {
+                reloadTableData()
+            }
         }
     }
 
@@ -296,9 +339,14 @@ final class AppAgentChatMessageListView: UIView {
     /// 按 id 定位而不是「最后一行」：流式正文属于本轮的 agent 气泡，而最后一行完全
     /// 可能是用户气泡（和 `updateActivity` 用同一套定位口径）。
     func updateMessage(text: String, status: ChatMessage.Status, messageID: UUID) {
-        guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        guard let index = messages.lastIndex(where: {
+            $0.id == messageID
+        }),
+              messages[index].text != text || messages[index].status != status else {
+                  return
+              }
         let wasFollowingLatestMessage = isFollowingBottom(source: "updateMessage")
-        let previousHeight = rowHeight(at: index)
+        let previousHeight = presentedHeight(at: index)
         messages[index].text = text
         messages[index].status = status
         if index == messages.count - 1, messages[index].role == .assistant, status == .streaming {
@@ -318,10 +366,27 @@ final class AppAgentChatMessageListView: UIView {
         synchronizeLayout: Bool = false
     ) {
         guard messages.indices.contains(index) else { return }
-        let indexPath = IndexPath(row: index, section: 0)
-        // 内容已经写进模型了，先把尾回复的已分配高度推到位，再读这一行现在该有多高。
-        reserveLatestReplyHeight()
-        let newHeight = rowHeight(at: index)
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.table)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        #endif
+        // 用同一次测高推进尾回复占位并更新视图。更新历史行时只测当前行。
+        let newHeight = (index == messages.count - 1 ? reserveLatestReplyHeight() : nil) ?? rowHeight(at: index)
+        if index == historyRowCount, let footer = latestReplyFooter {
+            configure(footer.cell, at: index)
+            resizeLatestReplyFooter(to: newHeight)
+            if synchronizeLayout {
+                footer.layoutIfNeeded()
+            }
+            return
+        }
+        // Some callers can turn a previously terminal tail row back into a streaming reply.
+        if shouldShowLatestReplyFooter(keepingExisting: true) && latestReplyFooter == nil {
+            reloadTableData()
+            return
+        }
         // 首次未布局，或已展示的面板暂时收至零高：不 batch，但必须让下次布局读取新内容/
         // 行高。同宽恢复视口不会触发宽度重测，不能只更新模型后直接丢掉这次刷新。
         guard tableView.bounds.width > 0, tableView.bounds.height > 0 else {
@@ -335,12 +400,12 @@ final class AppAgentChatMessageListView: UIView {
         // 空 batch 不增删行，前后行数必须一致。首次装载/全量替换尚未提交时走全量同步，
         // 不向 UIKit 提交一个建立在旧行数上的更新事务。
         guard tableView.numberOfSections == 1,
-              tableView.numberOfRows(inSection: 0) == messages.count else {
+              tableView.numberOfRows(inSection: 0) == historyRowCount else {
             reloadTableData()
             if synchronizeLayout { tableView.layoutIfNeeded() }
             return
         }
-        let cell = tableView.cellForRow(at: indexPath) as? ChatMessageCell
+        let cell = visibleMessageCell(at: index)
         configure(cell, at: index)
         if abs(newHeight - previousHeight) <= 0.5 {
             // 包括离屏行：同高度不用 batch，也不为拿到 cell 而主动 dequeue。
@@ -354,6 +419,9 @@ final class AppAgentChatMessageListView: UIView {
                             details: "row=\(index) heightBefore=\(previousHeight) heightAfter=\(newHeight)") {
             // heightForRowAt 使用缓存；其余行只取缓存值，不重新渲染正文。
             // 同步提交、不持有 indexPath 的异步 completion，切会话后不会回写旧行。
+            #if APPAGENT_LONG_CHAT_BENCHMARK
+            AppAgentChatBenchmarkHooks.recordBatchUpdate()
+            #endif
             tableView.performBatchUpdates(nil, completion: nil)
             if synchronizeLayout {
                 tableView.layoutIfNeeded()
@@ -367,8 +435,17 @@ final class AppAgentChatMessageListView: UIView {
     /// 两条路径不能一条带位置一条不带 —— 否则原位刷新会把刚恢复的位置又丢掉。
     private func configure(_ cell: ChatMessageCell?, at index: Int) {
         guard let cell, messages.indices.contains(index) else { return }
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.cell)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        #endif
         let message = messages[index]
         let identity = ChatRowIdentity(message)
+        cell.onToggleActivity = { [weak self, messageID = message.id] in
+            self?.toggleActivityExpanded(messageID: messageID)
+        }
         cell.onActivityDetailPositionChanged = { [weak self] position in
             self?.activityDetailPositions[identity] = position
         }
@@ -387,15 +464,61 @@ final class AppAgentChatMessageListView: UIView {
             }
         }
         cell.onOpenReminder = onOpenReminder
-        cell.configure(with: message, activityDetailPosition: activityDetailPositions[identity])
+        cell.configure(with: message, activityDetailPosition: activityDetailPositions[identity],
+                       markdownCache: markdownCache(forRow: index))
         if let action = message.chatAction {
             cell.setChatActionAvailable(chatActionAvailable?(action) == true)
         }
     }
 
-    private func reloadTableData() {
+    private func shouldShowLatestReplyFooter(keepingExisting: Bool) -> Bool {
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        guard AppAgentChatBenchmarkHooks.usesTailReplyFooter else {
+            return false
+        }
+        #endif
+        guard reservesLatestReplyHeight, let latest = messages.last, latest.role == .assistant else {
+            return false
+        }
+        return latest.status == .streaming || (keepingExisting && latestReplyFooter != nil)
+    }
+
+    private func reloadTableData(keepingLatestReplyFooter: Bool = true) {
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.table)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        #endif
+        if shouldShowLatestReplyFooter(keepingExisting: keepingLatestReplyFooter) {
+            if !keepingLatestReplyFooter || latestReplyFooter == nil {
+                latestReplyFooter = LatestReplyFooter()
+            }
+        } else {
+            latestReplyFooter = nil
+        }
         needsReloadLayout = true
         tableView.reloadData()
+        if let footer = latestReplyFooter {
+            let index = messages.count - 1
+            configure(footer.cell, at: index)
+            resizeLatestReplyFooter(to: rowHeight(at: index))
+        } else if tableView.tableFooterView != nil {
+            tableView.tableFooterView = nil
+        }
+    }
+
+    private func resizeLatestReplyFooter(to height: CGFloat) {
+        guard let footer = latestReplyFooter else {
+            return
+        }
+        let frame = CGRect(origin: footer.frame.origin, size: CGSize(width: tableView.bounds.width, height: height))
+        let changed = footer.bo_setFrame(frame)
+        guard changed || tableView.tableFooterView !== footer else {
+            return
+        }
+        // Reassigning asks UIKit to update the footer's extent, without a row update transaction.
+        tableView.tableFooterView = footer
     }
 
     /// 更新指定消息的「思考 / 执行过程」时间线并按需切换展开态。
@@ -407,9 +530,13 @@ final class AppAgentChatMessageListView: UIView {
         expanded: Bool? = nil,
         messageID: UUID
     ) {
-        guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        guard let index = messages.lastIndex(where: {
+            $0.id == messageID
+        }) else {
+            return
+        }
         let wasFollowingLatestMessage = isFollowingBottom(source: "updateActivity")
-        let previousHeight = rowHeight(at: index)
+        let previousHeight = presentedHeight(at: index)
         let expansionChanged = expanded.map { $0 != messages[index].isActivityExpanded } ?? false
         messages[index].activity = timeline
         if let expanded = expanded {
@@ -429,7 +556,7 @@ final class AppAgentChatMessageListView: UIView {
     func toggleActivityExpanded(messageID: UUID) {
         guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
         let wasFollowingLatestMessage = isFollowingBottom(source: "toggleActivity")
-        let previousHeight = rowHeight(at: index)
+        let previousHeight = presentedHeight(at: index)
         messages[index].isActivityExpanded.toggle()
         scrollTrace.observe("toggleActivity", on: tableView, force: true,
                             details: "row=\(index) expanded=\(messages[index].isActivityExpanded)") {
@@ -560,6 +687,12 @@ final class AppAgentChatMessageListView: UIView {
         syncMode: VisibleAreaSyncMode = .normal
     ) {
         guard !messages.isEmpty else { return }
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.scroll)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        #endif
         let syncPolicy = bottomSyncPolicy(for: syncMode)
         let traceBefore = scrollTrace.capture(tableView)
         let awayFromBottom = traceBefore.map {
@@ -606,6 +739,9 @@ final class AppAgentChatMessageListView: UIView {
             guard offsetChanged else {
                 return
             }
+            #if APPAGENT_LONG_CHAT_BENCHMARK
+            AppAgentChatBenchmarkHooks.recordOffsetWrite()
+            #endif
         }
     }
 
@@ -675,11 +811,26 @@ final class AppAgentChatMessageListView: UIView {
     /// batch，增长自己把自己取消了。
     private func rowHeight(at row: Int) -> CGFloat {
         guard row >= 0, row < messages.count else { return ChatMessageHeightCache.fallbackHeight }
-        let measured = heightCache.height(for: messages[row], width: tableView.bounds.width)
+        let measured = measuredRowHeight(at: row)
         guard isLatestReservedReply(at: row) else { return measured }
         // 取 max 而不是直接返回已分配值：万一某条路径漏调一次 reserve，这一行也只会多留白，
         // 不会比内容矮 —— 矮了会被 cell 的 `clipsToBounds` 把正文裁掉。
         return max(measured, latestReplyAllocatedHeight)
+    }
+
+    private func presentedHeight(at row: Int) -> CGFloat {
+        if row == historyRowCount, let footer = latestReplyFooter {
+            return footer.bounds.height
+        }
+        return rowHeight(at: row)
+    }
+
+    private func markdownCache(forRow row: Int) -> AppAgentMarkdown.Cache? {
+        row == messages.count - 1 && messages[row].role == .assistant ? latestReplyMarkdown : nil
+    }
+
+    private func measuredRowHeight(at row: Int) -> CGFloat {
+        heightCache.height(for: messages[row], width: tableView.bounds.width, markdownCache: markdownCache(forRow: row))
     }
 
     /// 这一行是否就是「按已分配高度占位」的当次尾回复。
@@ -693,15 +844,20 @@ final class AppAgentChatMessageListView: UIView {
     /// 让尾回复的已分配高度按台阶追上当前内容高度（只增不减）。
     ///
     /// 只在内容或宽度**刚变过**之后调用：`setMessages` / `append` / `refreshRow` / 宽度重测。
-    /// 调完再读行高，拿到的就是这一次该用的值。
-    private func reserveLatestReplyHeight() {
+    /// 返回尾回复此次要应用的高度，调用方无需再读一遍行高缓存。
+    @discardableResult
+    private func reserveLatestReplyHeight() -> CGFloat? {
         let row = messages.count - 1
-        guard isLatestReservedReply(at: row) else { return }
-        let measured = heightCache.height(for: messages[row], width: tableView.bounds.width)
-        guard measured > latestReplyAllocatedHeight else { return }
-        latestReplyHasGrownBeyondInitialHeight = true
-        let steps = ceil((measured - latestReplyAllocatedHeight) / Self.latestReplyHeightStep)
-        latestReplyAllocatedHeight += steps * Self.latestReplyHeightStep
+        guard isLatestReservedReply(at: row) else {
+            return nil
+        }
+        let measured = measuredRowHeight(at: row)
+        if measured > latestReplyAllocatedHeight {
+            latestReplyHasGrownBeyondInitialHeight = true
+            let steps = ceil((measured - latestReplyAllocatedHeight) / Self.latestReplyHeightStep)
+            latestReplyAllocatedHeight += steps * Self.latestReplyHeightStep
+        }
+        return max(measured, latestReplyAllocatedHeight)
     }
 
     /// 没有 session 的 UI 调试也可在重新展示时释放终局留白；运行中不重置。
@@ -762,7 +918,7 @@ final class AppAgentChatMessageListView: UIView {
 
 extension AppAgentChatMessageListView: UITableViewDataSource {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        messages.count
+        historyRowCount
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -770,11 +926,7 @@ extension AppAgentChatMessageListView: UITableViewDataSource {
             withIdentifier: ChatMessageCell.reuseIdentifier,
             for: indexPath
         ) as! ChatMessageCell
-        let message = messages[indexPath.row]
         configure(cell, at: indexPath.row)
-        cell.onToggleActivity = { [weak self] in
-            self?.toggleActivityExpanded(messageID: message.id)
-        }
         return cell
     }
 }
@@ -804,7 +956,31 @@ extension AppAgentChatMessageListView: UITableViewDelegate {
 
     /// 精确行高由 `heightCache` 给出（未命中时用模板 cell 测一次）；流式尾部走台阶高度。
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        rowHeight(at: indexPath.row)
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        AppAgentChatBenchmarkHooks.recordHeightRequest()
+        #endif
+        return rowHeight(at: indexPath.row)
+    }
+}
+
+/// Keeps the active reply in the same scroll view as the history.
+private final class LatestReplyFooter: UIView {
+    let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addSubview(cell)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        cell.bo_setFrame(bounds)
     }
 }
 

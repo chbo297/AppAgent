@@ -70,6 +70,8 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 模型执行轮数，与工具数分开；历史缺记录时由 assembler 按 assistant 消息回退。
     public private(set) var roundCount: Int
     var requestStartedAt: Date?
+    /// 由 turnRecord 的终局投影。取消后，缺回执的工具需要单独的文案。
+    var wasCancelled = false
 
     /// 本轮走到哪一步（nil = 这一轮没有阶段信息，比如历史记录恢复出来的旧轮次）。
     public private(set) var stage: AIAgentRunStage?

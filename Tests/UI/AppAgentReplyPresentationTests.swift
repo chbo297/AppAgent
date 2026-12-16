@@ -297,10 +297,8 @@ final class AppAgentReplyPresentationTests: XCTestCase {
     }
 
     private func tailHeight(in list: AppAgentChatMessageListView) -> CGFloat {
-        let table = list.participantScrollView as! UITableView
-        return table.delegate?.tableView?(
-            table, heightForRowAt: IndexPath(row: list.messages.count - 1, section: 0)
-        ) ?? 0
+        list.participantScrollView.layoutIfNeeded()
+        return list.messageFrame(at: list.messages.count - 1).height
     }
 
     private func assertExactTailHeight(

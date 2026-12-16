@@ -55,6 +55,7 @@ final class AppAgentActivityView: UIView {
     private let emptyDetailLabel = UILabel()
     private var bodyTextViews: [UITextView] = []
     private var renderedItems: [AppAgentActivityItem] = []
+    private var renderedWasCancelled = false
     /// 当前该应用的阅读位置。只是「上一次 configure 传进来的值」的暂存，不是真相来源。
     private var detailPosition = AppAgentActivityDetailPosition.pinnedToBottom
 
@@ -268,12 +269,17 @@ final class AppAgentActivityView: UIView {
             bodyStack.addArrangedSubview(textView)
         }
         for (index, item) in timeline.items.enumerated() {
+            let lacksResult = item.kind == .tool && item.state == .done && !item.hasToolResult
             if bodyTextViews[index].attributedText == nil
-                || index >= renderedItems.count || renderedItems[index] != item {
-                bodyTextViews[index].attributedText = attributedRow(item)
+                || index >= renderedItems.count || renderedItems[index] != item
+                || (lacksResult && renderedWasCancelled != timeline.wasCancelled) {
+                bodyTextViews[index].attributedText = attributedRow(
+                    item, showsMissingResult: lacksResult && timeline.wasCancelled
+                )
             }
         }
         renderedItems = timeline.items
+        renderedWasCancelled = timeline.wasCancelled
     }
 
     override func layoutSubviews() {
@@ -289,8 +295,8 @@ final class AppAgentActivityView: UIView {
         detailScrollView.bo_setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
     }
 
-    private func attributedRow(_ item: AppAgentActivityItem) -> NSAttributedString {
-        let heading = AppAgentActivityTranscript.heading(for: item)
+    private func attributedRow(_ item: AppAgentActivityItem, showsMissingResult: Bool) -> NSAttributedString {
+        let heading = AppAgentActivityTranscript.heading(for: item, showsMissingResult: showsMissingResult)
         let detail = AppAgentActivityTranscript.detail(item.detail)
         let text = detail.isEmpty ? heading : heading + "\n" + detail
         let paragraph = NSMutableParagraphStyle()
@@ -305,7 +311,8 @@ final class AppAgentActivityView: UIView {
             .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: item.state == .failed ? UIColor.systemRed : AppAgentAppearance.primaryText
         ], range: NSRange(location: 0, length: (heading as NSString).length))
-        result.addAttribute(.foregroundColor, value: markerColor(for: item), range: NSRange(location: 0, length: 1))
+        let marker = showsMissingResult ? AppAgentAppearance.secondaryText : markerColor(for: item)
+        result.addAttribute(.foregroundColor, value: marker, range: NSRange(location: 0, length: 1))
         return result
     }
 

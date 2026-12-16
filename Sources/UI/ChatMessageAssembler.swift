@@ -177,6 +177,7 @@ public enum ChatMessageAssembler {
     static func apply(_ record: AIAgentTurnRecord?, to timeline: inout AppAgentActivityTimeline) {
         guard let record = record else { return }
         timeline.requestStartedAt = record.requestStartedAt
+        timeline.wasCancelled = record.outcome == .cancelled
         timeline.setStage(record.stage)
         for (index, text) in (record.notices ?? []).enumerated() {
             timeline.appendNotice(text, index: index)

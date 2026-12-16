@@ -206,6 +206,14 @@ public final class ChatMessageCell: UITableViewCell {
         with message: ChatMessage,
         activityDetailPosition: AppAgentActivityDetailPosition? = nil
     ) {
+        configure(with: message, activityDetailPosition: activityDetailPosition, markdownCache: nil)
+    }
+
+    func configure(
+        with message: ChatMessage,
+        activityDetailPosition: AppAgentActivityDetailPosition? = nil,
+        markdownCache: AppAgentMarkdown.Cache?
+    ) {
         browseRow.isHidden = !message.offersWorkspace
         browseButton.isHidden = browseRow.isHidden
         let hasReplyAction = message.offersWorkspace || message.chatAction != nil || !message.reminderIDs.isEmpty
@@ -261,7 +269,7 @@ public final class ChatMessageCell: UITableViewCell {
             messageTextView.tintColor = nil
         }
 
-        applyText(message, baseFont: baseFont, color: textColor)
+        applyText(message, baseFont: baseFont, color: textColor, markdownCache: markdownCache)
 
         // 还在吐字的 agent 回复：正文末尾挂一个闪烁光标。没有正文时由过程区的
         // 「思考中…」表示进行中，这里不重复提示。
@@ -376,7 +384,9 @@ public final class ChatMessageCell: UITableViewCell {
     }
 
     /// agent 的回复按 markdown 渲染；用户自己的话保持原样，不做任何解释。
-    private func applyText(_ message: ChatMessage, baseFont: UIFont, color: UIColor) {
+    private func applyText(
+        _ message: ChatMessage, baseFont: UIFont, color: UIColor, markdownCache: AppAgentMarkdown.Cache?
+    ) {
         let source = message.text.isEmpty ? "..." : message.text
         let input = TextRenderInput(
             source: source, role: message.role, font: baseFont, color: color,
@@ -391,9 +401,8 @@ public final class ChatMessageCell: UITableViewCell {
                 .foregroundColor: color
             ])
         case .assistant:
-            messageTextView.attributedText = AppAgentMarkdown.attributed(
-                source, baseFont: baseFont, color: color
-            )
+            messageTextView.attributedText = markdownCache?.attributed(source, baseFont: baseFont, color: color)
+                ?? AppAgentMarkdown.attributed(source, baseFont: baseFont, color: color)
         }
         messageTextView.linkTextAttributes = [
             .foregroundColor: input.linkColor,

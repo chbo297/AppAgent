@@ -10,8 +10,11 @@
 import Foundation
 
 enum AppAgentActivityTranscript {
-    static func heading(for item: AppAgentActivityItem) -> String {
+    static func heading(for item: AppAgentActivityItem, showsMissingResult: Bool = false) -> String {
         if item.kind == .thinking { return "• 思考" }
+        if showsMissingResult {
+            return "• \(item.title) · 未收到结果"
+        }
         let verb: String
         switch item.state {
         case .running: verb = "正在调用"

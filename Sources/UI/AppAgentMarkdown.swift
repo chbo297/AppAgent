@@ -54,6 +54,13 @@ enum AppAgentMarkdown {
     ///   - color: 正文颜色。
     @MainActor
     static func attributed(_ markdown: String, baseFont: UIFont, color: UIColor) -> NSAttributedString {
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        let measured = AppAgentChatBenchmarkHooks.enter(.markdown)
+        defer {
+            AppAgentChatBenchmarkHooks.leave(measured)
+        }
+        AppAgentChatBenchmarkHooks.recordMarkdownParse?()
+        #endif
         let source = normalizeBlocks(markdown)
         let plain = { () -> NSAttributedString in
             NSAttributedString(string: source, attributes: [

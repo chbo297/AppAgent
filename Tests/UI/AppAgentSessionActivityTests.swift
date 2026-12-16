@@ -25,6 +25,55 @@ final class AppAgentSessionActivityTests: XCTestCase {
         AppAgentActivityTimeline(activity: try XCTUnwrap(session.uiState.runActivity))
     }
 
+    func testStreamingTextShowsFirstChunkAndTerminalImmediatelyAndMergesPendingChunks() async throws {
+        let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
+        let session = await agent.createSession(title: "Streaming")
+        let turnID = session.addUserMessage("开始回放")
+        session.openTurnRecord(turnID: turnID, modelRef: nil)
+        let controller = AppAgentViewController()
+        controller.agent = agent
+        controller.switchSession(to: session.id)
+        controller.loadViewIfNeeded()
+        controller.chatPanelCoordinator.updateLayout(
+            bounds: CGRect(x: 0, y: 0, width: 390, height: 844),
+            safeAreaInsets: UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        )
+        session.uiState.onChange = nil
+        defer {
+            controller.streamingTextFrame.cancel()
+        }
+        controller.chatPanelCoordinator.move(to: .full, animated: false)
+        // 显式保留过程区，聚焦正文按帧刷新的路径。
+        controller.expandedActivityTurnIDs.insert(turnID)
+        let list = controller.chatPanelView.listView
+        let initial = try XCTUnwrap(list.messages.last)
+
+        session.uiState.appendStreamingText("甲")
+        controller.handleUIStateChange(key: "streamingText")
+        XCTAssertEqual(list.messages.last?.text, "甲")
+        session.uiState.appendStreamingText("乙")
+        controller.handleUIStateChange(key: "streamingText")
+        session.uiState.appendStreamingText("丙")
+        controller.handleUIStateChange(key: "streamingText")
+        XCTAssertEqual(list.messages.last?.text, "甲")
+        controller.streamingTextFrame.displayTick()
+        XCTAssertEqual(list.messages.last?.text, "甲乙丙")
+        XCTAssertEqual(list.messages.last?.id, initial.id)
+
+        session.uiState.appendStreamingText("丁")
+        controller.handleUIStateChange(key: "streamingText")
+        session.updateMessages(session.messages + [
+            AIAgentMessage(role: .assistant, content: [.text("甲乙丙丁")], turnID: turnID)
+        ])
+        session.closeTurnRecord(turnID: turnID, outcome: .answered, stage: .finished)
+        controller.handleUIStateChange(key: "isStreaming")
+        let terminal = try XCTUnwrap(list.messages.last)
+        XCTAssertEqual(terminal.text, "甲乙丙丁")
+        XCTAssertEqual(terminal.status, .complete)
+        controller.streamingTextFrame.displayTick()
+        XCTAssertEqual(list.messages.last?.id, terminal.id)
+    }
+
     func testReusedTurnAfterClearDoesNotInheritCollapseChoice() async throws {
         let demo = await AppAgentFailureDemo.make()
         let session = demo.session
@@ -66,7 +115,8 @@ final class AppAgentSessionActivityTests: XCTestCase {
         list.layoutIfNeeded()
         let table = try XCTUnwrap(list.participantScrollView as? UITableView)
         func height() -> CGFloat {
-            table.delegate?.tableView?(table, heightForRowAt: IndexPath(row: 1, section: 0)) ?? 0
+            table.layoutIfNeeded()
+            return list.messageFrame(at: 1).height
         }
         let initialHeight = height()
         XCTAssertGreaterThan(initialHeight, ChatMessageHeightCache.fallbackHeight)

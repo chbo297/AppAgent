@@ -287,16 +287,14 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         list.updateVisibleArea(visibleHeight: 600, bottomInset: 0)
         list.layoutIfNeeded()
 
-        let table = try XCTUnwrap(list.participantScrollView as? UITableView)
-        let path = IndexPath(row: 0, section: 0)
-        let cell = try XCTUnwrap(table.cellForRow(at: path) as? ChatMessageCell)
+        let cell = try XCTUnwrap(list.visibleMessageCell(at: 0))
         let activityView = try XCTUnwrap(Self.descendant(AppAgentActivityView.self, in: cell))
         XCTAssertFalse(activityView.isHidden)
 
         running.finish()
         list.updateActivity(running, expanded: true, messageID: message.id)
         list.updateMessage(text: "最终答案", status: .complete, messageID: message.id)
-        table.layoutIfNeeded()
+        list.participantScrollView.layoutIfNeeded()
 
         XCTAssertTrue(activityView.isHidden)
         XCTAssertEqual(cell.messageTextView.text, "最终答案")
@@ -470,6 +468,36 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertTrue(full.contains("    第三行"))
         XCTAssertTrue(full.hasSuffix("错误尾部"))
         XCTAssertGreaterThan(full.count, 600)
+    }
+
+    func testCancelledTranscriptMarksOnlyToolsWithoutAResult() {
+        let startedAt = Date(timeIntervalSince1970: 100)
+        let endedAt = startedAt.addingTimeInterval(1)
+        var finished = AppAgentActivityTimeline(startedAt: startedAt)
+        finished.startTool(id: "a", name: "waiting", argumentsPreview: "")
+        finished.startTool(id: "b", name: "empty_output", argumentsPreview: "")
+        finished.completeTool(id: "b", result: .text(""))
+        finished.startTool(id: "c", name: "failed", argumentsPreview: "")
+        finished.completeTool(id: "c", result: .error("已收到的错误"))
+        finished.finish(at: endedAt)
+
+        let view = AppAgentActivityView()
+        view.configure(with: finished, expanded: true)
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "• 已调用 waiting"))
+        var cancelled = finished
+        ChatMessageAssembler.apply(AIAgentTurnRecord(
+            turnID: 1, startedAt: startedAt, endedAt: endedAt, stage: .tooling, outcome: .cancelled
+        ), to: &cancelled)
+        XCTAssertEqual(cancelled.items, finished.items)
+
+        view.configure(with: cancelled, expanded: true)
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "• waiting · 未收到结果"))
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "• 已调用 empty_output"))
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "• 调用失败 failed\n  └ 失败：已收到的错误"))
+
+        view.configure(with: finished, expanded: true)
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "• 已调用 waiting"))
+        XCTAssertFalse(Self.hasVisibleText(in: view, containing: "未收到结果"))
     }
 
     /// 运行中点收起必须只剩标题行：标题已经在说「思考中…」，

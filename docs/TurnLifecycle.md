@@ -24,10 +24,10 @@ outcome = .answered | .empty | .failed(stage:message:) | .cancelled | .interrupt
 - **重启不自动重放**：`AISessionManager` 恢复后调 `session.markUnfinishedTurnsAsInterrupted()`，把上次没跑完的轮次标成 `.interrupted`，由用户决定要不要重问。在飞的 SSE 不可续、工具也不幂等，自动接着跑比中断更危险。
 - **记录 → 时间线的映射只写一遍**：`ChatMessageAssembler.apply(_:to:)`。重建（`assemble`）和流式中（VC 的 `applyActivity`）都调它，两条路径因此不可能各说各话。它也负责「有终局但 stage 没到 `.finished`（失败/取消/中断）时照样 `finish()`」——不然折叠行会一直转圈。重建必须先应用失败记录再收尾，不能提前 `finish()` 把最远阶段点亮到完成；后续请求失败仍根据已有工具结果保留走过的工具阶段。
 - **没有记录的轮次按「已结束、无阶段信息」渲染**：旧快照、灌进来的样例对话都是这种形状，不能因此转圈。
-- **新加的快照键要能被旧数据缺席**：`SessionSnapshot.init(from:)` 对 `metadata` / `turnRecords` 用 `try?`。这两个键解不开就抛的话，`FileSessionStorage.loadAll` 会把**整段会话**丢掉。
+- **旧快照可以缺少新字段**。缺少轮次记录时照常恢复。若个别记录无法解码，保留其余轮次并以只读方式浏览历史，原文件留待支持该格式的版本读取。
 - **阶段不是单调的**：一轮里多次工具往返会在 `.streaming` ↔ `.tooling` 之间来回，所以 UI 侧 `AppAgentActivityTimeline` 另记一个 `furthestStage`（只增不减）来点亮「已走过」的格子，否则指示条会来回闪。
 - **失败停在出错那一步**：`outcome = .failed(stage:)` 不推进到 `.finished`，UI 只把对应阶段格标成红色警告，不再追加尾部警告。失败阶段格（`AppAgentRunStageStripView.onErrorTapped`）和过程摘要仍可展开过程；终局错误正文只在最终结果区显示，避免与过程区重复。「卡住时停在哪一步」是排查里最有用的一条信息，日志与诊断包也带上它。
-- **本地报错演示**：👻 响应区域调试面板的「报错演示」按顺序自动发送 8 轮，覆盖准备失败、首次请求失败、请求重试耗尽、工具循环失败、输出中断、工具后请求失败、工具协议异常，以及工具失败但回答完成。独立页面使用隔离的 agent/注册表/内存存储，复用真实 executor 与聊天 UI，不调用真实模型、不注册全局授权 responder、不改原会话或草稿；支持停止、重播和关闭。演示脚本只模拟 provider/tool，不能直接伪造 turnRecord。
+- **本地报错演示**：👻 响应区域调试面板的「报错演示」自动播放 10 轮，覆盖准备与请求失败、输出中断、工具失败、工具协议异常，以及并发工具逆序返回和收到部分结果后自动取消。后两个场景都先发起 A 再发起 B，等 B 的真实回执进入过程区才允许 A 继续或停止本轮。逆序轮按 A、B 提交历史，取消轮保留 B 的实时回执且不提交未齐的工具批次。演示复用真实执行器与聊天界面，通过隔离的假模型、假工具和内存会话运行，支持停止、重播和关闭。
 - **每轮恰好一个终止事件**（`.completed` 或 `.error`），这是硬契约：漏发就是真机上「回复一直是 …」（UI 靠终止事件收尾），重复发会让一轮被收两次。所以所有终止出口都收敛到 `TurnJournal` 的三个方法（`answered` / `failed` / `finalizeIfNeeded`），由它内部的 `claimTerminal()` 去重；`run` 的 `defer` 里调 `finalizeIfNeeded()` 兜最后一道底——补 `AIAgentError.runEndedWithoutResult`、清 streaming、**关掉 turnRecord**、记一条 `AppAgentDebugLog` failure。**别绕过 journal 自己 yield 终止事件。**
 - 每个 assistant 回复都保留过程时间线数据，用于状态合并与历史重建；入口显隐统一由 `AppAgentActivityTimeline.shouldDisplayActivity` 决定。已结束、无 item 且无失败信息的纯结果回复隐藏过程区；运行中或有思考/工具/失败信息时保留。请求尚未发出便失败的轮次仍保留入口和失败阶段，不能只按 items 是否为空判断，也不能为了隐藏入口丢弃时间线数据。
 - **「转圈」只有一个真相来源：`finishedAt`**。`ChatMessageAssembler.timeline(for:)` **不许**给「没有思考文本也没有工具往返」的轮次提前 return —— 那样返回的时间线没收尾（`isRunning == true`），折叠行会永远显示转圈的「思考中…」，而指示条早已走到「完成」。问一句「几点了」就是这种形状，实测踩过。配套地，`setStage(.finished)` 自己也会 `finish()`，让两个字段不可能各说各话。
@@ -58,7 +58,7 @@ iOS 把 App 切到后台几秒后挂起进程，协作线程池整体停摆，SS
 - **判死时只 `finish(throwing:)`，不先 cancel**。反过来的话，中继任务被取消后抛的 `CancellationError`
   会和 `streamStalled` 抢着结束下游，消费方看到的错误类型就变成不确定的了。取消统一交给 `onTermination`。
 - 内置流式请求在开始上传或收到响应头之前，按连接等待处理。默认连接预算 15 秒，保留更短的宿主空闲限制。发生可重试的连接故障时，至多补试一次。禁用空闲看门狗时不额外设置连接计时器。
-- 上传开始后沿用首内容等待上限和流式空闲保护。传输失败不会切换模型。离线或取消时直接结束。每次传输重试都计入请求预算，沿用当前展示轮次并通过 `journal.notice` 告知用户。请求日志里的 `iteration` 表示请求序号，展示轮次由 `TurnJournal` 记录。
+- 上传开始后沿用首内容等待上限和流式空闲保护。传输失败不会切换模型。离线或取消时直接结束。每次传输重试都计入请求预算，沿用当前展示轮次并通过 `journal.notice` 告知用户。日志里的 `iteration` 表示请求序号，`round` 表示展示轮次。
 - **重试前必须 `journal.attemptDiscarded()`**。`assistantText` 是每次迭代的局部变量、重来时从空开始，
   但 `uiState.streamingText` 不会自己清 —— 漏掉这一句，界面上就是「半截回答」后面紧跟一遍完整回答。
   这条以前只有模型回退分支调、重试分支没调；看门狗上线后重试成了最常走的路径，它也从偶发变成必现。
