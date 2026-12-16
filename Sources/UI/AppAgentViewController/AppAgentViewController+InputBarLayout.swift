@@ -178,6 +178,10 @@ extension AppAgentViewController {
                 dismissQuickActions()
             }
             inputBar.setInputBarFrame(targetFrame, animation: animation)
+            voiceInputOverlayView.inputBarTopY = voiceInputOverlayView.convert(targetFrame.origin, from: view).y
+            if !voiceInputOverlayView.isHidden {
+                voiceInputOverlayView.layoutIfNeeded()
+            }
         }
         // inputBar 手势 changed 使用 `.immediate`，ChatPanel frame 与 alpha 会随每个 frame 直接更新；
         // 抬手落位使用动画类型，由 ChatPanelContainerView 分别处理 frame 动画和 easeOut alpha 动画。

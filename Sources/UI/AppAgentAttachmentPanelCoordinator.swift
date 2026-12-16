@@ -8,6 +8,7 @@
 //  固定行（拍照 / 图片 / 文件）和相册照片列表，展开、收起、下拉都是这一整块一起动。面板宽度与展开的对话面板一致，
 //  三个展示高度：收起（0，完全收起）、默认（最多三行，不超过可用高度的一半）与全屏。输入栏只避让到默认高度，
 //  面板拉得更高时直接盖住输入栏；低于默认高度时输入栏跟着往下，退到原位就停，面板继续往下收到 0。
+//  没有相册读取权限时，最高档就是固定行加底部安全区，仍可下拉收起。
 //  高于默认高度时面板内部换布局（列表上移、标题栏露出、固定行淡出），见 `AppAgentAttachmentPanelView.setHeaderReveal`。
 //  收起时面板底色不透明，靠近收起档只淡出里面的内容，停在收起档才把面板移除。
 //  切回键盘是另一条路：整块面板（含底色）在键盘完全展开后淡出，见 `dismissAfterKeyboardPresentation`。
@@ -42,6 +43,7 @@ struct AppAgentAttachmentPanelGeometry: Equatable {
     /// 照片列表的留白：上边是和固定行之间的格间距，左右与固定行对齐。
     let sectionInset: UIEdgeInsets
     let bottomSafeAreaInset: CGFloat
+    let showsRecentPhotos: Bool
 
     /// 固定行高度：顶部留白 + 一格。
     let sourceRowHeight: CGFloat
@@ -49,20 +51,21 @@ struct AppAgentAttachmentPanelGeometry: Equatable {
     /// 收起档：0，面板完全收到屏幕底边以下，不再露出底部安全区那一截。
     let collapsedHeight: CGFloat
 
-    /// 默认展示高度：三行格子加底部安全区并扣除输入栏空隙，最多占可用高度的一半。
-    /// 输入栏最多避让到这里再加上空隙，停的位置和没有空隙时一样。
+    /// 默认展示高度：有读取权限时露出至多三行，无权限时保留固定行和底部安全区。
+    /// 输入栏最多避让到这里再加上空隙。
     let defaultHeight: CGFloat
 
-    /// 展开到全屏的展示高度：面板顶边停在顶部安全区下沿。
+    /// 完全展开的展示高度：有读取权限时面板顶边可到顶部安全区下沿。
     let fullHeight: CGFloat
 
-    /// BODragScroll 持有的固定面板尺寸，等于全屏展示时的大小。
+    /// BODragScroll 持有的固定面板尺寸，等于最高档位时的大小。
     let panelSize: CGSize
 
-    init?(bounds: CGRect, safeAreaInsets: UIEdgeInsets, scale: CGFloat) {
+    init?(bounds: CGRect, safeAreaInsets: UIEdgeInsets, scale: CGFloat, showsRecentPhotos: Bool) {
         guard bounds.width > 0, bounds.height > 0 else {
             return nil
         }
+        self.showsRecentPhotos = showsRecentPhotos
         let columns = CGFloat(Self.columnCount)
         let inset = Self.horizontalInset
         let available = bounds.width - inset * 2 - Self.tileSpacing * (columns - 1)
@@ -72,20 +75,26 @@ struct AppAgentAttachmentPanelGeometry: Equatable {
         bottomSafeAreaInset = max(0, safeAreaInsets.bottom)
         sourceRowHeight = Self.topInset + tileSide
 
-        // 空间充足时默认露出固定行和两行照片。
-        let listRows = CGFloat(Self.visibleRowCount - 1)
-        fullHeight = max(0, bounds.height - max(0, safeAreaInsets.top))
-        defaultHeight = min(
-            fullHeight / 2,
-            sourceRowHeight + Self.tileSpacing + tileSide * listRows + Self.tileSpacing * (listRows - 1)
-                + bottomSafeAreaInset - Self.inputBarGap
-        )
+        let availableHeight = max(0, bounds.height - max(0, safeAreaInsets.top))
+        if showsRecentPhotos {
+            // 空间充足时默认露出固定行和两行照片。
+            let listRows = CGFloat(Self.visibleRowCount - 1)
+            fullHeight = availableHeight
+            defaultHeight = min(
+                fullHeight / 2,
+                sourceRowHeight + Self.tileSpacing + tileSide * listRows + Self.tileSpacing * (listRows - 1)
+                    + bottomSafeAreaInset - Self.inputBarGap
+            )
+        } else {
+            defaultHeight = min(availableHeight, sourceRowHeight + bottomSafeAreaInset)
+            fullHeight = defaultHeight
+        }
         collapsedHeight = 0
         panelSize = CGSize(width: bounds.width, height: fullHeight)
     }
 
     var detentHeights: [CGFloat] {
-        [collapsedHeight, defaultHeight, fullHeight]
+        showsRecentPhotos ? [collapsedHeight, defaultHeight, fullHeight] : [collapsedHeight, defaultHeight]
     }
 
     /// 输入栏在这一展示高度下要让出的底部高度：面板顶边之上再空出 `inputBarGap`；跟着面板往下走，但不跟着往上超过默认高度。
@@ -130,6 +139,7 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
 
     /// 展示高度变化（拖动、回弹、程序化移动）；控制器据此重排输入栏、上报遮挡。
     var onDisplayHeightChanged: (() -> Void)?
+    var onMovementEnded: (() -> Void)?
 
     /// 面板停在收起档、已经移除（点叉和下拉到底都走这里）；控制器据此退出附件输入态。
     var onCollapsed: (() -> Void)?
@@ -210,12 +220,23 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
         guard let newGeometry = AppAgentAttachmentPanelGeometry(
             bounds: containerView.bounds,
             safeAreaInsets: safeAreaInsets,
-            scale: scale
+            scale: scale,
+            showsRecentPhotos: panelView.canBrowseAlbums()
         ), newGeometry != geometry else {
             return
         }
+        let previousGeometry = geometry
+        let followsCompactHeight = previousGeometry.map { previous in
+            !previous.showsRecentPhotos && abs(displayHeight - previous.defaultHeight) <= 0.5
+        } ?? false
+        let staysAtDefaultHeight = followsCompactHeight && avoidsInputBar
+            && dragScrollView.isUserInteractionEnabled && !dragScrollView.isTracking
         geometry = newGeometry
         panelView.apply(newGeometry)
+        if isPresented, previousGeometry?.showsRecentPhotos != newGeometry.showsRecentPhotos {
+            panelView.discardAlbumCache()
+            panelView.reloadRecentPhotos()
+        }
         dragScrollView.detentHeights = newGeometry.detentHeights
         if dragScrollView.panelView == nil {
             // provider、configuration 和 detent 先就绪，最后赋 panelView 才能得到正确首次布局。
@@ -225,6 +246,10 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
         }
         dragScrollView.setNeedsLayout()
         dragScrollView.layoutIfNeeded()
+        if staysAtDefaultHeight, abs(displayHeight - newGeometry.defaultHeight) > 0.5 {
+            // 固定行随窗口宽度变高时，仍要完整露出这一行和底部安全区。
+            dragScrollView.scroll(toDisplayHeight: newGeometry.defaultHeight, animated: false)
+        }
         if isPresented {
             // 窗口改尺寸时展示高度可能不变，淡出进度仍要按新的默认档和全屏档计算。
             updatePanelAlpha()
@@ -438,6 +463,7 @@ extension AppAgentAttachmentPanelCoordinator: BODragScrollEventDelegate {
         didBecomeIdleAtDisplayHeight displayHeight: CGFloat
     ) {
         finishCollapseIfNeeded()
+        onMovementEnded?()
     }
 }
 

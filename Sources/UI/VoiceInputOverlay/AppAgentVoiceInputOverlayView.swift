@@ -14,6 +14,17 @@ final class AppAgentVoiceInputOverlayView: UIView {
     /// 编辑态点击发送按钮：携带编辑后的最终文案，由宿主决定发送方式。
     var onEditSend: ((String) -> Void)?
 
+    /// 输入栏顶边在浮层坐标系中的位置，与底部面板两侧的弧线端点对齐。
+    var inputBarTopY: CGFloat? {
+        didSet {
+            guard inputBarTopY != oldValue else {
+                return
+            }
+            cachedGeometryBounds = .null
+            setNeedsLayout()
+        }
+    }
+
     private static let bubbleGreen = UIColor(red: 0.56, green: 0.94, blue: 0.40, alpha: 1)
     private static let bubbleRed = UIColor(red: 1.00, green: 0.30, blue: 0.33, alpha: 1)
     private static let waveformGreen = UIColor(red: 0.24, green: 0.55, blue: 0.20, alpha: 0.55)
@@ -628,13 +639,13 @@ final class AppAgentVoiceInputOverlayView: UIView {
     }
 
     private func makeBottomPanelFrame() -> CGRect {
-        let safeBottom = safeAreaInsets.bottom
-        let panelHeight = Self.bottomPanelTopRevealHeight + AppAgentInputBarMetrics.barHeight + safeBottom
+        let barTop = inputBarTopY ?? (bounds.maxY - safeAreaInsets.bottom - AppAgentInputBarMetrics.barHeight)
+        let panelTop = AppAgentGeometry.clamp(barTop - Self.bottomPanelTopRevealHeight, bounds.minY, bounds.maxY)
         return CGRect(
-            x: 0,
-            y: max(0, bounds.height - panelHeight),
+            x: bounds.minX,
+            y: panelTop,
             width: bounds.width,
-            height: panelHeight
+            height: bounds.maxY - panelTop
         )
     }
 

@@ -51,7 +51,7 @@ public enum AppAgentInputBarAttachmentSource: CaseIterable, Sendable {
 
 /// 加号面板，由 `AppAgentAttachmentPanelCoordinator` 放进 `BODragScrollView`，展开、收起、下拉都是整块一起动。
 ///
-/// 尺寸固定为展开到全屏时的大小，上下拖动只改变展示高度，不改尺寸。面板本身是不透明底色的容器，透明度变化都只发生在
+/// 尺寸固定为最高档位时的大小，上下拖动只改变展示高度，不改尺寸。面板本身是不透明底色的容器，透明度变化都只发生在
 /// 里面的 `contentView` 上，收起、展开途中不露出面板后面的内容。`contentView` 里三层（从下到上）：
 /// - 固定行（拍照 / 图片 / 文件，第四格空），在面板顶部，不随列表滚动；
 /// - 标题栏（左上角叉，点了回到默认高度），默认时顶边与照片列表顶边对齐、藏在列表下面；
@@ -69,7 +69,7 @@ final class AppAgentAttachmentPanelView: UIView, UICollectionViewDataSource, UIC
     /// 当前浏览的相册；nil 是「所有照片」。
     private(set) var currentAlbumID: String?
     let albumListView = AppAgentAttachmentAlbumListView()
-    /// 有没有相册权限；没有就不展开相册列表。测试替换它，绕开系统相册权限。
+    /// 有没有相册读取权限；同时决定面板档位和是否显示相册内容。测试可替换为固定授权结果。
     var canBrowseAlbums: @MainActor () -> Bool = {
         AppAgentRecentPhotos.isAuthorized
     }
@@ -255,6 +255,8 @@ final class AppAgentAttachmentPanelView: UIView, UICollectionViewDataSource, UIC
 
     /// 按新几何更新格子边长、留白和固定行高度（首次布局、旋转、分屏）。
     func apply(_ geometry: AppAgentAttachmentPanelGeometry) {
+        collectionView.isHidden = !geometry.showsRecentPhotos
+        headerView.isHidden = !geometry.showsRecentPhotos
         sourceRowView.apply(geometry)
         if abs(sourceRowHeight - geometry.sourceRowHeight) > 0.5 {
             sourceRowHeight = geometry.sourceRowHeight
@@ -277,7 +279,7 @@ final class AppAgentAttachmentPanelView: UIView, UICollectionViewDataSource, UIC
         currentAlbumID = nil
         headerView.setAlbumTitle(AppAgentPhotoAlbum.allPhotosTitle)
         setAlbumListVisible(false, animated: false)
-        recentPhotos = AppAgentRecentPhotos.fetchPhotos(in: nil)
+        recentPhotos = canBrowseAlbums() ? AppAgentRecentPhotos.fetchPhotos(in: nil) : nil
         collectionView.reloadData()
     }
 

@@ -111,7 +111,12 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
     func testFixedRowAndPhotoListLayout() throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         let safeArea = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
-        let geometry = try XCTUnwrap(AppAgentAttachmentPanelGeometry(bounds: bounds, safeAreaInsets: safeArea, scale: 3))
+        let geometry = try XCTUnwrap(AppAgentAttachmentPanelGeometry(
+            bounds: bounds,
+            safeAreaInsets: safeArea,
+            scale: 3,
+            showsRecentPhotos: true
+        ))
         let side = geometry.tileSide
         let spacing = AppAgentAttachmentPanelGeometry.tileSpacing
         XCTAssertLessThanOrEqual(side * 4 + spacing * 3 + 24, bounds.width, "一行放得下 4 格、3 个间距和左右留白")
@@ -139,13 +144,59 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         XCTAssertEqual(panel.collectionView(panel.collectionView, numberOfItemsInSection: 0), 0, "列表里只有照片，没有功能格")
     }
 
+    func testPanelWithoutPhotoAccessOpensOneRowAndCannotExpandFurther() throws {
+        let coordinator = AppAgentAttachmentPanelCoordinator()
+        let panel = coordinator.panelView
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let safeArea = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        panel.canBrowseAlbums = {
+            false
+        }
+        coordinator.updateLayout(frame: bounds, safeAreaInsets: safeArea, scale: 3)
+        coordinator.present(animated: false, startHeight: 0)
+
+        let compact = try XCTUnwrap(coordinator.geometry)
+        let compactHeight = compact.sourceRowHeight + safeArea.bottom
+        XCTAssertEqual(coordinator.displayHeight, compactHeight, accuracy: 0.5)
+        XCTAssertEqual(coordinator.dragScrollView.detentHeights.count, 2)
+        XCTAssertTrue(panel.collectionView.isHidden)
+        XCTAssertTrue(panel.headerView.isHidden)
+        XCTAssertTrue(panel.sourceRowView.isUserInteractionEnabled)
+        coordinator.dragScrollView.scroll(toDisplayHeight: bounds.height - safeArea.top, animated: false)
+        XCTAssertEqual(coordinator.displayHeight, compactHeight, accuracy: 0.5)
+
+        let widerBounds = CGRect(x: 0, y: 0, width: 430, height: 844)
+        coordinator.updateLayout(frame: widerBounds, safeAreaInsets: safeArea, scale: 3)
+        let resized = try XCTUnwrap(coordinator.geometry)
+        XCTAssertGreaterThan(resized.defaultHeight, compactHeight)
+        XCTAssertEqual(coordinator.displayHeight, resized.sourceRowHeight + safeArea.bottom, accuracy: 0.5)
+
+        coordinator.collapse(animated: false)
+        XCTAssertFalse(coordinator.isPresented)
+        panel.canBrowseAlbums = {
+            true
+        }
+        coordinator.updateLayout(frame: bounds, safeAreaInsets: safeArea, scale: 3)
+        coordinator.present(animated: false, startHeight: 0)
+        let expanded = try XCTUnwrap(coordinator.geometry)
+        XCTAssertTrue(coordinator.dragScrollView.panelView === panel)
+        XCTAssertEqual(coordinator.displayHeight, expanded.defaultHeight, accuracy: 0.5)
+        XCTAssertEqual(coordinator.dragScrollView.detentHeights.count, 3)
+        XCTAssertFalse(panel.collectionView.isHidden)
+        XCTAssertFalse(panel.headerView.isHidden)
+        coordinator.dragScrollView.scroll(toDisplayHeight: expanded.fullHeight, animated: false)
+        XCTAssertEqual(coordinator.displayHeight, bounds.height - safeArea.top, accuracy: 0.5)
+        XCTAssertTrue(panel.headerView.isUserInteractionEnabled)
+    }
+
     /// 输入栏只避让到默认高度（再加 8pt 空隙）：拉到全屏不再往上，往下拉时跟着往下，退到原位（底部安全区）就停，
     /// 面板继续往下收到 0；内容透明度只在收起档上方 60pt 内渐变。
     func testInputBarAvoidanceAndAlphaFollowDisplayHeight() throws {
         let geometry = try XCTUnwrap(AppAgentAttachmentPanelGeometry(
             bounds: CGRect(x: 0, y: 0, width: 390, height: 844),
             safeAreaInsets: UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0),
-            scale: 3
+            scale: 3,
+            showsRecentPhotos: true
         ))
         let gap = AppAgentAttachmentPanelGeometry.inputBarGap
         XCTAssertEqual(gap, 8)
@@ -175,6 +226,9 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
 
     func testOpeningInLandscapeLeavesRoomForSourceRowToFadeOnExpansion() throws {
         let coordinator = AppAgentAttachmentPanelCoordinator()
+        coordinator.panelView.canBrowseAlbums = {
+            true
+        }
         coordinator.updateLayout(
             frame: CGRect(x: 110, y: 0, width: 624, height: 390),
             safeAreaInsets: UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47),
@@ -339,7 +393,8 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let geometry = try XCTUnwrap(AppAgentAttachmentPanelGeometry(
             bounds: bounds,
             safeAreaInsets: UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0),
-            scale: 3
+            scale: 3,
+            showsRecentPhotos: true
         ))
         let halfway = (geometry.defaultHeight + geometry.fullHeight) / 2
         XCTAssertEqual(geometry.headerRevealProgress(forDisplayHeight: geometry.collapsedHeight), 0)
@@ -386,7 +441,8 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let geometry = try XCTUnwrap(AppAgentAttachmentPanelGeometry(
             bounds: bounds,
             safeAreaInsets: UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0),
-            scale: 3
+            scale: 3,
+            showsRecentPhotos: true
         ))
         let panel = AppAgentAttachmentPanelView(sources: AppAgentInputBarAttachmentSource.allCases)
         panel.frame = CGRect(origin: .zero, size: geometry.panelSize)
