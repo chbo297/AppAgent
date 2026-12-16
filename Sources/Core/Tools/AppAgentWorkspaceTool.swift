@@ -70,15 +70,11 @@ public struct AppAgentWorkspaceTool: ToolProtocol, SessionUIBoundTool {
         self.slots = slots
         self.hostGuide = hostGuide
         var description = """
-            This session's display window presents visual or interactive answers using available native slots, H5, or both. \
-            When Workspace is the answer, reveal a first frame with verified content before optional lookups. Use write/show with trigger now, \
-            or switch_view target workspace trigger now for an existing frame. Plain show keeps the chat in front if expanded. \
-            The chat and workspace overlay the host App. A host page-opening tool may hand the screen back to the App, \
-            hiding the workspace and collapsing chat to its ball. Keep the host visible after a handoff. \
-            Each conversation has its own workspace; background conversations may edit theirs, and it shows when \
-            that conversation is on screen. With no native slot shown, render H5 as a full-screen page. \
-            Backgrounds may reach screen edges. Keep text and controls within system safe \
-            areas and clear of the floating workspace button (initially top-left). Optional data-appagent-top positions a top label safely. \
+            Present this conversation's result in H5 (full page by default), native slots or both. \
+            Background updates appear when this conversation is visible. Plain show keeps expanded chat in front. \
+            Keep the host visible after a page handoff. Keep controls beside their items, within safe areas and \
+            clear of the top-left Workspace button. Use data-appagent-top for a floating label. For a draggable \
+            panel use <details data-appagent-sheet="attached" open><summary>Title</summary><div>Details</div></details>. \
             The first call returns the full usage guide.
             """
         if !slots.isEmpty {
@@ -508,11 +504,9 @@ extension AppAgentWorkspaceTool {
         - For a page built or revised from a design reference or requirements document, load design-to-page.
         - Use HTML buttons and details for ordinary controls, and CSS grid or flex for columns. Handle page-local
           interactions in the DOM. Call hostApp only for an action provided by the App.
-        - For a bottom grabber use <details data-appagent-sheet="attached" open><summary>Places</summary>
-          <div>Scrollable content</div></details>. The template draws the grip. Keep the collapsed content in summary (e.g. title and excerpt,
-          search field or primary action). Its height fits the content. Drag anywhere outside a scrolling region
-          or editing control; an overflowing inner region scrolls independently. Omit open to start collapsed.
-          Wrap expanded content in one body. A valueless sheet floats.
+        - The sheet draws its own grip. Put collapsed content in summary and expanded content in one
+          scrollable body. Drag outside scrolling or editing controls. Omit open to start collapsed.
+          A valueless data-appagent-sheet floats.
         - Set --appagent-sheet-max-height for the expanded size. For a middle starting position add
           data-appagent-sheet-size="medium" and --appagent-sheet-mid-height. Use [open] and
           [data-appagent-sheet-size="large"] to vary content by position. Leave the outer height to the sheet.

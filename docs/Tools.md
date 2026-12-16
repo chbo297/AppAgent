@@ -181,7 +181,7 @@ public enum Tool.Output: Sendable {
 }
 ```
 
-The executor converts `Tool.Output` to a string tool result and feeds it back to the model.
+The executor records the tool result beside its call and normally returns it to the model.
 
 ### Confirmed actions
 
@@ -211,6 +211,10 @@ let session = await agent.createSession()
 ```
 
 The default `AIAgentProfile` registers built-in tools automatically. Pass `registerBuiltInTools: false` if you want only the tools you register.
+
+### Definition audit
+
+Run `swift test --filter ToolDefinitionAuditTests`. The test reports the current SDK tool offer, instruction bytes, per-tool JSON bytes and exact repeated sentences across instructions, descriptions and nested fields. To compare with a previous run, save just the JSON following `ToolDefinitionAudit ` and pass its path in `APPAGENT_TOOL_BASELINE`. A size change is informational. Missing or duplicate names and tools remaining visible after policy exclusion are test failures. The test helper can also inspect a host’s Responses definitions in a test build. Reports omit request text and schema content.
 
 ## Per-Session Tool Factories
 
