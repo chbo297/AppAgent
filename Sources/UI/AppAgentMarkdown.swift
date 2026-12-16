@@ -26,12 +26,33 @@ import UIKit
 
 enum AppAgentMarkdown {
 
+    /// 列表的尾回复由测高模板与可见 cell 共用。只留最新一份，避免保存所有流式前缀。
+    @MainActor
+    final class Cache {
+        private var entry: (source: String, font: UIFont, color: UIColor, text: NSAttributedString)?
+
+        func attributed(_ source: String, baseFont: UIFont, color: UIColor) -> NSAttributedString {
+            if let entry, entry.source == source, entry.font == baseFont, entry.color == color {
+                return entry.text
+            }
+            let rendered = AppAgentMarkdown.attributed(source, baseFont: baseFont, color: color)
+            let text = NSAttributedString(attributedString: rendered)
+            entry = (source, baseFont, color, text)
+            return text
+        }
+
+        func clear() {
+            entry = nil
+        }
+    }
+
     /// 把 markdown 文本渲染成带样式的富文本。
     ///
     /// - Parameters:
     ///   - markdown: 原始文本。
     ///   - baseFont: 正文字体（标题、代码在此基础上派生）。
     ///   - color: 正文颜色。
+    @MainActor
     static func attributed(_ markdown: String, baseFont: UIFont, color: UIColor) -> NSAttributedString {
         let source = normalizeBlocks(markdown)
         let plain = { () -> NSAttributedString in
@@ -110,10 +131,12 @@ enum AppAgentMarkdown {
     /// - 列表项自己带上「• 」/「1. 」前缀（字面量），不再依赖列表语义；
     /// - GFM 表格改写成「表头：值」的条目行——系统解析器不认表格，否则各列会直接拼在一起。
     static func normalizeBlocks(_ markdown: String) -> String {
-        let lines = markdown.components(separatedBy: .newlines)
+        // CharacterSet 会把 CR 和 LF 各拆一次，导致代码块多出空行、表头与分隔行断开。
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
+            .components(separatedBy: .newlines)
         var out: [String] = []
         var index = 0
-        var inFence = false
+        var openFence: (marker: Character, length: Int)?
 
         func blank() {
             if out.last != "" { out.append("") }
@@ -121,31 +144,37 @@ enum AppAgentMarkdown {
 
         while index < lines.count {
             let line = lines[index]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let delimiter = fenceDelimiter(in: line)
+            if let fence = openFence {
+                // 围栏里的代码原样保留，连闭合围栏之前也不补空行。
+                out.append(line)
+                index += 1
+                if let delimiter, delimiter.marker == fence.marker, delimiter.length >= fence.length,
+                   delimiter.suffix.allSatisfy({
+                       $0 == " " || $0 == "\t"
+                   }) {
+                    openFence = nil
+                    blank()
+                }
+                continue
+            }
 
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            if let delimiter, delimiter.marker == "~" || !delimiter.suffix.contains("`") {
                 blank()
-                inFence.toggle()
-                out.append(line)
-                index += 1
-                if !inFence { blank() }
-                continue
-            }
-            if inFence {
+                openFence = (delimiter.marker, delimiter.length)
                 out.append(line)
                 index += 1
                 continue
             }
 
-            if trimmed.isEmpty {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
                 blank()
                 index += 1
                 continue
             }
 
             // 表格：| a | b |  +  分隔行  +  若干数据行
-            if isTableRow(line), index + 1 < lines.count, isTableSeparator(lines[index + 1]) {
-                let headers = cells(of: line)
+            if index + 1 < lines.count, let headers = tableHeaders(line, separator: lines[index + 1]) {
                 var row = index + 2
                 while row < lines.count, isTableRow(lines[row]) {
                     let pairs = zip(headers, cells(of: lines[row])).map { "\($0)：\($1)" }
@@ -177,6 +206,26 @@ enum AppAgentMarkdown {
         }
 
         return out.joined(separator: "\n")
+    }
+
+    private static func fenceDelimiter(in line: String) -> (marker: Character, length: Int, suffix: Substring)? {
+        let indentation = line.prefix {
+            $0 == " "
+        }.count
+        guard indentation <= 3 else {
+            return nil
+        }
+        let content = line.dropFirst(indentation)
+        guard let marker = content.first, marker == "`" || marker == "~" else {
+            return nil
+        }
+        let length = content.prefix {
+            $0 == marker
+        }.count
+        guard length >= 3 else {
+            return nil
+        }
+        return (marker, length, content.dropFirst(length))
     }
 
     /// 列表项 → 带字面量前缀的单行。
@@ -225,24 +274,42 @@ enum AppAgentMarkdown {
         return trimmed.count > 2 && trimmed.hasPrefix("|") && trimmed.hasSuffix("|")
     }
 
-    /// 分隔行：`| --- | --- |`
-    private static func isTableSeparator(_ line: String) -> Bool {
-        let body = cells(of: line)
-        guard !body.isEmpty else { return false }
-        let allowed = CharacterSet(charactersIn: "-: ")
-        return body.allSatisfy { cell in
-            !cell.isEmpty
-                && cell.contains("-")
-                && cell.unicodeScalars.allSatisfy { allowed.contains($0) }
+    /// 分隔行与表头列数相同，每列是连续短横线，两端可以各有一个表示对齐的冒号。
+    private static func tableHeaders(_ line: String, separator: String) -> [String]? {
+        guard isTableRow(line) else {
+            return nil
         }
+        let headers = cells(of: line)
+        let delimiters = cells(of: separator)
+        guard headers.count == delimiters.count else {
+            return nil
+        }
+        let valid = delimiters.allSatisfy { delimiter in
+            var hyphens = delimiter[...]
+            if hyphens.first == ":" {
+                hyphens = hyphens.dropFirst()
+            }
+            if hyphens.last == ":" {
+                hyphens = hyphens.dropLast()
+            }
+            return !hyphens.isEmpty && hyphens.allSatisfy {
+                $0 == "-"
+            }
+        }
+        return valid ? headers : nil
     }
 
     private static func cells(of line: String) -> [String] {
-        line.trimmingCharacters(in: .whitespaces)
-            .dropFirst()
-            .dropLast()
-            .components(separatedBy: "|")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+        var body = line.trimmingCharacters(in: .whitespaces)[...]
+        if body.first == "|" {
+            body = body.dropFirst()
+        }
+        if body.last == "|" {
+            body = body.dropLast()
+        }
+        return body.components(separatedBy: "|").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
     }
 
     // MARK: - 字号派生

@@ -7,9 +7,11 @@
 //
 
 #if canImport(UIKit)
+import UIKit
 import XCTest
 @testable import AppAgent
 
+@MainActor
 final class AppAgentMarkdownTests: XCTestCase {
 
     private func render(_ markdown: String) -> String {
@@ -18,6 +20,24 @@ final class AppAgentMarkdownTests: XCTestCase {
             baseFont: .systemFont(ofSize: 15),
             color: .black
         ).string
+    }
+
+    func testTailCacheReusesRenderingAndInvalidatesOnTextOrStyleChanges() {
+        let cache = AppAgentMarkdown.Cache()
+        let source = "[文档](https://example.com)"
+        let font = UIFont.systemFont(ofSize: 15)
+        let first = cache.attributed(source, baseFont: font, color: .black)
+        XCTAssertTrue(first === cache.attributed(source, baseFont: font, color: .black))
+        XCTAssertNotNil(first.attribute(.link, at: 0, effectiveRange: nil))
+
+        let appended = cache.attributed(source + "。", baseFont: font, color: .black)
+        XCTAssertEqual(appended.string, "文档。")
+        XCTAssertEqual(first.string, "文档")
+        let error = cache.attributed(source + "。", baseFont: font, color: .red)
+        XCTAssertEqual(error.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .red)
+        let largerFont = UIFont.systemFont(ofSize: 18)
+        let resized = cache.attributed(source + "。", baseFont: largerFont, color: .red)
+        XCTAssertEqual(resized.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, largerFont)
     }
 
     func testBlocksKeepLineBreaks() {
@@ -57,6 +77,50 @@ final class AppAgentMarkdownTests: XCTestCase {
         XCTAssertTrue(rendered.contains("let x = 1"))
     }
 
+    func testWindowsLineEndingsRenderCodeAndTableLikeLineFeeds() {
+        let markdown = """
+        ~~~swift
+        let a = 1
+        let b = 2
+        ~~~
+
+        | A | B |
+        | --- | --- |
+        | 1 | 2 |
+        """
+        let rendered = render(markdown)
+        XCTAssertTrue(rendered.contains("let a = 1\nlet b = 2"))
+        XCTAssertTrue(rendered.contains("• A：1；B：2"))
+        XCTAssertEqual(render(markdown.replacingOccurrences(of: "\n", with: "\r\n")), rendered)
+    }
+
+    func testCodeFencePreservesLiteralContentUntilMatchingCloser() {
+        let markdown = """
+        前一段。
+
+        ````text
+        ~~~
+        - 保留连字符
+        ```
+        # 保留井号
+        ````text
+        - 仍然是代码
+            ````
+        - 缩进的围栏也只是代码
+        `````\(" ")
+
+        - 围栏外是列表
+        """
+        let expected = markdown.replacingOccurrences(of: "- 围栏外是列表", with: "• 围栏外是列表")
+
+        XCTAssertEqual(AppAgentMarkdown.normalizeBlocks(markdown), expected)
+
+        let rendered = render(markdown)
+        XCTAssertTrue(rendered.contains("~~~\n- 保留连字符\n```\n# 保留井号"))
+        XCTAssertTrue(rendered.contains("- 仍然是代码"))
+        XCTAssertTrue(rendered.hasSuffix("• 围栏外是列表"))
+    }
+
     /// 链接必须带着 `.link` 属性活下来：渲染时按 run 重建字符串很容易把它丢掉，
     /// 丢了就只剩一段蓝字、点不动。
     func testLinkKeepsItsURL() {
@@ -93,17 +157,26 @@ final class AppAgentMarkdownTests: XCTestCase {
 
     /// 系统解析器不认 GFM 表格：必须降级成一行一个条目，而不是把各列拼在一起。
     func testTableDegradesToSeparateLines() {
-        let rendered = render("""
-        | 项目 | 用途 |
-        | --- | --- |
-        | LangChain.swift | Agent 抽象 |
-        | swift-sdk | MCP 协议层 |
-        """)
+        for separator in ["| :--- | ---: |", ":--- | ---:"] {
+            let rendered = render("""
+            | 项目 | 用途 |
+            \(separator)
+            | LangChain.swift | Agent 抽象 |
+            | swift-sdk | MCP 协议层 |
+            """)
+            XCTAssertEqual(rendered, """
+            • 项目：LangChain.swift；用途：Agent 抽象
+            • 项目：swift-sdk；用途：MCP 协议层
+            """, separator)
+        }
+    }
 
-        XCTAssertEqual(rendered, """
-        • 项目：LangChain.swift；用途：Agent 抽象
-        • 项目：swift-sdk；用途：MCP 协议层
-        """)
+    func testInvalidTableSeparatorDoesNotConsumeText() {
+        for separator in ["x---y", "| - - |", "| --- | --- |"] {
+            let markdown = "| 项目 |\n\(separator)\n| 数据 |"
+            XCTAssertEqual(AppAgentMarkdown.normalizeBlocks(markdown), markdown, separator)
+            XCTAssertTrue(render(markdown).contains(separator), separator)
+        }
     }
 
     /// 普通段落里的换行不该被吃掉。
