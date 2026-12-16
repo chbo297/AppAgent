@@ -228,6 +228,20 @@ extension H5Tests {
             try require(report.objectValue?["passed"] == .bool(true)
                         && report.objectValue?["skippedNativeDuringLoad"] == .array([.string("invoke")]), "\(report)")
         }
+        run("verify/tap uses the part exposed by a horizontal scroll container") {
+            let report = try verify("""
+                <div id="strip" style="margin-left:110px;width:160px;overflow:auto;white-space:nowrap">
+                  <button id="off" style="width:100px">Off</button><button id="part" style="width:120px"
+                    onclick="this.textContent='Selected'">Choose</button><span style="display:inline-block;width:300px"></span>
+                </div>
+                <script>document.getElementById('strip').scrollLeft = 190;</script>
+                """, steps: [
+                ["action": "assert", "target": "#off", "property": "visible", "equals": false],
+                ["action": "assert", "target": "#part", "property": "visible", "equals": true],
+                ["action": "tap", "target": "#part", "property": "text", "equals": "Selected"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
         run("verify/decorative handle fails with unchanged measured height") {
             let report = try verify("<aside style='height:140px'><div>Handle</div></aside>", steps: [
                 ["action": "dragDown", "target": "div", "observe": "aside", "property": "height", "change": "decrease"]

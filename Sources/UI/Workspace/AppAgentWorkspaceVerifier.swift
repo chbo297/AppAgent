@@ -152,23 +152,23 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             return matches[0];
         }
-        function visible(node) {
+        function visiblePoint(node) {
             if (!node || !node.getClientRects().length) {
-                return false;
+                return null;
             }
             const rect = node.getBoundingClientRect();
             let left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
             let top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
             if (getComputedStyle(node).visibility !== "visible") {
-                return false;
+                return null;
             }
             for (let el = node; el; el = el.parentElement) {
                 if (el !== node && el.matches("details:not([open])") && !el.querySelector(":scope > summary")?.contains(node)) {
-                    return false;
+                    return null;
                 }
                 const style = getComputedStyle(el);
                 if (style.display === "none" || (el !== node && style.contentVisibility === "hidden") || Number(style.opacity) === 0) {
-                    return false;
+                    return null;
                 }
                 if (el === node) {
                     continue;
@@ -183,12 +183,18 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                     right = Math.min(right, clip.right);
                 }
             }
-            return right > left && bottom > top;
+            if (right <= left || bottom <= top) {
+                return null;
+            }
+            return {
+                x: (left + right) / 2,
+                y: (top + bottom) / 2
+            };
         }
         function read(step) {
             const node = select(step.observe ?? step.target);
             if (step.property === "visible") {
-                return visible(node);
+                return visiblePoint(node) !== null;
             }
             if (!node) {
                 return null;
@@ -203,12 +209,12 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         function act(step) {
             const node = select(step.target);
-            if (!visible(node)) {
+            const point = visiblePoint(node);
+            if (!point) {
                 throw Error("Target missing or outside viewport");
             }
-            const rect = node.getBoundingClientRect();
-            const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
-            const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
+            const x = point.x;
+            const y = point.y;
             const hit = document.elementFromPoint(x, y);
             if (!hit || !node.contains(hit) || hit.closest(":disabled,[inert]")) {
                 throw Error("Target blocked or disabled");
