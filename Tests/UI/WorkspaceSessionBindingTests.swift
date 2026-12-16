@@ -125,6 +125,27 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertEqual(button.center, CGPoint(x: rotated.minX + rotated.width / 4, y: rotated.maxY))
     }
 
+    func testTitleAndStateUpdatePreserveLoadedDocument() async throws {
+        let session = try session("rename")
+        let page = AppAgentWorkspacePageVC()
+        defer {
+            page.releaseResources()
+        }
+        try page.render(session: session)
+        try await waitUntil {
+            page.isPageReady
+        }
+        let web = try webView(page)
+        try session.updateWorkspace { workspace in
+            workspace.title = "新标题"
+            workspace.h5.state["tab"] = "second"
+        }
+        try page.render(session: session)
+        XCTAssertIdentical(try webView(page), web)
+        let value = try await evaluate("window.appAgent.workspace.state.tab", on: web)
+        XCTAssertEqual(value, "second")
+    }
+
     func testStateChangesDuringLoadingUseLatestSessionData() async throws {
         let session = try session("loading")
         let page = AppAgentWorkspacePageVC()
@@ -368,6 +389,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             }
             XCTFail("Workspace progress did not reach the expected state")
         }
+        let hiddenActivity = ui.viewController.chatPanelView.listView.messages.last?.activity
         session.uiState.appendRunActivity(.reasoning("正在整理分区"), runID: run, turnID: turn)
         try await waitForDetail("正在整理分区")
         session.uiState.appendStreamingText("正在补充 <详情>")
@@ -411,9 +433,13 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             })()
             """, on: webView(page))
         XCTAssertEqual(placement, "true")
+        XCTAssertEqual(ui.viewController.chatPanelView.listView.messages.last?.activity, hiddenActivity)
 
         try ui.switchView(to: .chatPanel, for: session, animated: false)
         try await waitForDetail(nil)
+        try await waitUntil {
+            ui.viewController.lastChatContent == ChatContentVersion(session)
+        }
         let read = try await tool.execute(arguments: ["op": .string("read")], session: session)
         guard case .json(.object(let covered)) = read else {
             return XCTFail("Missing Workspace visibility")

@@ -288,11 +288,13 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             content = nil
             return
         }
-        if pageChanged || next != content || webView == nil {
+        if pageChanged || webView == nil || !next.rendersSameDocument(as: content) {
             try loadWebView(next, state: data.h5.state)
-        } else if data.h5.state != pageState {
-            // 只是状态变了（模型 set_state）：交给页面自己刷新，不重新加载。
-            pushState(data.h5.state)
+        } else {
+            content = next
+            if data.h5.state != pageState {
+                pushState(data.h5.state)
+            }
         }
         if previousSlot != slotChannel?.id || lastSlotDescriptor != boundDescriptor {
             lastSlotDescriptor = boundDescriptor

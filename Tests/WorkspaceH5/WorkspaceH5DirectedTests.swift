@@ -59,6 +59,17 @@ enum H5Tests {
             let named = try AppAgentWorkspaceH5Content(workspace: workspace(title: "比较"), fallbackTitle: "x")
             try require(named.title == "比较")
         }
+        run("content/title and state preserve the document, files or slot background replace it") {
+            let original = try content()
+            let renamed = try AppAgentWorkspaceH5Content(
+                workspace: workspace(title: "新标题", state: ["tab": "2"]), fallbackTitle: "另一会话标题"
+            )
+            try require(renamed.rendersSameDocument(as: original))
+            try require(!original.rendersSameDocument(as: nil))
+            try require(try !content(slot: true).rendersSameDocument(as: original))
+            try require(try !content(files: ["index.html": "新内容"]).rendersSameDocument(as: original))
+            try require(try !content(files: ["index.html": "<p>ok</p>", "a.js": "v"]).rendersSameDocument(as: original))
+        }
         run("content/index.html is the entry, other files are resources, slot flag follows slot layer") {
             let value = try content(files: ["index.html": "<p>a</p>", "app.js": "1", "css/a.css": "b{}"], slot: true)
             try require(value.html == "<p>a</p>" && value.resources == ["app.js": "1", "css/a.css": "b{}"])

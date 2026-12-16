@@ -186,7 +186,7 @@ extension AppAgentViewController {
             return
         }
 
-        if reason == .runningUpdate, defersChatUpdates {
+        if reason == .runningUpdate, deferChatUpdatesIfNeeded() {
             return
         }
         // 先记版本再取数据。并发到达的更新仍能在下次打开时被发现。
@@ -319,9 +319,13 @@ extension AppAgentViewController {
         }
     }
 
-    /// 工作区小球模式仍消费实时过程，供 H5 显示本轮进度。
-    private var defersChatUpdates: Bool {
-        !inputBar.isCollapsed
+    /// 工作区直接从会话读取进度。隐藏的消息列表在重新显示时按版本刷新。
+    private func deferChatUpdatesIfNeeded() -> Bool {
+        if chatPanelContainer.isHidden {
+            workspace?.scheduleProgressRefresh()
+            return true
+        }
+        return !inputBar.isCollapsed
             && (chatPanelCoordinator.isFullyCollapsed || chatPanelCoordinator.pendingMessageRefresh)
     }
 
@@ -332,7 +336,7 @@ extension AppAgentViewController {
         refreshInputBarRunState()
         switch key {
         case "streamingText":
-            guard !defersChatUpdates else {
+            guard !deferChatUpdatesIfNeeded() else {
                 return
             }
             // 定位口径和 `applyActivity` 一致：写「最后一条 assistant 气泡」，不是
@@ -389,7 +393,7 @@ extension AppAgentViewController {
             scheduleRunActivityRefresh()
 
         case SessionUIState.runStageKey:
-            guard !defersChatUpdates else {
+            guard !deferChatUpdatesIfNeeded() else {
                 return
             }
             if let record = session.turnRecord(turnID: session.currentTurnID), !record.isFinished,
@@ -625,7 +629,7 @@ extension AppAgentViewController {
 
     /// 首个通知立刻刷新，之后的合并到间隔末尾刷一次：工具开始仍即时可见，思考 token 不再逐个重建整行。
     func scheduleRunActivityRefresh() {
-        guard !defersChatUpdates, !isRunActivityRefreshScheduled else {
+        guard !deferChatUpdatesIfNeeded(), !isRunActivityRefreshScheduled else {
             return
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - lastRunActivityRefresh
@@ -649,7 +653,7 @@ extension AppAgentViewController {
     }
 
     private func refreshRunActivity(fallback: AppAgentActivityTimeline? = nil) {
-        guard !defersChatUpdates, let session = currentSession,
+        guard !deferChatUpdatesIfNeeded(), let session = currentSession,
               let record = session.turnRecord(turnID: session.currentTurnID) else {
             return
         }

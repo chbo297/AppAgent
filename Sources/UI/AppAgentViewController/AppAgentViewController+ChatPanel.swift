@@ -189,6 +189,14 @@ extension AppAgentViewController {
         chatPanelView.decisionCardBottomInset = max(0, panelBottomInView - inputBar.frame.minY + 8)
     }
 
+    func restoreChatPanelIfHidden() {
+        guard chatPanelContainer.isHidden else {
+            return
+        }
+        chatPanelContainer.isHidden = false
+        refreshChatIfNeeded()
+    }
+
     /// 工作区容器挂进会话容器，位于对话面板之下。由 `AgentWorkspaceUI` 在要显示工作区时调用。
     func installWorkspaceContainer(_ container: UIViewController) {
         loadViewIfNeeded()
@@ -257,7 +265,7 @@ extension AppAgentViewController {
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             return
         }
-        chatPanelContainer.isHidden = false
+        restoreChatPanelIfHidden()
         if usesFixedDebugReply {
             sendFixedDebugReply(to: trimmed, attachments: attachments)
         } else {

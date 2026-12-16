@@ -202,7 +202,7 @@ extension AppAgentViewController {
 
     func expandInputBar(animation: AppAgentInputBarFrameAnimation) {
         let savedPanel = currentSession?.chatPanel
-        chatPanelContainer.isHidden = false
+        restoreChatPanelIfHidden()
         isDraggingExpandedInputBar = false
         isDraggingCollapsedInputBar = false
         resetExpandedResizeInteractionTracking()
@@ -232,7 +232,7 @@ extension AppAgentViewController {
             animation: animated ? .standard : .immediate,
             reason: .collapse
         )
-        chatPanelContainer.isHidden = false
+        restoreChatPanelIfHidden()
     }
 
     // MARK: 拖拽约束（inputBar delegate 拖拽期间调用）

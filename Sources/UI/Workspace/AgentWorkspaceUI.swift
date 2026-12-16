@@ -372,14 +372,17 @@ public final class AgentWorkspaceUI: NSObject {
     }
 
     func progress(for session: AISession, runID: UUID) -> AppAgentWorkspaceProgress? {
-        guard let controller = chatViewController, controller.currentSession === session,
-              session.selectedWorkspaceRunID == runID,
-              let record = session.turnRecord(turnID: session.currentTurnID), record.runID == runID, !record.isFinished,
-              let row = controller.chatMessages.last(where: { message in
-                  message.role == .assistant && message.turnID == record.turnID
-              }), let activity = row.activity, activity.startedAt == record.startedAt else {
+        guard chatViewController?.currentSession === session, session.selectedWorkspaceRunID == runID,
+              let record = session.turnRecord(turnID: session.currentTurnID),
+              record.runID == runID, !record.isFinished else {
             return nil
         }
+        var activity = AppAgentActivityTimeline(startedAt: record.startedAt)
+        if let live = session.uiState.runActivity, live.runID == runID,
+           live.turnID == record.turnID, live.startedAt == record.startedAt {
+            activity = AppAgentActivityTimeline(activity: live)
+        }
+        ChatMessageAssembler.apply(record, to: &activity)
         return AppAgentWorkspaceProgress(activity: activity, text: session.uiState.streamingText)
     }
 
@@ -452,7 +455,7 @@ public final class AgentWorkspaceUI: NSObject {
         guard expanded, let session = selected, let binding = presentation, binding.isWorkspaceExpanded else {
             container?.hidePage()
             if chatViewController?.chatPanelContainer.isHidden == true {
-                chatViewController?.chatPanelContainer.isHidden = false
+                chatViewController?.restoreChatPanelIfHidden()
                 chatViewController?.notifyUIStateChangeIfNeeded(reason: .workspace)
             }
             return false

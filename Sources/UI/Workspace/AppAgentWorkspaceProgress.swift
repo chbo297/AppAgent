@@ -1,7 +1,7 @@
 #if canImport(UIKit)
 import WebKit
 
-/// A transient excerpt of the chat row belonging to the displayed Workspace run.
+/// A transient excerpt of the displayed Workspace run.
 struct AppAgentWorkspaceProgress: Equatable {
     let isGenerating: Bool
     let title: String

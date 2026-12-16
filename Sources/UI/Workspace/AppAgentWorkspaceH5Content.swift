@@ -12,7 +12,7 @@ enum AppAgentWorkspaceH5Error: LocalizedError {
 }
 
 /// 页面实际加载的 H5：从会话的工作区数据取出，交给 scheme handler。
-/// 内容相同就不重新加载，所以只放影响加载结果的字段；页面状态另走桥脚本注入，不在这里。
+/// 标题是工作区元数据，页面状态另走桥脚本注入。
 struct AppAgentWorkspaceH5Content: Equatable {
     let title: String
 
@@ -36,6 +36,14 @@ struct AppAgentWorkspaceH5Content: Equatable {
         var others = workspace.h5.files
         others.removeValue(forKey: "index.html")
         resources = others
+    }
+
+    /// 只比较 scheme handler 实际加载的文件和插槽背景。改标题时保留页面及交互状态。
+    func rendersSameDocument(as previous: Self?) -> Bool {
+        guard let previous else {
+            return false
+        }
+        return hasSlot == previous.hasSlot && html == previous.html && resources == previous.resources
     }
 
     static func mimeType(_ path: String) -> String {

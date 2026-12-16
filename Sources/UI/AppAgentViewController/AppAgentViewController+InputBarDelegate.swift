@@ -30,7 +30,7 @@ extension AppAgentViewController: AppAgentInputBarDelegate {
     public func inputBar(_ bar: AppAgentInputBar, didChangeTextInputFocus isFocused: Bool) {
         logInputBarDelegate("didChangeTextInputFocus isFocused=\(isFocused)")
         if isFocused {
-            chatPanelContainer.isHidden = false
+            restoreChatPanelIfHidden()
         }
         if isFocused, bar.isShowingAttachmentPanel {
             beginAttachmentPanelKeyboardHandoff()
