@@ -339,6 +339,11 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         }
 
         var decoder = ProviderSSEStreamDecoder(apiProtocol: apiProtocol, trace: trace)
+        defer {
+            if apiProtocol == .openaiResponses {
+                Logger.debug("ModelHTTP", "streamMetrics request=\(trace.requestID) \(decoder.responseMetrics.summary)")
+            }
+        }
         try await decoder.consume(bytes) { event in
             continuation.yield(event)
         }
@@ -487,7 +492,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             body["tools"] = toolsArray
         }
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         return request
     }
@@ -528,7 +533,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             body["tool_choice"] = "auto"
         }
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         return request
     }
@@ -570,7 +575,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             body["tool_choice"] = "auto"
         }
 
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
 
         return request
     }
@@ -612,6 +617,7 @@ struct ProviderSSEStreamDecoder {
     private var anthropicInputTokens: Int?
     private var openAIToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
     private(set) var lineCount = 0
+    private(set) var responseMetrics = ResponsesStreamMetrics()
     private var receivedTerminal = false
 
     init(apiProtocol: APIProtocol, trace: ProviderWireTrace) {
@@ -682,6 +688,9 @@ struct ProviderSSEStreamDecoder {
     private mutating func decode(_ event: SSEEvent, source: String) throws -> [ProviderStreamEvent] {
         // 原文已在 response_line 中；这里仅标明实际采用的解析路径。
         trace.record(phase: source, sequence: lineCount, payload: "event=\(event.event)")
+        if apiProtocol == .openaiResponses {
+            responseMetrics.record(event)
+        }
         if let error = parseProviderErrorPayload(event.data, eventType: event.event) {
             anthropicToolCalls.removeAll()
             openAIToolCalls.removeAll()

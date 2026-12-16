@@ -9,6 +9,7 @@
 - **模型请求诊断**。按 `request` 关联每次尝试的 `requestMetrics` 和调试级别的 `transferMetrics`。仅记录标识、计数和时长，缺失值不填零。
   - `prepareMs` 为本次迭代开始至调用模型，`providerMs` 为调用模型至流结束，`toolBatchMs` 为整批工具等待。首字 `firstTextMs` 和首次参数片段 `firstArgumentsMs` 均从调用模型起算，已包含在模型耗时内。
   - `requestBytes` 为请求正文字节数。按网络事务查看 `sentBytes`、`receivedBytes` 和连接复用标志 `reused`。`connectMs`、`uploadMs`、`waitMs` 分别为建立连接、请求开始至发送完成、发送完成至开始接收响应的毫秒数。最后一项包含网络和服务端处理时间。
+  - `streamMetrics` 按 Responses 的 SSE 事件类型统计次数和 data 的 UTF-8 字节。只保留固定分类，未声明或未识别的事件归入 other。terminal 包含完成、未完成和失败事件。该值不含 SSE 分隔符与协议头，不能与网络事务字节累加。仅凭事件大小不能判断模型推理用时。
 - **用量与估算**。以服务商返回的明细为准。OpenAI Responses 的 `inputTokens` 包含缓存读取 `cachedTokens` 和缓存写入 `cacheWriteTokens`，其中长时写入 `cacheWrite12hTokens` 是写入的子集。估算时从总输入扣除读写量，再按实际模型和缓存期限分别计价。`reasoningTokens` 已包含在 `outputTokens` 中。未返回的明细不视为零，日志不代表账单。
 - **发送起点**。输入栏点击发送时记录 `[InputBar] sendMetrics`。同一设备单调时钟下，`eventMs` 为触控事件时间（0 表示事件不可用），`uptimeMs` 为进入发送回调后的采样时间。按同一次发送与首轮 `iterationStartMs` 对齐。自动化开始查找按钮、触控、页面 DOM 就绪、界面可见是不同时间点，不可互换。
 - 导出在调试面板（会话侧栏的「调试」入口）：面板顶部有显眼的「导出全部数据」按钮，导航栏分享菜单里也有同一项。走 `AppAgentDiagnostics.export`，打出一个 zip：`summary.txt`（环境 + 各项计数 + 包内清单）、`debug-log.txt/.json`（模型调用记录）、`run-logs/`、`sessions/`（会话快照，含每轮工具往返）、`memory/`。

@@ -149,7 +149,7 @@ enum OpenAIChatCompletionsMapper {
                 "type": "function",
                 "function": [
                     "name": call.name,
-                    "arguments": argumentsJSONString(call.arguments)
+                    "arguments": ToolSchemaMapper.argumentsJSONString(call.arguments)
                 ]
             ]
         }
@@ -310,14 +310,6 @@ enum OpenAIChatCompletionsMapper {
             throw ModelError.malformedToolCall("Chat Completions 工具参数不是完整的 JSON 对象")
         }
         return decoded
-    }
-
-    private static func argumentsJSONString(_ arguments: [String: JSONValue]) -> String {
-        guard let data = try? JSONEncoder().encode(arguments),
-              let string = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return string
     }
 
 

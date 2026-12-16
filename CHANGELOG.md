@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.
 - Model request diagnostics report provider and tool timings, network transaction sizes and durations, and token usage including reported cache reads, writes and reasoning.
 - Multi-operation tools can send a guide with the first result of each operation, keeping follow-up details out of initial tool definitions.
 - Consecutive safe reads can run together without crossing mutations or UI actions. Tool guidance distinguishes flexible task lists from required sequencing and supports visual checks when receipts are inconclusive.
@@ -365,6 +366,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- 同一次模型响应含重复的工具调用 ID 时，执行前拒绝整批并进入格式错误重试，防止重复执行和工具结果串配。
 - `app_action` 的界面改动、`app_ui` 的点按／导航／滚动和 Workspace 切换在提交前校验原会话绑定。小球态仍可操作，后台数据继续写回原会话。`AppActionProvider` 改用 `prepareAction` 区分数据和 UI，运行时 UI 操作改为主线程同步接口。
 - `open_entry` 在主线程提交宿主导航前检查会话绑定和取消，收成小球时仍可跳转。切走后结果留在原会话，切回不补跳。宿主改用 `AppEntryOpeningProvider.prepareEntry` 异步准备并返回同步导航闭包。
 - 修复工作区截图等待宿主门禁或网页快照时可能交付错误画面的问题。会话、答案、文档或插槽绑定失效时丢弃截图，H5 快照缺失或请求取消时返回错误。

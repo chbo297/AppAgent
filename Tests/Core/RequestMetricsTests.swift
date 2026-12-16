@@ -73,4 +73,9 @@ final class RequestMetricsTests: XCTestCase {
         XCTAssertEqual(summary, "iterationStartMs=\(Int((metrics.started - 1) * 1000)) prepareMs=1000 headersMs=1000 "
                        + "firstTextMs=2000 providerMs=3000 toolBatchMs=20 inputTokens=80 outputTokens=21 cachedTokens=0 reasoningTokens=7")
     }
+
+    func testToolHistoryUsesStableObjectOrderAndPreservesArrays() {
+        let arguments: [String: JSONValue] = ["z": .object(["b": .bool(true), "a": .null]), "a": .array([.number(3), .number(1)])]
+        XCTAssertEqual(ToolSchemaMapper.argumentsJSONString(arguments), #"{"a":[3,1],"z":{"a":null,"b":true}}"#)
+    }
 }

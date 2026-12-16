@@ -174,7 +174,7 @@ public enum ErrorClassifier {
                 shouldFallback: false
             )
         case .malformedToolCall:
-            // 残缺调用在 mapper 层被整体拒绝，没有工具执行过；重发同一请求是安全的。
+            // 格式不合法的调用在执行前整批拒绝；重发同一请求不会重复运行工具。
             return ClassifiedError(
                 reason: .formatError,
                 statusCode: nil,

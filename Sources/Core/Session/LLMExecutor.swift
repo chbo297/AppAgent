@@ -1018,6 +1018,7 @@ public final class LLMExecutor: @unchecked Sendable {
             journal.beginAttempt()
             var assistantText = ""
             var toolCalls: [AIAgentMessage.ToolCall] = []
+            var toolCallIDs: Set<String> = []
             var discardedToolNames: [String] = []
             var stopReason: ProviderStreamEvent.StopReason = .endTurn
             var receivedStopReason = false
@@ -1043,6 +1044,10 @@ public final class LLMExecutor: @unchecked Sendable {
                         journal.reasoningDelta(delta)
 
                     case .toolCall(let call):
+                        // Results are keyed by call ID. Reject ambiguous batches before any tool runs.
+                        guard toolCallIDs.insert(call.id).inserted else {
+                            throw ModelError.malformedToolCall("同一次响应包含重复的工具调用 ID")
+                        }
                         toolCalls.append(call)
                         setStage(.streaming)
                         journal.toolStarted(call)

@@ -2,6 +2,52 @@ import XCTest
 @testable import AppAgent
 
 final class LLMStreamFailureTests: XCTestCase {
+    func testDuplicateToolCallIDsRejectTheBatchBeforeExecution() async throws {
+        let tool = ToolCallIDProbe()
+        func call(_ id: String, _ value: String) -> ProviderStreamEvent {
+            .toolCall(.init(id: id, name: tool.name, arguments: ["value": .string(value)]))
+        }
+        let provider = ScriptedProvider(steps: [
+            .events([call("shared", "first"), call("shared", "second"), .done(stopReason: .toolUse)]),
+            .events([call("shared", "retry A"), call("other", "retry B"), .done(stopReason: .toolUse)]),
+            .events([.textDelta("完成"), .done(stopReason: .endTurn)])
+        ])
+        let central = ModelProviderCentral()
+        await central.register(name: "p", provider: provider)
+        let agent = makeAgent(central: central, policy: .init(primary: "p/m"))
+        await agent.toolCentral.register(tool)
+        let session = await agent.createSession()
+        let executor = LLMExecutor(
+            session: session,
+            retryPolicy: RetryPolicy(maxRetries: 1, baseDelay: 0, jitterFactor: 0)
+        )
+        var completions = 0
+        var errors = 0
+        for await event in executor.run("测试") {
+            switch event {
+            case .completed: completions += 1
+            case .error: errors += 1
+            default: break
+            }
+        }
+        XCTAssertEqual(tool.executedValues.sorted(), ["retry A", "retry B"])
+        XCTAssertEqual(completions, 1)
+        XCTAssertEqual(errors, 0)
+        XCTAssertEqual(provider.requests.count, 3)
+        let retryRequest = try XCTUnwrap(provider.requests.dropFirst().first)
+        XCTAssertTrue(retryRequest.flatMap(\.toolCalls).isEmpty)
+        let storedCalls = session.messages.flatMap(\.toolCalls)
+        XCTAssertEqual(storedCalls.map(\.id), ["shared", "other"])
+        let results = session.messages.flatMap(\.content).compactMap { content -> AIAgentMessage.ToolCallResult? in
+            guard case .toolResult(let result) = content else {
+                return nil
+            }
+            return result
+        }
+        XCTAssertEqual(results.map(\.toolCallId), ["shared", "other"])
+        XCTAssertEqual(results.map(\.content), ["retry A", "retry B"])
+    }
+
     func testCoreActivitySurvivesUnobservedRunAndRejectsLateUpdates() async throws {
         let provider = ScriptedProvider(steps: [
             .events([
@@ -693,6 +739,23 @@ final class LLMStreamFailureTests: XCTestCase {
             memoryStorage: InMemoryMemoryStorage(),
             sessionStorage: InMemorySessionStorage()
         )
+    }
+}
+
+private final class ToolCallIDProbe: ToolProtocol, @unchecked Sendable {
+    let name = "tool_call_id_probe"
+    let description = "Records which test arguments were executed"
+    let parameters = Tool.Schema()
+    @Locked private(set) var executedValues: [String] = []
+
+    func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+        guard case .string(let value) = arguments["value"] else {
+            return .error("Missing value")
+        }
+        $executedValues.mutate {
+            $0.append(value)
+        }
+        return .text(value)
     }
 }
 

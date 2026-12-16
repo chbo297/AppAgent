@@ -181,7 +181,7 @@ enum OpenAIResponsesMapper {
                 "type": "function_call",
                 "call_id": call.id,
                 "name": call.name,
-                "arguments": argumentsJSONString(call.arguments)
+                "arguments": ToolSchemaMapper.argumentsJSONString(call.arguments)
             ])
         }
     }
@@ -352,14 +352,6 @@ enum OpenAIResponsesMapper {
         return decoded
     }
 
-    private static func argumentsJSONString(_ arguments: [String: JSONValue]) -> String {
-        guard let data = try? JSONEncoder().encode(arguments),
-              let string = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return string
-    }
-
 
 }
 
@@ -465,4 +457,41 @@ private struct ResponsesUsage: Decodable {
 
 private struct ResponsesIncompleteDetails: Decodable {
     let reason: String?
+}
+
+/// Decoded SSE data only. Unknown event names and payloads must never become metric labels.
+struct ResponsesStreamMetrics {
+    private struct Total {
+        var count = 0
+        var bytes = 0
+    }
+
+    private var totals: [String: Total] = [:]
+
+    mutating func record(_ event: SSEEvent) {
+        let key: String
+        switch event.event {
+        case "response.created":
+            key = "created"
+        case "response.in_progress":
+            key = "inProgress"
+        case "response.completed", "response.incomplete", "response.failed":
+            key = "terminal"
+        case "response.function_call_arguments.delta":
+            key = "arguments"
+        case "response.output_text.delta":
+            key = "text"
+        default:
+            key = "other"
+        }
+        totals[key, default: Total()].count += 1
+        totals[key, default: Total()].bytes += event.data.utf8.count
+    }
+
+    var summary: String {
+        totals.keys.sorted().map { key in
+            let total = totals[key, default: Total()]
+            return "\(key)Count=\(total.count) \(key)Bytes=\(total.bytes)"
+        }.joined(separator: " ")
+    }
 }

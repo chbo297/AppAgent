@@ -2,6 +2,17 @@ import Foundation
 
 /// Shared tool-input JSON Schema encoding for every built-in wire protocol.
 enum ToolSchemaMapper {
+
+    /// Arguments are embedded as a string. Sorting just the outer request cannot stabilize it.
+    static func argumentsJSONString(_ arguments: [String: JSONValue]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(arguments) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Build the JSON Schema dict from an Tool.Schema.
     static func inputSchema(_ schema: Tool.Schema) -> [String: Any] {
         var properties: [String: Any] = [:]
