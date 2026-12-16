@@ -2,6 +2,53 @@
 import Foundation
 import UserNotifications
 
+/// Forward local notification callbacks here from the app or scene delegate.
+/// A tap may arrive before the host UI exists. Resolve the current revision only at delivery.
+@MainActor
+public final class AppReminderNotificationHandler {
+    private let store: AppReminderStore
+    private var pending: String?
+    private var lastOpened: String?
+
+    public init(store: AppReminderStore) {
+        self.store = store
+    }
+
+    /// Returns true for a handled tap, a stale alert, or an alert the host actually presented.
+    public func receive(_ identifier: String, opened: Bool,
+                        present: (AppReminderPlan) -> Bool) -> Bool {
+        guard AppReminderStore.ownsNotification(identifier) else {
+            return false
+        }
+        if opened {
+            if identifier != lastOpened {
+                pending = identifier
+            }
+            return true
+        }
+        do {
+            guard let plan = try store.plan(forNotification: identifier) else {
+                return true
+            }
+            return present(plan)
+        } catch {
+            return false
+        }
+    }
+
+    /// Call once the host can present. The latest user action wins. A nil plan has expired or changed.
+    @discardableResult
+    public func deliverPendingOpen(_ open: (AppReminderPlan?) -> Void) -> Bool {
+        guard let identifier = pending else {
+            return false
+        }
+        pending = nil
+        lastOpened = identifier
+        open(try? store.plan(forNotification: identifier))
+        return true
+    }
+}
+
 extension AppReminderStore {
     public static let shared = AppReminderStore(
         file: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

@@ -636,19 +636,22 @@ public final class AISession: @unchecked Sendable {
         }
     }
 
+    static let reminderAttachedKey = "reminderAttached"
+
     public func attachReminder(_ id: UUID) {
         let turn = currentTurnID
         let run = AIAgentTurnRecord.executingRunID
-        $turnRecords.mutate { records in
-            guard var record = records[turn], turnRecord(record, isOwnedBy: run), !record.isFinished else {
-                return
+        let attached = $turnRecords.mutate { records in
+            guard var record = records[turn], turnRecord(record, isOwnedBy: run), !record.isFinished,
+                  record.reminderIDs?.contains(id) != true else {
+                return false
             }
-            var ids = record.reminderIDs ?? []
-            if !ids.contains(id) {
-                ids.append(id)
-            }
-            record.reminderIDs = ids
+            record.reminderIDs = (record.reminderIDs ?? []) + [id]
             records[turn] = record
+            return true
+        }
+        if attached {
+            uiState.notifyChange(Self.reminderAttachedKey)
         }
     }
 

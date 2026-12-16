@@ -64,6 +64,28 @@ final class AgentWorkspaceUITests: XCTestCase {
         assertNoLazyControllers(workspace)
     }
 
+    func testUnchangedWorkspaceConfigurationSkipsSessionToolResolution() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        let controller = AppAgentViewController()
+        controller.agent = agent
+        let workspace = AgentWorkspaceUI(chatViewController: controller)
+        let host = WorkspaceExtensionSpy()
+        defer {
+            workspace.tearDown()
+        }
+        workspace.configure(host: host)
+        await workspace.installTools(for: agent)
+        let tool = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
+        await agent.toolCentral.registerFactory(name: "probe", description: "Resolution probe", parameters: tool.parameters) {
+            XCTFail("Unchanged configuration resolved session tools again")
+            return tool
+        }
+        workspace.configure(host: host)
+        await workspace.installTools(for: agent)
+        XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.slots, host.slots)
+    }
+
     func testDefaultToolWritesSessionWithoutUIOrHost() async throws {
         let agent = agent()
         let session = await agent.createSession()

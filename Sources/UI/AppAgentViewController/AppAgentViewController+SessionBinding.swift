@@ -389,6 +389,11 @@ extension AppAgentViewController {
             // 无条件再 reload 一遍，幂等无害。
             reloadFromSession(reason: .runningUpdate)
 
+        case AISession.reminderAttachedKey:
+
+            // 已保存的卡片随当前轮出现，无需等最后一段回答，也不进入待决策队列。
+            reloadFromSession(reason: .runningUpdate)
+
         case SessionUIState.runActivityKey:
             scheduleRunActivityRefresh()
 

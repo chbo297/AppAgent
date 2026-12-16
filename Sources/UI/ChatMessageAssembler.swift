@@ -103,6 +103,7 @@ public enum ChatMessageAssembler {
                 action = nil
             }
             let hasAttachments = action != nil || !turn.files.isEmpty || !turn.assistantImages.isEmpty
+                || record?.reminderIDs?.isEmpty == false
             guard !text.isEmpty || hasAttachments || !timeline.isEmpty || isStreamingTurn || hasStageInfo else {
                 continue
             }

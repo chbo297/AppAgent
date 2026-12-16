@@ -71,6 +71,8 @@ public final class AgentWorkspaceUI: NSObject {
     private weak var chatViewController: AppAgentViewController?
     private var workspaceObserver: WorkspaceNotificationObservation?
     private var toolInstallationTask: Task<Void, Never>?
+    private weak var toolsInstalledFor: AIAgent?
+
     /// nil 表示宿主还未配置扩展。
     private var configuredExtensionsEnabled: Bool?
     private var isRendering = false
@@ -161,6 +163,10 @@ public final class AgentWorkspaceUI: NSObject {
         }
         let hostChanged = self.host !== host
         let enabled = host?.workspaceIsEnabled() == true
+        let slots = AppAgentWorkspaceTool.validatedSlots(host?.workspaceSlots ?? [])
+        if hostChanged || configuredExtensionsEnabled != enabled || workspaceSlots != slots {
+            toolsInstalledFor = nil
+        }
         if hostChanged || (configuredExtensionsEnabled == true && !enabled) {
             container?.hidePage()
             page?.releaseResources()
@@ -169,7 +175,7 @@ public final class AgentWorkspaceUI: NSObject {
         configuredExtensionsEnabled = enabled
         self.host = host
         page?.host = host
-        workspaceSlots = AppAgentWorkspaceTool.validatedSlots(host?.workspaceSlots ?? [])
+        workspaceSlots = slots
         for name in Array(slotViews.keys) where !slotNames.contains(name) {
             if page?.slotName == name {
                 page?.detachSlotView()
@@ -206,6 +212,11 @@ public final class AgentWorkspaceUI: NSObject {
                 return
             }
 
+            // 串行队列内去重，连续两次 configure 也只遍历一次会话。每次配置仍正常刷新 UI。
+            if self.toolsInstalledFor === agent, agent.workspaceToolOverride?.slots == self.workspaceSlots {
+                return
+            }
+
             // 优先保留本 agent 已绑定的手册，再读原会话工具，最后只读注册工具兜底。
             var hostGuide = agent.workspaceToolOverride?.hostGuide ?? agent.allSessions.lazy.compactMap { session in
                 session.tool(AppAgentWorkspaceTool.self)?.hostGuide
@@ -220,6 +231,9 @@ public final class AgentWorkspaceUI: NSObject {
 
             // 完整不可变快照限定到 agent，禁止回写可能共享的 ToolCentral.default。
             agent.workspaceToolOverride = AppAgentWorkspaceTool(slots: self.workspaceSlots, hostGuide: hostGuide)
+
+            // 在首次挂起前记录本次配置，重装期间的新配置仍可使它失效。
+            self.toolsInstalledFor = agent
             for session in agent.allSessions {
                 // Core 必须替换此无状态工具，不能按同名保留旧 slots 描述。
                 await session.reinstallTools(replacing: ["workspace"])

@@ -154,6 +154,7 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 ```
 
 - `ui.workspace.configure(host: AppAgentWorkspaceHost?)` 只配置扩展；nil 移除扩展，H5 仍可用。可重复调用以刷新插槽描述或扩展开关。
+  同一 agent、宿主、扩展开关和有效插槽描述再次配置时，仍刷新界面，跳过已有会话的工具重装。
   注册只存描述，不创建容器、页面、WKWebView 或插槽；真正展示时才调用 `makeWorkspaceSlotView(named:)`。
   换提供方先解绑并释放旧资源，不复用旧提供方的插槽视图。
 - `ui.workspace.isEnabled` 默认 true，是整个工作区的 **UI 开关**：false 释放展示资源，true 按当前会话恢复；不删除或阻止 Session 数据读写。

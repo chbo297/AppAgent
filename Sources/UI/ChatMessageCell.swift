@@ -194,6 +194,7 @@ public final class ChatMessageCell: UITableViewCell {
         renderedTextInput = nil
         onBrowseWorkspace = nil
         onChatAction = nil
+        onOpenReminder = nil
         onToggleActivity = nil
         onActivityDetailPositionChanged = nil
         hideStreamingCaret()
@@ -302,12 +303,8 @@ public final class ChatMessageCell: UITableViewCell {
                 fileCards.addArrangedSubview(ChatFileCard(file: file))
             }
             for id in shownReminders {
-                let button = UIButton(type: .system)
-                var style = UIButton.Configuration.tinted()
-                style.image = UIImage(systemName: "bell")
-                style.imagePadding = 8
-                style.title = "查看或修改提醒"
-                button.configuration = style
+                let button = ChatReminderButton(id: id)
+                button.animatesAppearance = message.status == .streaming
                 button.addAction(UIAction { [weak self] _ in
                     self?.onOpenReminder?(id)
                 }, for: .touchUpInside)

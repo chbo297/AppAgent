@@ -148,6 +148,7 @@ public final class AgentUI {
 
     static weak var foreground: AgentUI?
     // SDK 内部测试/诊断可访问，不作为宿主接入 API。
+    weak var suggestionBubble: UIView?
     let window: any AgentUIWindow
     let viewController: AppAgentViewController
     private var storedDisplayState: DisplayState
@@ -281,6 +282,7 @@ public final class AgentUI {
     }
 
     public func hide() {
+        dismissSuggestion()
         selectionRevision = UUID()
         pendingShowRevision = nil
         guard isVisible else {

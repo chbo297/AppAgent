@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- Hosts can forward local reminder notifications to AppReminderNotificationHandler. Deferred taps resolve the current reminder when the host can present it, including after a cold launch.
+- Saved reminders appear in chat as soon as they are attached. Tap to edit the activity, notes, date, alert time, notification settings and host choices, including place lookup when available.
 - Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.
 - Model request diagnostics report provider and tool timings, network transaction sizes and durations, and token usage including reported cache reads, writes and reasoning.
 - Multi-operation tools can send a guide with the first result of each operation, keeping follow-up details out of initial tool definitions.
@@ -32,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
 
 ### Changed
+- Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。
 - 小球态可提交已授权的宿主和会话界面操作。目标窗口场景暂时失活时，已准备的界面操作等原场景恢复后再复核并提交。取消、切换会话或隐藏整套界面会丢弃待提交操作。多场景宿主可从 provider 接口接收目标场景标识。
@@ -366,6 +369,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- Hostless UI tests now pass the correct arguments to control actions, including a nil event for the send button. This fixes a crash when testing drafts with attachments.
 - 同一次模型响应含重复的工具调用 ID 时，执行前拒绝整批并进入格式错误重试，防止重复执行和工具结果串配。
 - `app_action` 的界面改动、`app_ui` 的点按／导航／滚动和 Workspace 切换在提交前校验原会话绑定。小球态仍可操作，后台数据继续写回原会话。`AppActionProvider` 改用 `prepareAction` 区分数据和 UI，运行时 UI 操作改为主线程同步接口。
 - `open_entry` 在主线程提交宿主导航前检查会话绑定和取消，收成小球时仍可跳转。切走后结果留在原会话，切回不补跳。宿主改用 `AppEntryOpeningProvider.prepareEntry` 异步准备并返回同步导航闭包。

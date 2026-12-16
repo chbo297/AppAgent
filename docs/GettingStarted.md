@@ -150,6 +150,15 @@ task.cancel()       // Detach the observer.
 session.cancel()    // Stop the session’s current run.
 ```
 
+## Local reminder notifications on iOS and Mac Catalyst
+
+Keep one `AppReminderNotificationHandler(store: .shared)` on the main actor for the app and its scenes. The host keeps its notification delegate and owns presentation.
+
+1. Configure `AppReminderStore.shared.notificationSummary` to describe host-specific fields. Call `refresh()` when the app becomes active to reconcile the local schedule.
+2. Forward foreground local deliveries to `receive(_:opened:present:)` with `opened` set to `false`. Return true from the closure only when the host is showing this reminder. Suppress the system banner only if the handler returns true.
+3. Forward default taps from both the notification delegate and scene connection options with `opened` set to `true`. Leave unrelated identifiers to the existing delegate. When the UI is ready, call `deliverPendingOpen` after a tap and on activation. Handle a missing plan as a changed or cancelled reminder.
+4. Choose the destination screen and any automatic presentation rules in the host integration. Track one-time presentation by `plan.id` after the screen opens. The notification revision changes on edit and serves a separate purpose, invalidating older notifications.
+
 ## Running the iOS and Mac Demo
 
 The shared UIKit demo is an Xcode project at `Examples/iOS/AppAgentDemo.xcodeproj`.

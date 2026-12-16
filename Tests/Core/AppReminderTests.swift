@@ -4,6 +4,43 @@ import XCTest
 final class AppReminderTests: XCTestCase {
     private let due = Date(timeIntervalSince1970: 2_000_000_000)
 
+    #if canImport(UIKit)
+    @MainActor
+    func testNotificationTapWaitsForHostAndRechecksRevision() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+        }
+        let store = AppReminderStore(file: file, scheduler: RecordingScheduler())
+        let handler = AppReminderNotificationHandler(store: store)
+        let draft = AppReminderPlan(kind: "task", title: "归还图书", due: due, alsoAtDue: true)
+        _ = try await store.save(draft, replacing: nil)
+        let saved = try XCTUnwrap(store.plans().first)
+        let prefix = "appagent.reminder.\(saved.id.uuidString).\(saved.revision.uuidString)."
+        let visible: (AppReminderPlan) -> Bool = { plan in
+            plan == saved
+        }
+        XCTAssertFalse(handler.receive("unrelated", opened: true, present: visible))
+        XCTAssertTrue(handler.receive(prefix + "0", opened: false, present: visible))
+        XCTAssertFalse(handler.deliverPendingOpen { _ in
+            XCTFail("Foreground delivery must not open the host")
+        })
+        XCTAssertTrue(handler.receive(prefix + "0", opened: true, present: visible))
+        XCTAssertTrue(handler.deliverPendingOpen { plan in
+            XCTAssertEqual(plan, saved)
+        })
+        XCTAssertTrue(handler.receive(prefix + "0", opened: true, present: visible))
+        XCTAssertFalse(handler.deliverPendingOpen { _ in
+            XCTFail("Duplicate delegate callback")
+        })
+        XCTAssertTrue(handler.receive(prefix + "1", opened: true, present: visible))
+        try await store.complete(saved)
+        XCTAssertTrue(handler.deliverPendingOpen { plan in
+            XCTAssertNil(plan)
+        })
+    }
+    #endif
+
     func testLeadTimeSecondAlertAndWindow() {
         var plan = AppReminderPlan(kind: "task", title: "出门", due: due)
         XCTAssertEqual(plan.alerts, [due.addingTimeInterval(-300)])
@@ -33,6 +70,9 @@ final class AppReminderTests: XCTestCase {
         let punctual = AppReminderNotificationText(plan: plan, alert: due, summary: summary, timeZone: zone)
         XCTAssertEqual(punctual.title, early.title)
         XCTAssertEqual(punctual.subtitle, "准点提醒 · 驾车")
+        plan.title = "领取报告"
+        let specific = AppReminderNotificationText(plan: plan, alert: due, summary: summary, timeZone: zone)
+        XCTAssertEqual(specific.body, "领取报告\n" + early.body)
         plan.due = due.addingTimeInterval(3600)
         XCTAssertEqual(AppReminderNotificationText(plan: plan, alert: plan.firstAlert, summary: summary, timeZone: zone).title,
                        "今天 07:00 去海淀妇幼（北部院区）")
@@ -134,6 +174,24 @@ final class AppReminderTests: XCTestCase {
         try await store.remove(finished)
         XCTAssertTrue(try reopened.plans().isEmpty)
         XCTAssertTrue(driver.active.isEmpty)
+    }
+
+    @MainActor
+    func testCachedPlansStayOrderedAndFollowReplacementAndDeletion() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+        }
+        let store = AppReminderStore(file: file, scheduler: RecordingScheduler())
+        for offset in [3600.0, 0.0] {
+            let plan = AppReminderPlan(kind: "task", title: "test", due: due.addingTimeInterval(offset))
+            _ = try await store.save(plan, replacing: nil)
+        }
+        XCTAssertEqual(try store.plans().map(\.due), [due, due.addingTimeInterval(3600)])
+        try Data("broken".utf8).write(to: file, options: .atomic)
+        XCTAssertThrowsError(try store.plans())
+        try FileManager.default.removeItem(at: file)
+        XCTAssertTrue(try store.plans().isEmpty)
     }
 
     @MainActor

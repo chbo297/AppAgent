@@ -14,6 +14,26 @@ public final class AppReminderStore {
         AppReminderNotificationText(plan: plan, alert: alert, summary: notificationSummary?(plan))
     }
 
+    // Atomic replacements can come from another store. Check the file identity before reusing a snapshot.
+    private struct FileStamp: Equatable {
+        let number: UInt64
+        let modified: Date
+        let size: UInt64
+
+        init?(_ file: URL) throws {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard let number = attributes[.systemFileNumber] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date,
+                  let size = attributes[.size] as? NSNumber else {
+                return nil
+            }
+            self.number = number.uint64Value
+            self.modified = modified
+            self.size = size.uint64Value
+        }
+    }
+
+    private var snapshot: (stamp: FileStamp?, plans: [AppReminderPlan])?
     private let file: URL
     private let scheduler: any AppReminderScheduler
     private var lastUpdate: Task<Set<UUID>, Error>?
@@ -25,13 +45,25 @@ public final class AppReminderStore {
 
     public func plans() throws -> [AppReminderPlan] {
         do {
-            return try JSONDecoder().decode([AppReminderPlan].self, from: Data(contentsOf: file))
-                .sorted { left, right in
-                    left.due < right.due
-                }
+            let stamp = try FileStamp(file)
+            if let stamp, let snapshot, stamp == snapshot.stamp {
+                return snapshot.plans
+            }
+            let decoded = try JSONDecoder().decode([AppReminderPlan].self, from: Data(contentsOf: file))
+            return cache(decoded, stamp: stamp)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            snapshot = nil
             return []
         }
+    }
+
+    @discardableResult
+    private func cache(_ plans: [AppReminderPlan], stamp: FileStamp?) -> [AppReminderPlan] {
+        let sorted = plans.sorted { left, right in
+            left.due < right.due
+        }
+        snapshot = (stamp, sorted)
+        return sorted
     }
 
     /// The plan is durable even when the user declines notifications. A stale editor cannot undo a cancellation.
@@ -98,6 +130,7 @@ public final class AppReminderStore {
     private func persist(_ all: [AppReminderPlan]) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(all).write(to: file, options: .atomic)
+        cache(all, stamp: try? FileStamp(file))
         NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 

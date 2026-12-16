@@ -145,6 +145,8 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         reminderForm?.removeFromSuperview()
         reminderForm = nil
         if case .reminder(let plan) = request {
+            titleLabel.text = nil
+            messageLabel.text = nil
             let form = AppReminderForm(plan: plan)
             form.didChange = { [weak self] in
                 self?.updateConfirmState()
@@ -157,6 +159,14 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         } else {
             skipButton.setTitle("跳过", for: .normal)
         }
+
+        let isReminder = reminderForm != nil
+        backgroundColor = isReminder ? .systemBackground : .secondarySystemBackground
+        layer.cornerRadius = isReminder ? 22 : 14
+        layer.borderWidth = isReminder ? 0.5 : 1
+        skipButton.setTitleColor(isReminder ? ReminderStyle.accent : .secondaryLabel, for: .normal)
+        confirmButton.layer.cornerRadius = isReminder ? 22 : 10
+        confirmButton.backgroundColor = isReminder ? UIColor(red: 0.10, green: 0.36, blue: 0.78, alpha: 1) : .systemBlue
 
         // 提问卡默认展开自定义输入，首次展示时保留键盘焦点。
         if let customRow = rows.last, customRow.option.id == DecisionOption.customAnswerID {
@@ -292,7 +302,9 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
     private static let padding: CGFloat = 14
     private static let gap: CGFloat = 8
     private static let customInputHeight: CGFloat = 72
-    private static let footerHeight: CGFloat = 34
+    private var footerHeight: CGFloat {
+        reminderForm == nil ? 34 : 44
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -302,7 +314,7 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         }
         // 底栏固定在卡片底部；正文与选项放滚动区，卡片被面板限高时还能滚到。
         let contentHeight = layoutContent(width: width, apply: true)
-        let footerY = bounds.height - Self.padding - Self.footerHeight
+        let footerY = bounds.height - Self.padding - footerHeight
         scrollView.frame = CGRect(x: Self.padding,
                                   y: Self.padding,
                                   width: width,
@@ -332,6 +344,7 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         y += messageHeight + Self.gap
 
         if let form = reminderForm {
+            y = 0
             let size = form.systemLayoutSizeFitting(CGSize(width: width, height: 0),
                                                     withHorizontalFittingPriority: .required,
                                                     verticalFittingPriority: .fittingSizeLevel)
@@ -362,18 +375,18 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         confirmButton.frame = CGRect(x: Self.padding + width - confirmWidth,
                                      y: y,
                                      width: confirmWidth,
-                                     height: Self.footerHeight)
+                                     height: footerHeight)
         let trailing = confirmButton.frame.minX - Self.gap
         if !skipButton.isHidden {
-            let skipWidth = skipButton.sizeThatFits(.zero).width + 16
-            skipButton.frame = CGRect(x: trailing - skipWidth, y: y, width: skipWidth, height: Self.footerHeight)
+            let skipWidth = max(reminderForm == nil ? 0 : 56, skipButton.sizeThatFits(.zero).width + 16)
+            skipButton.frame = CGRect(x: trailing - skipWidth, y: y, width: skipWidth, height: footerHeight)
         }
     }
 
     /// 卡片在给定宽度下需要多高。面板布局用它决定卡片 frame（超出可用高度时由面板截断、卡片内滚动）。
     func height(fittingWidth width: CGFloat) -> CGFloat {
         let contentHeight = layoutContent(width: width - Self.padding * 2, apply: false)
-        return Self.padding * 2 + contentHeight + Self.gap + Self.footerHeight
+        return Self.padding * 2 + contentHeight + Self.gap + footerHeight
     }
 
 #if DEBUG

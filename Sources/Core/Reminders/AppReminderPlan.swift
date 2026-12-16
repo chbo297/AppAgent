@@ -78,6 +78,9 @@ public struct AppReminderPlan: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func validationError(at now: Date) -> String? {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "请填写提醒事项"
+        }
         guard fields.allSatisfy({ field in
             field.selected != nil
         }) else {
@@ -98,11 +101,13 @@ public struct AppReminderSummary: Sendable {
     public let subject: String
     public let context: String
     public let detail: String
+    public let timeLabel: String
 
-    public init(subject: String, context: String = "", detail: String = "") {
+    public init(subject: String, context: String = "", detail: String = "", timeLabel: String = "") {
         self.subject = subject
         self.context = context
         self.detail = detail
+        self.timeLabel = timeLabel
     }
 }
 
@@ -129,7 +134,8 @@ struct AppReminderNotificationText: Equatable {
         subtitle = [timing, summary?.context ?? ""].filter { part in
             !part.isEmpty
         }.joined(separator: " · ")
-        let details = [note, summary?.detail ?? ""].filter { part in
+        let activity = subject == task || note.contains(task) ? "" : task
+        let details = [activity, note, summary?.detail ?? ""].filter { part in
             !part.isEmpty
         }
         body = details.isEmpty ? "待办：\(subject)" : details.joined(separator: "\n")
