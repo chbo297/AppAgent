@@ -135,7 +135,7 @@ func appAgentUIStateDidChange(_ state: AppAgentUIState) {
 
 All rects are in host **window** coordinates. State is de-duplicated by geometry, so the same picture is never reported twice. `ui.state` gives the same snapshot on demand.
 
-The visibility flags report window visibility, the ball state and effective workspace visibility. The workspace is off screen when the agent is collapsed. The bound session exposes app and window scene activity through
+The visibility flags report window visibility, the ball state and effective workspace visibility. Calling `ui.setDisplayState(.collapsed)` keeps any visible workspace open. To open a workspace with only the floating ball, use `try ui.switchView(to: .workspace, for: session, fullscreen: true)`. Tapping the ball restores the saved chat height. The bound session exposes app and window scene activity through
 `session.uiBinding: SessionUIBinding?` (nil = unbound). `isForeground` reports whether the chat panel or workspace is actually visible.
 Host preflight can check `ui.workspace.hasHostUIBinding(sessionId:)` while the scene is inactive. A host committing UI directly can check `canAffectHostUI(sessionId:)` in the same main-actor segment. For tools with asynchronous preparation use [SessionUIBoundTool](ToolSafety.md) to retain the original binding through submission.
 
@@ -152,6 +152,7 @@ Set `ui.navigationAccessory: AppAgentNavigationAccessory?` directly (`isActive`,
 The SDK workspace has a separate button/state/callback; it never overwrites these host properties.
 
 The SDK pulls extra bottom space from `ui.delegate` via `appAgentHostReservedBottomHeight()` (default 0, in addition to the safe area).
+This space lifts the resting expanded input bar and the default floating button. Users can drag the button into the reserved area and keep their chosen position.
 After host page or bottom-control changes, call `ui.invalidateHostReservedBottomHeight()`.
 Either active companion page (host or workspace) suspends this reservation; see `UILayer.md` for the geometry rules.
 

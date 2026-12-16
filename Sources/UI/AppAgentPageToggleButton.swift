@@ -29,19 +29,19 @@ public final class AppAgentPageToggleButton: UIControl {
 
     public static let visualSize: CGFloat = 36
 
-    private let style: Style
-    private let backgroundView: UIView
+    private var style: Style
+    private let backgroundView: UIVisualEffectView?
     private let glyph = AppAgentPageToggleGlyph()
 
-    public init(style: Style) {
+    public convenience init(style: Style) {
+        self.init(style: style, showsBackground: true)
+    }
+
+    init(style: Style, showsBackground: Bool) {
         self.style = style
-        switch style {
-        case .bar:
-            backgroundView = UIView()
-        case .floating:
-            backgroundView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-        }
+        backgroundView = showsBackground ? UIVisualEffectView(effect: nil) : nil
         super.init(frame: CGRect(x: 0, y: 0, width: Self.visualSize, height: Self.visualSize))
+        updateBackgroundStyle()
         setup()
     }
 
@@ -53,8 +53,34 @@ public final class AppAgentPageToggleButton: UIControl {
     /// 由页面绑定位置及其保存动作。切换所有者时丢弃未完成的拖动。
     public private(set) var floatingPosition: SessionWorkspace.TogglePosition?
     private var savePosition: ((SessionWorkspace.TogglePosition) throws -> Void)?
+    var onFloatingMove: ((CGPoint) -> Void)?
     private var dragOrigin: CGPoint?
     private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(moveButton(_:)))
+
+    func setStyle(_ style: Style) {
+        guard self.style != style else {
+            return
+        }
+        self.style = style
+        if style == .bar {
+            pan.isEnabled = false
+            dragOrigin = nil
+            floatingPosition = nil
+            savePosition = nil
+            onFloatingMove = nil
+        }
+        updateBackgroundStyle()
+        applyColors()
+    }
+
+    private func updateBackgroundStyle() {
+        guard let backgroundView else {
+            return
+        }
+        backgroundView.effect = style == .floating ? UIBlurEffect(style: .systemThinMaterial) : nil
+        backgroundView.layer.borderWidth = 0
+        backgroundView.backgroundColor = .clear
+    }
 
     public func bindFloatingPosition(_ position: SessionWorkspace.TogglePosition?,
                                      onDock: @escaping (SessionWorkspace.TogglePosition) throws -> Void) {
@@ -76,16 +102,24 @@ public final class AppAgentPageToggleButton: UIControl {
 
     /// 容器在 viewDidLayoutSubviews 中调用，旋转或安全区变化时保留同一条边和沿边比例。
     public func layoutFloatingPosition() {
-        guard let superview, savePosition != nil else {
+        guard style == .floating, let superview, savePosition != nil else {
             return
         }
         let limits = centerLimits(in: superview)
         if dragOrigin != nil {
-            center = clampedCenter(center, in: limits)
+            moveFloatingCenter(to: clampedCenter(center, in: limits))
         } else {
             let position = floatingPosition ?? .init(edge: .left, fraction: 0)
-            center = position.center(in: limits)
+            moveFloatingCenter(to: position.center(in: limits))
         }
+    }
+
+    private func moveFloatingCenter(to position: CGPoint) {
+        guard center != position else {
+            return
+        }
+        center = position
+        onFloatingMove?(position)
     }
 
     private func centerLimits(in container: UIView) -> CGRect {
@@ -116,7 +150,8 @@ public final class AppAgentPageToggleButton: UIControl {
             }
             let delta = gesture.translation(in: superview)
             let limits = centerLimits(in: superview)
-            center = clampedCenter(CGPoint(x: dragOrigin.x + delta.x, y: dragOrigin.y + delta.y), in: limits)
+            let position = CGPoint(x: dragOrigin.x + delta.x, y: dragOrigin.y + delta.y)
+            moveFloatingCenter(to: clampedCenter(position, in: limits))
             if gesture.state == .ended {
                 self.dragOrigin = nil
                 let next = SessionWorkspace.TogglePosition.nearest(to: center, in: limits)
@@ -148,7 +183,7 @@ public final class AppAgentPageToggleButton: UIControl {
         updateAccessibility()
         let changes = {
             self.applyColors()
-            self.glyph.setExpanded(expanded)
+            self.glyph.setActive(expanded)
         }
         if animated, window != nil, !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72,
@@ -168,26 +203,32 @@ public final class AppAgentPageToggleButton: UIControl {
             // 按下时整体缩一点。两个子视图都用 bounds + center 排版，所以 transform 不会打乱布局。
             let transform: CGAffineTransform = isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
             UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.backgroundView.transform = transform
+                self.backgroundView?.transform = transform
                 self.glyph.transform = transform
             }
         }
     }
 
     /// 视觉 36pt，点按区域放大到 44pt。
-    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    var touchBounds: CGRect {
         let dx = min(0, (bounds.width - 44) / 2)
         let dy = min(0, (bounds.height - 44) / 2)
-        return bounds.insetBy(dx: dx, dy: dy).contains(point)
+        return bounds.insetBy(dx: dx, dy: dy)
+    }
+
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        touchBounds.contains(point)
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        let side = min(bounds.width, bounds.height)
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        backgroundView.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-        backgroundView.center = center
-        backgroundView.layer.cornerRadius = side / 2
+        if let backgroundView {
+            let side = min(bounds.width, bounds.height)
+            backgroundView.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            backgroundView.center = center
+            backgroundView.layer.cornerRadius = side / 2
+        }
         glyph.bounds = CGRect(origin: .zero, size: glyph.intrinsicContentSize)
         glyph.center = center
     }
@@ -198,9 +239,11 @@ public final class AppAgentPageToggleButton: UIControl {
     }
 
     private func setup() {
-        backgroundView.isUserInteractionEnabled = false
-        backgroundView.clipsToBounds = true
-        addSubview(backgroundView)
+        if let backgroundView {
+            backgroundView.isUserInteractionEnabled = false
+            backgroundView.clipsToBounds = true
+            addSubview(backgroundView)
+        }
 
         addSubview(glyph)
 
@@ -211,6 +254,9 @@ public final class AppAgentPageToggleButton: UIControl {
     }
 
     private func applyColors() {
+        guard let backgroundView else {
+            return
+        }
         let accent = AppAgentAppearance.accent
         switch style {
         case .bar:
@@ -230,22 +276,24 @@ public final class AppAgentPageToggleButton: UIControl {
     }
 }
 
-/// The window and its pane, shared by the toolbar, floating toggle and inline replies.
+/// The toolbar toggle draws a window. Reply selection uses the same pane on its own.
 final class AppAgentPageToggleGlyph: UIView {
     private let pane = UIView()
-    private var expanded = false
+    private let drawsOutline: Bool
+    private var active = false
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(drawsOutline: Bool = true) {
+        self.drawsOutline = drawsOutline
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         layer.cornerRadius = 3.5
-        layer.borderWidth = 1.6
+        layer.borderWidth = drawsOutline ? 1.6 : 0
         layer.cornerCurve = .continuous
         pane.layer.cornerRadius = 1.4
         pane.layer.cornerCurve = .continuous
         addSubview(pane)
-        setExpanded(false)
+        setActive(false)
     }
 
     required init?(coder: NSCoder) {
@@ -256,12 +304,12 @@ final class AppAgentPageToggleGlyph: UIView {
         CGSize(width: 18, height: 15)
     }
 
-    func setExpanded(_ expanded: Bool) {
-        self.expanded = expanded
+    func setActive(_ active: Bool) {
+        self.active = active
         let inset: CGFloat = 2.6
         let interior = CGRect(origin: .zero, size: intrinsicContentSize).insetBy(dx: inset, dy: inset)
         pane.frame = CGRect(origin: interior.origin, size: CGSize(
-            width: interior.width, height: expanded ? interior.height : 2.2
+            width: interior.width, height: active || !drawsOutline ? interior.height : 2.2
         ))
         updateColors()
     }
@@ -272,9 +320,9 @@ final class AppAgentPageToggleGlyph: UIView {
     }
 
     private func updateColors() {
-        let stroke = expanded ? AppAgentAppearance.accent : AppAgentAppearance.icon
+        let stroke = active ? AppAgentAppearance.accent : AppAgentAppearance.icon
         layer.borderColor = stroke.resolvedColor(with: traitCollection).cgColor
-        pane.backgroundColor = AppAgentAppearance.accent
+        pane.backgroundColor = drawsOutline || active ? AppAgentAppearance.accent : AppAgentAppearance.secondaryText
     }
 }
 

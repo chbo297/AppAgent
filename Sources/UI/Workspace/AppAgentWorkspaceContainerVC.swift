@@ -16,6 +16,11 @@ final class AppAgentWorkspaceContainerVC: UIViewController {
 
     /// 当前挂载的页面（nil = 未展示任何页面）。
     private(set) var currentChild: AppAgentWorkspacePageVC?
+    private weak var closingSnapshot: UIView?
+    enum Reveal {
+        case opening
+        case closing(UIView)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -44,6 +49,7 @@ final class AppAgentWorkspaceContainerVC: UIViewController {
 
     /// 收起当前页面并从会话容器移除。
     func detach() {
+        closingSnapshot?.removeFromSuperview()
         hidePage()
         guard parent != nil else {
             return
@@ -60,6 +66,7 @@ final class AppAgentWorkspaceContainerVC: UIViewController {
             view.isHidden = false
             return
         }
+        closingSnapshot?.removeFromSuperview()
         removeCurrentChild()
 
         addChild(page)
@@ -73,17 +80,100 @@ final class AppAgentWorkspaceContainerVC: UIViewController {
         page.endAppearanceTransition()
     }
 
-    /// 收起当前页面：移除 child（触发 disappear），使容器不再遮挡宿主页面。
-    func hidePage() {
-        removeCurrentChild()
+    /// Capture the rendered canvas before the native slot unbinds. The button and its backdrop are siblings.
+    func captureClosingSnapshot() -> UIView? {
+        guard !UIAccessibility.isReduceMotionEnabled, let canvas = currentChild?.canvas,
+              canvas.window != nil, let host = view.superview, !canvas.bounds.isEmpty,
+              let snapshot = canvas.snapshotView(afterScreenUpdates: false) else {
+            return nil
+        }
+        snapshot.frame = host.convert(canvas.bounds, from: canvas)
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
+        return snapshot
     }
 
-    private func removeCurrentChild() {
+    /// Clips the fixed-size canvas or its closing snapshot. The caller's transaction also moves the icon.
+    func animateReveal(_ reveal: Reveal, from source: CGRect, to destination: CGRect, in root: UIView) -> (@MainActor @Sendable () -> Void)? {
+        let surface: UIView
+        let opening: Bool
+        switch reveal {
+        case .opening:
+            guard let canvas = currentChild?.canvas, !canvas.bounds.isEmpty else {
+                return nil
+            }
+            surface = canvas
+            opening = true
+        case .closing(let snapshot):
+            guard currentChild == nil, let host = view.superview else {
+                return nil
+            }
+            host.insertSubview(snapshot, belowSubview: view)
+            closingSnapshot = snapshot
+            surface = snapshot
+            opening = false
+        }
+
+        let start = surface.convert(CGPoint(x: source.midX, y: source.midY), from: root)
+        let end = surface.convert(CGPoint(x: destination.midX, y: destination.midY), from: root)
+        let dock = opening ? source : destination
+        let dockRadius = min(dock.width, dock.height) / 2
+        let fullCenter = opening ? end : start
+        let bounds = surface.bounds
+        let dx = max(abs(fullCenter.x - bounds.minX), abs(fullCenter.x - bounds.maxX))
+        let dy = max(abs(fullCenter.y - bounds.minY), abs(fullCenter.y - bounds.maxY))
+        let fullRadius = hypot(dx, dy) + 1
+        let startPath = Self.circle(at: start, radius: opening ? dockRadius : fullRadius)
+        let endPath = Self.circle(at: end, radius: opening ? fullRadius : dockRadius)
+
+        let mask = CAShapeLayer()
+        mask.frame = bounds
+        mask.path = endPath
+        surface.layer.mask = mask
+        let animation = CABasicAnimation(keyPath: "path")
+        animation.fromValue = startPath
+        animation.toValue = endPath
+        animation.duration = CATransaction.animationDuration()
+        animation.timingFunction = CATransaction.animationTimingFunction()
+        mask.add(animation, forKey: "workspaceReveal")
+
+        return { [weak surface, weak mask] in
+            guard let surface, let mask, surface.layer.mask === mask else {
+                return
+            }
+            if !opening {
+                surface.removeFromSuperview()
+            }
+            surface.layer.mask = nil
+        }
+    }
+
+    func cancelReveal() {
+        currentChild?.canvas.layer.mask = nil
+        closingSnapshot?.removeFromSuperview()
+        closingSnapshot = nil
+    }
+
+    private static func circle(at center: CGPoint, radius: CGFloat) -> CGPath {
+        CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                 width: radius * 2, height: radius * 2), transform: nil)
+    }
+
+    /// 收起当前页面：移除 child（触发 disappear），使容器不再遮挡宿主页面。
+    func hidePage(animatingToggleBackdrop: Bool = false) {
+        removeCurrentChild(animatingToggleBackdrop: animatingToggleBackdrop)
+    }
+
+    private func removeCurrentChild(animatingToggleBackdrop: Bool = false) {
         guard let child = currentChild else {
             // 空容器也必须隐藏；不为关闭操作主动加载视图。
             viewIfLoaded?.isHidden = true
             return
         }
+        if animatingToggleBackdrop {
+            child.fadeOutToggleBackdrop(above: view)
+        }
+        child.canvas.layer.mask = nil
         child.deactivate()
         currentChild = nil
         child.beginAppearanceTransition(false, animated: false)

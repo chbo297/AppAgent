@@ -71,10 +71,16 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         session?.id
     }
 
-    func isBound(to session: AISession?) -> Bool {
-        session != nil && self.session === session && boundWorkspaceRunID == session?.selectedWorkspaceRunID
+    func belongs(to session: AISession) -> Bool {
+        self.session === session
     }
-    var onCollapse: (() -> Void)?
+
+    func isBound(to session: AISession?) -> Bool {
+        guard let session else {
+            return false
+        }
+        return belongs(to: session) && boundWorkspaceRunID == session.selectedWorkspaceRunID
+    }
 
     weak var host: AppAgentWorkspaceHost?
     weak var workspace: AgentWorkspaceUI?
@@ -94,9 +100,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     // Shared views can be rebound or reloaded before an in-flight capture resumes.
     private var captureRevision = 0
 
-    /// 浮动收起按钮，与对话面板顶栏的工作区开关是同一个 SDK 控件，两处长得一样。
-    private let toggleButton = AppAgentPageToggleButton(style: .floating)
-    private let canvas = UIView()
+    private let toggleButton: AppAgentPageToggleButton
+    private let ownsToggleButton: Bool
+    private let toggleBackdrop = UIVisualEffectView(effect: nil)
+    let canvas = UIView()
     private var webView: AppAgentWorkspaceWebView?
     private var schemeHandler: AppAgentWorkspaceSchemeHandler?
     private var bridgeHandler: AppAgentWorkspaceBridgeHandler?
@@ -112,6 +119,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 正在执行的页面动作；同一时间只跑一个。token 区分新旧动作，超时或宿主返回时只认当前这个。
     private var actionInFlight = false
     private var actionToken = 0
+    private var cancelConfirmation: (() -> Void)?
     private var keyboardFrame: CGRect = .null
     private var lastSafeAreaInsets = UIEdgeInsets.zero
 
@@ -122,7 +130,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     private(set) var loadFailure: String?
     private(set) var scriptErrors: [String] = []
 
-    init() {
+    init(toggleButton: AppAgentPageToggleButton? = nil) {
+        self.toggleButton = toggleButton ?? AppAgentPageToggleButton(style: .floating, showsBackground: false)
+        ownsToggleButton = toggleButton == nil
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -133,17 +143,18 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        canvas.backgroundColor = .clear
+        view.backgroundColor = .clear
+        canvas.backgroundColor = .systemBackground
         canvas.clipsToBounds = true
         canvas.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvas)
 
-        // 页面正在显示，按钮始终是展开态；点一下收起，之后从顶栏的同款按钮再打开。
-        toggleButton.setExpanded(true, animated: false)
-        toggleButton.accessibilityName = "工作区页面"
-        toggleButton.addTarget(self, action: #selector(collapseTapped), for: .touchUpInside)
-        view.addSubview(toggleButton)
+        if ownsToggleButton {
+            toggleButton.setExpanded(true, animated: false)
+            toggleButton.accessibilityName = "工作区页面"
+            view.addSubview(toggleButton)
+            attachToggleBackdrop(animated: false)
+        }
 
         // 画布铺满整页：H5 背景和插槽视图都可以画到状态栏、刘海和输入栏下面；
         // 安全区（系统边缘）交给 H5 和插槽各自避让。
@@ -160,13 +171,15 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private var overlayState: AppAgentUIState?
-    private var displayedProgress: AppAgentWorkspaceProgress?
+    private var progressView: AppAgentWorkspaceProgressView?
+    private var requestedWebProgress: AppAgentWorkspaceProgress?
+    private var isProgressInWebView = false
+    private var webProgressRevision = 0
     private var isProgressRefreshScheduled = false
 
     /// Coalesce token bursts. Read the current document, session and turn at delivery time.
     func scheduleProgressRefresh() {
-        guard isPageReady, isWorkspaceActive, workspace?.isBrowsingWorkspace == true,
-              !isProgressRefreshScheduled else {
+        guard isWorkspaceActive, workspace?.isBrowsingWorkspace == true, !isProgressRefreshScheduled else {
             return
         }
         isProgressRefreshScheduled = true
@@ -176,25 +189,79 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
     }
 
-    private func refreshProgress() {
-        guard isPageReady, let webView else {
-            return
+    func prepareProgressForBrowsing() {
+        let progress = currentProgress()
+        if progress == nil {
+            refreshProgress()
+        } else if !isProgressInWebView {
+            displayNativeProgress(progress)
         }
-        var progress: AppAgentWorkspaceProgress?
-        if isWorkspaceActive, workspace?.isBrowsingWorkspace == true, let session, let boundWorkspaceRunID {
-            progress = workspace?.progress(for: session, runID: boundWorkspaceRunID)
-        }
-        guard displayedProgress != progress else {
-            return
-        }
-        displayedProgress = progress
-        AppAgentWorkspaceProgress.display(progress, in: webView)
     }
 
+    private func currentProgress() -> AppAgentWorkspaceProgress? {
+        guard isWorkspaceActive, let session, let boundWorkspaceRunID else {
+            return nil
+        }
+        return workspace?.progress(for: session, runID: boundWorkspaceRunID)
+    }
+
+    private func displayNativeProgress(_ progress: AppAgentWorkspaceProgress?) {
+        if let progressView {
+            progressView.display(progress)
+        } else if let progress {
+            let card = AppAgentWorkspaceProgressView()
+            canvas.addSubview(card)
+            let safeArea = view.safeAreaLayoutGuide
+            let preferredWidth = card.widthAnchor.constraint(equalTo: safeArea.widthAnchor, multiplier: 0.62)
+            preferredWidth.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                card.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 10),
+                card.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -10),
+                card.widthAnchor.constraint(lessThanOrEqualToConstant: 256),
+                preferredWidth
+            ])
+            card.display(progress)
+            progressView = card
+        }
+    }
+
+    private func refreshProgress() {
+        let progress = workspace?.isBrowsingWorkspace == true ? currentProgress() : nil
+        displayNativeProgress(isProgressInWebView ? nil : progress)
+        guard isPageReady, let webView, requestedWebProgress != progress else {
+            return
+        }
+        requestedWebProgress = progress
+        webProgressRevision &+= 1
+        let revision = webProgressRevision
+        guard let progress else {
+            isProgressInWebView = false
+            AppAgentWorkspaceProgress.display(nil, in: webView)
+            return
+        }
+        AppAgentWorkspaceProgress.display(progress, in: webView) { [weak self] result in
+            guard let self, webProgressRevision == revision else {
+                return
+            }
+            if case .success = result {
+                isProgressInWebView = true
+                displayNativeProgress(nil)
+            } else {
+                isProgressInWebView = false
+                displayNativeProgress(progress)
+            }
+        }
+    }
+
+    private func resetWebProgress() {
+        webProgressRevision &+= 1
+        requestedWebProgress = nil
+        isProgressInWebView = false
+    }
 
     func updateOverlayLayout(_ state: AppAgentUIState) {
         let modeChanged = overlayState?.isInputBarCollapsed != state.isInputBarCollapsed
-        if isWorkspaceActive {
+        if isWorkspaceActive, modeChanged || state.reason == .workspace || state.reason == .chatPanelHeightPan {
             refreshProgress()
         }
         guard modeChanged || overlayState?.areas != state.areas else {
@@ -208,7 +275,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        toggleButton.layoutFloatingPosition()
+        if toggleButton.superview === view {
+            toggleButton.layoutFloatingPosition()
+        }
         layoutSlotView()
         guard let webView else {
             return
@@ -223,6 +292,81 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         view.setNeedsLayout()
+    }
+
+    func attachToggleButton() {
+        view.addSubview(toggleButton)
+        toggleButton.bounds.size = toggleButton.intrinsicContentSize
+        bindTogglePosition()
+        attachToggleBackdrop(animated: view.window != nil)
+        invalidateLayout()
+    }
+
+    private func attachToggleBackdrop(animated: Bool) {
+        toggleBackdrop.isUserInteractionEnabled = false
+        toggleBackdrop.clipsToBounds = true
+        toggleBackdrop.frame = toggleButton.frame
+        let radius = AppAgentPageToggleButton.visualSize / 2
+        toggleBackdrop.layer.cornerRadius = radius
+        toggleBackdrop.contentView.layer.cornerRadius = radius
+        toggleBackdrop.contentView.layer.borderWidth = 1 / max(UIScreen.main.scale, 1)
+        updateToggleBackdropBorder()
+
+        toggleBackdrop.effect = nil
+        toggleBackdrop.contentView.alpha = 0
+        view.insertSubview(toggleBackdrop, belowSubview: toggleButton)
+        toggleButton.onFloatingMove = { [weak backdrop = toggleBackdrop] center in
+            backdrop?.center = center
+        }
+        setToggleBackdropVisible(true, animated: animated)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateToggleBackdropBorder()
+    }
+
+    private func updateToggleBackdropBorder() {
+        toggleBackdrop.contentView.layer.borderColor = AppAgentAppearance.inputBarBorder
+            .resolvedColor(with: traitCollection).cgColor
+    }
+
+    /// Move only the decoration above the departing page so it can fade after the page is removed.
+    func fadeOutToggleBackdrop(above departingView: UIView) {
+        guard toggleBackdrop.superview === view, view.window != nil, !UIAccessibility.isReduceMotionEnabled,
+              let host = departingView.superview else {
+            return
+        }
+        let frame = host.convert(toggleBackdrop.bounds, from: toggleBackdrop)
+        host.insertSubview(toggleBackdrop, aboveSubview: departingView)
+        toggleBackdrop.frame = frame
+        setToggleBackdropVisible(false, animated: true) { [weak backdrop = toggleBackdrop, weak host] finished in
+            if finished, let host, backdrop?.superview === host {
+                backdrop?.removeFromSuperview()
+            }
+        }
+    }
+
+    private func setToggleBackdropVisible(_ visible: Bool, animated: Bool, completion: ((Bool) -> Void)? = nil) {
+        let fadeDuration: TimeInterval = visible ? 0.16 : 0.24
+        let duration = animated && !UIAccessibility.isReduceMotionEnabled ? fadeDuration : 0
+        let updateBackdrop = {
+            self.toggleBackdrop.effect = visible ? UIBlurEffect(style: .systemThinMaterial) : nil
+            self.toggleBackdrop.contentView.alpha = visible ? 1 : 0
+        }
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: updateBackdrop, completion: completion)
+    }
+
+    private func bindTogglePosition() {
+        guard let session else {
+            return
+        }
+        toggleButton.bindFloatingPosition(session.workspaceWindowContents().0.togglePosition) { [weak session] position in
+            try session?.updateWorkspace { workspace in
+                workspace.togglePosition = position
+            }
+        }
     }
 
     /// 插槽视图不用约束，跟随 canvas 显式写 frame：有的宿主视图只在 `setFrame:` 里重建绘制面
@@ -249,6 +393,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 当前 Session 是唯一数据源。隐藏或后台写入不依赖本页面；重新绑定时读最新数据。
     func render(session: AISession) throws {
         loadViewIfNeeded()
+        defer {
+            refreshProgress()
+        }
         let (data, runID) = session.workspaceWindowContents()
         let pageChanged = session !== self.session || boundWorkspaceRunID != runID
         if pageChanged {
@@ -258,12 +405,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             self.session = session
             boundWorkspaceRunID = runID
         }
-        if pageChanged || toggleButton.floatingPosition != data.togglePosition {
-            toggleButton.bindFloatingPosition(data.togglePosition) { [weak session] position in
-                try session?.updateWorkspace { workspace in
-                    workspace.togglePosition = position
-                }
-            }
+        if toggleButton.superview === view, pageChanged || toggleButton.floatingPosition != data.togglePosition {
+            bindTogglePosition()
         }
         let shownSlot = workspace?.displayableSlotName(in: data)
         let previousSlot = slotChannel?.id
@@ -284,11 +427,13 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let showsH5 = data.h5.isShown && !next.html.isEmpty
         if !showsH5 {
+            (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetDidChange(nil)
             releaseWebView()
             content = nil
             return
         }
         if pageChanged || webView == nil || !next.rendersSameDocument(as: content) {
+            (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetLayoutWillChange()
             try loadWebView(next, state: data.h5.state)
         } else {
             content = next
@@ -319,6 +464,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func loadWebView(_ next: AppAgentWorkspaceH5Content, state: [String: String]) throws {
+        Logger.debug("Workspace", "pageMetrics phase=load uptimeMs=\(Int(ProcessInfo.processInfo.systemUptime * 1000))")
         releaseWebView()
         captureRevision &+= 1
         content = next
@@ -344,6 +490,13 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        if let host, host.workspaceIsEnabled() {
+            for script in host.workspaceDocumentScripts() {
+                configuration.userContentController.addUserScript(WKUserScript(
+                    source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true
+                ))
+            }
+        }
         let webView = AppAgentWorkspaceWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.backgroundColor = .clear
@@ -359,7 +512,11 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.hasSlot = next.hasSlot
         webView.isUserInteractionEnabled = isWorkspaceActive
-        canvas.addSubview(webView)
+        if let progressView, progressView.superview === canvas {
+            canvas.insertSubview(webView, belowSubview: progressView)
+        } else {
+            canvas.addSubview(webView)
+        }
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: canvas.topAnchor),
             webView.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
@@ -390,6 +547,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         if slotName != name {
             detachSlotView()
         }
+        let isNewMount = slotView == nil
         let slot = try slotView ?? workspace.sharedSlotView(named: name)
         if slotSession !== session || boundSlotContent != content || boundSlotState != state {
             captureRevision &+= 1
@@ -408,14 +566,32 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 throw error
             }
             slotSession = session
-            if needsChannel, let interactive = slot as? any AppAgentWorkspaceInteractiveSlot {
+            if needsChannel, slot is any AppAgentWorkspaceInteractiveSlot || slot is any AppAgentWorkspaceSheetSlot {
+                let interactive = slot as? any AppAgentWorkspaceInteractiveSlot
                 slotChannel?.receive = nil
                 let channel = AppAgentWorkspaceSlotChannel()
                 slotChannel = channel
+                channel.estimateHalfTop = { [weak self, weak channel] in
+                    guard let self, let channel, self.slotChannel === channel, self.isWorkspaceActive,
+                          let webView = self.webView, webView.window != nil, let state = self.overlayState,
+                          webView.bounds.size == self.slotView?.view.bounds.size else {
+                        return nil
+                    }
+                    // 对应 viewportDetents 的 half。标题实测高度仍由网页决定。
+                    let insets = self.view.safeAreaInsets
+                    var bottom = webView.bounds.height - insets.bottom
+                    if !state.isInputBarCollapsed, let bar = state.frame(of: .inputBar) {
+                        let rect = webView.convert(bar, from: webView.window).intersection(webView.bounds)
+                        if !rect.isEmpty {
+                            bottom = min(bottom, rect.minY)
+                        }
+                    }
+                    return (insets.top + bottom) / 2
+                }
                 channel.receive = { [weak self] event, payload, modelEvent in
                     self?.publishSlotEvent(event, payload: payload, modelEvent: modelEvent)
                 }
-                interactive.connect(channel)
+                interactive?.connect(channel)
             }
             boundSlotContent = content
             boundSlotState = state
@@ -427,6 +603,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         slotView = slot
         slotName = name
+        if isNewMount, isWorkspaceActive {
+            slot.workspaceActivityDidChange(isActive: true)
+        }
         view.setNeedsLayout()
         view.layoutIfNeeded()
     }
@@ -444,6 +623,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         slotSafeAreaInsets = nil
         if let slotSession {
             slotSession.withWorkspaceBinding(boundWorkspaceRunID) {
+                if isWorkspaceActive {
+                    slot.workspaceActivityDidChange(isActive: false)
+                }
                 slot.unbind()
             }
         }
@@ -460,7 +642,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         activationRevision &+= 1
+        cancelConfirmation?()
+        captureRevision &+= 1
         isWorkspaceActive = active
+        slotView?.workspaceActivityDidChange(isActive: active)
         refreshProgress()
         webView?.isUserInteractionEnabled = active
         if !active {
@@ -494,6 +679,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 释放全部资源（功能关闭、内存告警）。下次显示从会话数据重建。
     func releaseResources() {
         deactivate()
+        if toggleBackdrop.superview !== viewIfLoaded {
+            toggleBackdrop.removeFromSuperview()
+        }
         releaseWebView()
         content = nil
         session = nil
@@ -520,6 +708,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         if type == "ready" {
+            Logger.debug("Workspace", "pageMetrics phase=domReady uptimeMs=\(Int(ProcessInfo.processInfo.systemUptime * 1000))")
             if isPageReady, let session {
                 pushState(session.displayedWorkspace.h5.state)
                 syncLayoutToWebView()
@@ -544,7 +733,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                     guard let raw = body["target"] as? String, let target = AppAgentViewTarget(rawValue: raw) else {
                         throw AppAgentViewSwitchError.unavailable
                     }
-                    try owner.switchView(to: target, for: session)
+                    try owner.switchView(to: target, for: session, fullscreen: body["fullscreen"] as? Bool == true)
                 }
             } catch {
                 response = ["ok": false, "code": (error as? AppAgentViewSwitchError)?.rawValue ?? "unavailable"]
@@ -560,9 +749,17 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         guard isWorkspaceActive, isPageReady, canHandleBridgeMessage() else {
             // 页面在等 invoke 的结果，不回就一直占着「同一时间只跑一个」；send 不等结果，直接丢掉。
-            if type == "invoke", let callID = Self.integer(body["callID"]) {
+            if type == "invoke" || type == "requestChanges", let callID = Self.integer(body["callID"]) {
                 deliverInvokeResult(callID: callID, output: .error("workspace is not active"))
             }
+            return
+        }
+        if type == "sheetPosition" {
+            receiveSheetPosition(body)
+            return
+        }
+        if type == "requestChanges" {
+            requestChanges(body)
             return
         }
         if type == "invoke" || type == "send" {
@@ -651,45 +848,24 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     // MARK: - 截图
 
-    func prepareCapture(
-        takeWebSnapshot: @escaping @MainActor @Sendable (WKWebView, WKSnapshotConfiguration) async throws -> UIImage? = {
+    /// Draw the native slot, WebKit snapshot, and floating button for the mounted session.
+    func captureImage(
+        for session: AISession, maxPixelWidth: CGFloat,
+        takeWebSnapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage? = {
             try await $0.takeSnapshot(configuration: $1)
-        },
-        isStillPresented: @escaping @MainActor @Sendable () -> Bool
-    ) -> ScreenshotTool.WorkspaceCapture? {
-        guard let session, let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
-            return nil
         }
-        let runID = boundWorkspaceRunID
-        let activation = activationRevision
-        let revision = captureRevision
-        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self, !Task.isCancelled, isStillPresented() else {
-                return false
-            }
-            return self.isWorkspaceActive && self.activationRevision == activation
-                && self.captureRevision == revision && self.boundWorkspaceRunID == runID
-                && self.isBound(to: session) && self.viewIfLoaded?.bounds == bounds
-        }
-        guard isCurrent() else {
-            return nil
-        }
-        return ScreenshotTool.WorkspaceCapture(isCurrent: isCurrent) { [weak self] width in
-            await self?.captureImage(maxPixelWidth: width, bounds: bounds, takeWebSnapshot: takeWebSnapshot,
-                                     isCurrent: isCurrent)
-        }
-    }
-
-    /// Draw the native slot, WebKit snapshot, and floating button in that order.
-    private func captureImage(
-        maxPixelWidth: CGFloat, bounds: CGRect,
-        takeWebSnapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?,
-        isCurrent: @MainActor () -> Bool
     ) async -> UIImage? {
-        guard isCurrent() else {
+        guard !Task.isCancelled, isWorkspaceActive, isBound(to: session),
+              let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
             return nil
         }
         let capturedWebView = webView
+        let source = slotView
+        let revision = captureRevision
+        let webFrame = capturedWebView?.frame ?? bounds
+        let nativeScale = view.window?.screen.scale ?? UIScreen.main.scale
+        let scale = ScreenshotTool.renderScale(width: bounds.width, native: nativeScale, maxPixelWidth: maxPixelWidth)
+
         var webImage: UIImage?
         if let capturedWebView {
             guard isPageReady, capturedWebView.superview === canvas else {
@@ -697,45 +873,50 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
             let configuration = WKSnapshotConfiguration()
             configuration.afterScreenUpdates = false
+            if scale < nativeScale, webFrame.width > 0 {
+                let snapshotWidth = max(1, webFrame.width * scale / nativeScale)
+                configuration.snapshotWidth = NSNumber(value: Double(snapshotWidth))
+            }
+            // WebKit suspends the main actor. Shared views may be rebound before it returns.
             guard let snapshot = try? await takeWebSnapshot(capturedWebView, configuration),
-                  isCurrent(), isPageReady, capturedWebView.superview === canvas else {
+                  !Task.isCancelled, captureRevision == revision else {
                 return nil
             }
             webImage = snapshot
         }
-        let source = slotView
+
         let slotImage = source?.snapshotImage()
-        // Synchronous host code can also change the workspace binding.
-        guard isCurrent() else {
-            return nil
-        }
         let slot = source?.view
-        guard isCurrent() else {
+        // A synchronous host callback can also rebind the slot.
+        guard captureRevision == revision else {
             return nil
         }
-        let webFrame = capturedWebView?.frame ?? bounds
+
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
-        format.scale = ScreenshotTool.renderScale(width: bounds.width, native: view.window?.screen.scale ?? UIScreen.main.scale,
-                                                  maxPixelWidth: maxPixelWidth)
-        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
+        format.scale = scale
+        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
             (view.backgroundColor ?? .systemBackground).setFill()
             UIRectFill(bounds)
             if let slot {
-                let slotFrame = slot.convert(slot.bounds, to: view)
+                let frame = slot.convert(slot.bounds, to: view)
                 if let slotImage {
-                    slotImage.draw(in: slotFrame)
+                    slotImage.draw(in: frame)
                 } else {
                     renderer.cgContext.saveGState()
-                    renderer.cgContext.translateBy(x: slotFrame.minX, y: slotFrame.minY)
+                    renderer.cgContext.translateBy(x: frame.minX, y: frame.minY)
                     slot.layer.render(in: renderer.cgContext)
                     renderer.cgContext.restoreGState()
                 }
             }
             webImage?.draw(in: webFrame)
-            toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
+            if toggleBackdrop.superview === view {
+                toggleBackdrop.drawHierarchy(in: toggleBackdrop.frame, afterScreenUpdates: false)
+            }
+            if toggleButton.superview === view {
+                toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
+            }
         }
-        return isCurrent() ? image : nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -743,7 +924,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         isPageReady = true
-        displayedProgress = nil
+        Logger.debug("Workspace", "pageMetrics phase=navigationFinished uptimeMs=\(Int(ProcessInfo.processInfo.systemUptime * 1000))")
         refreshProgress()
         if let session {
             pushState(session.displayedWorkspace.h5.state)
@@ -765,6 +946,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         captureRevision &+= 1
         isPageReady = false
+        resetWebProgress()
+        refreshProgress()
         self.webView?.invalidateTouchPolicy()
     }
 
@@ -774,6 +957,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         captureRevision &+= 1
         isPageReady = false
+        resetWebProgress()
+        refreshProgress()
         self.webView?.invalidateTouchPolicy()
 
         // 保留 WebView 接住触摸，防止进程退出后整页突然穿透到插槽视图。
@@ -823,6 +1008,28 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         return isBound(to: session) && workspace?.isEnabled == true && workspace?.hasVisibleSessionContent(session: session) == true
     }
 
+    private func receiveSheetPosition(_ body: [String: Any]) {
+        guard let slot = slotView as? any AppAgentWorkspaceSheetSlot,
+              body["binding"] as? String == slotChannel?.id,
+              let webView, Self.integer(body["epoch"]) == webView.touchPolicy.epoch else {
+            return
+        }
+        if body["detent"] is NSNull {
+            slot.workspaceSheetDidChange(nil)
+            return
+        }
+        guard let name = body["detent"] as? String,
+              let detent = AppAgentWorkspaceSheetPosition.Detent(rawValue: name),
+              let top = (body["top"] as? NSNumber)?.doubleValue,
+              let collapsed = (body["collapsedTop"] as? NSNumber)?.doubleValue,
+              top.isFinite, collapsed.isFinite, top >= 0, collapsed >= top,
+              collapsed <= Double(slot.view.bounds.height) + 1 else {
+            return
+        }
+        slot.workspaceSheetDidChange(.init(detent: detent, top: CGFloat(top), collapsedTop: CGFloat(collapsed),
+                                            changedByUser: body["changedByUser"] as? Bool ?? false))
+    }
+
     private var boundDescriptor: AppAgentWorkspaceSlot? {
         workspace?.workspaceSlots.first { descriptor in
             descriptor.name == slotName
@@ -830,6 +1037,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func performSlotCommand(_ body: [String: Any], callID: Int) {
+        if session?.isHistoryReadOnly == true {
+            deliverInvokeResult(callID: callID, output: .error("workspace history is read-only"))
+            return
+        }
         guard isWorkspaceActive, isPageReady, canHandleBridgeMessage(), host?.workspaceIsEnabled() == true,
               let binding = body["binding"] as? String, binding == slotChannel?.id,
               let slot = body["slot"] as? String, slot == slotName,
@@ -878,6 +1089,78 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 等待宿主回执的上限。超时后迟到的回执不能再切换界面。
     private static let pageActionTimeout: UInt64 = 12_000_000_000
 
+    // Web content can post messages directly. Only the native confirmation may run a proposal.
+    private func requestChanges(_ body: [String: Any]) {
+        guard let callID = Self.integer(body["callID"]) else {
+            return
+        }
+        guard !actionInFlight, let host = host as? any AppAgentWorkspaceChangeHost,
+              host.workspaceIsEnabled(), let owner = session, !owner.isHistoryReadOnly,
+              !SessionToolAccess.isReadOnly(owner), let document = schemeHandler?.documentID,
+              let name = body["tool"] as? String, let args = body["args"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(args),
+              let data = try? JSONSerialization.data(withJSONObject: args), data.count <= 16_384,
+              let params = try? JSONDecoder().decode(JSONValue.self, from: data),
+              presentedViewController == nil, viewIfLoaded?.window != nil else {
+            deliverInvokeResult(callID: callID, output: .error("change request unavailable"))
+            return
+        }
+        let revision = activationRevision
+        let proposal: AppAgentWorkspaceChange
+        do {
+            proposal = try host.prepareWorkspaceChange(name, params: params, session: owner)
+        } catch {
+            deliverInvokeResult(callID: callID, output: .error(error.localizedDescription))
+            return
+        }
+        actionInFlight = true
+        actionToken &+= 1
+        let token = actionToken
+        let current: AppAgentWorkspaceChange.IsCurrent = { [weak self, weak host, weak owner] in
+            guard let self, let owner, let host else {
+                return false
+            }
+            return !Task.isCancelled && self.actionInFlight && self.actionToken == token
+                && self.activationRevision == revision && self.isWorkspaceActive && self.isPageReady
+                && self.session === owner && self.host === host && self.schemeHandler?.documentID == document
+                && self.canHandleBridgeMessage() && host.workspaceIsEnabled() && !owner.isHistoryReadOnly
+                && !SessionToolAccess.isReadOnly(owner)
+        }
+        let finish: @MainActor (Tool.Output) -> Void = { [weak self] output in
+            guard let self, self.actionToken == token, self.actionInFlight else {
+                return
+            }
+            self.actionInFlight = false
+            self.cancelConfirmation = nil
+            if self.schemeHandler?.documentID == document {
+                self.deliverInvokeResult(callID: callID, output: output)
+            }
+        }
+        let alert = UIAlertController(title: proposal.title, message: proposal.details, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            finish(.error("cancelled"))
+        })
+        alert.addAction(UIAlertAction(title: "确认执行", style: .destructive) { [weak self] _ in
+            guard let self, current(), self.cancelConfirmation != nil else {
+                finish(.error("expired"))
+                return
+            }
+            self.cancelConfirmation = nil
+            Task { @MainActor in
+                guard current() else {
+                    finish(.error("expired"))
+                    return
+                }
+                finish(await proposal.apply(current))
+            }
+        })
+        cancelConfirmation = { [weak alert] in
+            alert?.dismiss(animated: false)
+            finish(.error("expired"))
+        }
+        present(alert, animated: true)
+    }
+
     /// invoke 等回执；send 不回 JS。需要让出界面的动作也等宿主受理，避免失败时露出宿主首页。
     private func handlePageAction(_ body: [String: Any], waitsForResult: Bool) {
         let callID = waitsForResult ? Self.integer(body["callID"]) : nil
@@ -892,6 +1175,14 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
 
+        guard let actionSession = session else {
+            reject("workspace session is gone")
+            return
+        }
+        guard !actionSession.isHistoryReadOnly else {
+            reject("workspace history is read-only")
+            return
+        }
         guard let name = body["tool"] as? String, let host,
               host.workspaceIsEnabled(), host.workspaceCanPerformPageAction(name) else {
             reject("\(kind) tool is not allowed on this page")
@@ -906,13 +1197,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let callLabel = callID.map(String.init) ?? "-"
         Logger.info("AppAgentWorkspace", "page \(kind) \(name) call=\(callLabel)")
-        guard let actionSession = session else {
-            reject("workspace session is gone")
-            return
-        }
         let documentID = schemeHandler?.documentID
         let revision = activationRevision
         let revealsHost = host.workspacePageActionHidesWorkspace(name)
+        let usesHostOpening = host.workspacePageActionUsesHostOpening(name)
         let tracksReceipt = waitsForResult || revealsHost
         if tracksReceipt && actionInFlight {
             reject("another page action is running")
@@ -952,7 +1240,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 return
             }
             Logger.info("AppAgentWorkspace", "page \(kind) \(name) accepted by host")
-            if revealsHost, canUpdateWorkspaceUI, host.workspacePageActionShouldRevealHostInterface(name, result: output) {
+            if revealsHost, !usesHostOpening, canUpdateWorkspaceUI, host.workspacePageActionShouldRevealHostInterface(name, result: output) {
                 workspace?.revealHostInterface(for: actionSession)
             }
         }
@@ -966,7 +1254,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             let output = await host.workspacePerformPageAction(name, params: params, session: actionSession)
             complete(output)
         }
-        if tracksReceipt {
+        if tracksReceipt, !usesHostOpening {
             timeoutTask = Task { @MainActor in
                 do {
                     try await Task.sleep(nanoseconds: Self.pageActionTimeout)
@@ -1064,13 +1352,24 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         // WebView 铺满本页，安全区与本页相同；直接读本页，布局回调里不必等子视图先更新。
         let insets = view.safeAreaInsets
+        var overlays = overlayState?.workspaceOverlays(in: webView) ?? []
+        if toggleButton.superview === view, !toggleButton.isHidden {
+            let rect = webView.convert(toggleButton.touchBounds, from: toggleButton).intersection(webView.bounds)
+            if !rect.isNull, !rect.isEmpty {
+                overlays.append([
+                    "kind": "workspaceToggle",
+                    "rect": ["x": rect.minX, "y": rect.minY, "width": rect.width, "height": rect.height]
+                ])
+            }
+        }
         return [
-            "version": 4,
+            "version": 6,
             "inputMode": overlayState?.isInputBarCollapsed == true ? "ball" : "expanded",
-            "overlays": overlayState?.workspaceOverlays(in: webView) ?? [],
+            "overlays": overlays,
             "epoch": webView.touchPolicy.epoch,
             "active": isWorkspaceActive,
             "hasSlot": webView.hasSlot,
+            "prefersViewportSheet": (slotView as? any AppAgentWorkspaceSheetSlot)?.prefersViewportSheet ?? false,
             "slot": slotName ?? "",
             "binding": slotChannel?.id ?? "",
             "commands": boundDescriptor?.commands ?? [:],
@@ -1087,6 +1386,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func releaseWebView() {
+        cancelConfirmation?()
         actionToken &+= 1
         actionInFlight = false
         guard let webView else {
@@ -1104,11 +1404,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.removeFromSuperview()
         self.webView = nil
         isPageReady = false
+        resetWebProgress()
     }
 
-    @objc private func collapseTapped() {
-        onCollapse?()
-    }
 }
 
 #endif

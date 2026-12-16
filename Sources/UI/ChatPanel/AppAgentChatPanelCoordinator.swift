@@ -59,6 +59,15 @@ final class AppAgentChatPanelCoordinator: NSObject {
     /// 程序化移动途中经过的档位不算停靠，只报移动的目标档。
     var onDetentSettled: ((AppAgentChatPanelDetent) -> Void)?
     var onMovementEnded: ((AppAgentChatReloadReason?) -> Void)?
+    var onDisplayHeightChanged: (() -> Void)?
+
+    var inputBarHandoffProgress: CGFloat {
+        let height = dragScrollView.displayHeight
+        guard let geometry, height > 0 else {
+            return currentDetent == .peek ? 1 : 0
+        }
+        return geometry.inputBarHandoffProgress(at: height)
+    }
     private var settledDetent: AppAgentChatPanelDetent?
 
     /// 正在进行的程序化移动：id 区分新旧请求，到达目标档、被拖动接管或动画结束时清掉。
@@ -251,6 +260,7 @@ final class AppAgentChatPanelCoordinator: NSObject {
                       details: "displayHeight=\(displayHeight)") {
             updatePanelPresentation(at: displayHeight)
         }
+        onDisplayHeightChanged?()
 
         let clampedDisplayHeight = geometry.clampedDisplayHeight(displayHeight)
         displayDetent = geometry.nearestDetent(
@@ -335,6 +345,15 @@ final class AppAgentChatPanelCoordinator: NSObject {
 // MARK: - BODragScrollBehaviorProvider
 
 extension AppAgentChatPanelCoordinator: BODragScrollBehaviorProvider {
+    func dragScrollView(
+        _ dragScrollView: BODragScrollView,
+        strategyFor gesture: UIGestureRecognizer,
+        otherGesture: UIGestureRecognizer
+    ) -> BODragScrollGestureStrategy? {
+        // 和小球一样，先成立的拖动或长按接管这次触摸。
+        otherGesture is AppAgentQuickActionsPressGestureRecognizer ? .systemDefault : nil
+    }
+
     func dragScrollView(
         _ dragScrollView: BODragScrollView,
         sizeFor panelView: UIView,

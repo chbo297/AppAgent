@@ -249,6 +249,13 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertFalse(SystemPrompt.joinedText(chatOnly).contains(presentation))
     }
 
+    func testWorkspaceReadCanAccompanyIndependentLookups() {
+        let tool = AppAgentWorkspaceTool()
+        XCTAssertTrue(tool.description.contains("independent lookups"))
+        XCTAssertEqual(tool.safetyLevel(for: ["op": .string("read")]), .safe)
+        XCTAssertEqual(tool.safetyLevel(for: ["op": .string("write")]), .moderate)
+    }
+
     func testSessionToolPromptsDescribeOnDemandHistoryAndArchiveOnlyDeletion() throws {
         let prompts = AIAgentProfile.defaultBuiltInToolPrompts
         let session = try XCTUnwrap(prompts["session"])

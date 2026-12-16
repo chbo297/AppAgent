@@ -107,7 +107,7 @@ final class SessionWorkspaceTests: XCTestCase {
             }
         }
         // Revisit A while C still has another host tool to run.
-        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertTrue(session.selectWorkspacePresentation(turnID: first, runID: a))
         try AIAgentTurnRecord.$executingRunID.withValue(c) {
             XCTAssertEqual(session.workspace.shownSlot, "canvas")
             try session.updateSlotState(["zoom": "3"], slot: "canvas")
@@ -119,8 +119,13 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
         XCTAssertEqual(session.workspace.slots["canvas"]?.state["zoom"], "3")
-        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
-        XCTAssertTrue(session.toggleWorkspacePresentation(turnID: first, runID: a))
+        let dock = SessionWorkspace.TogglePosition(edge: .right, fraction: 0.25)
+        try session.updateWorkspace { workspace in
+            workspace.isShown = false
+            workspace.togglePosition = dock
+        }
+        XCTAssertTrue(session.selectWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertTrue(session.selectWorkspacePresentation(turnID: first, runID: a))
         XCTAssertFalse(session.workspace.isShown)
         try await owner.sessionManager.saveSession(session)
         let restarted = agent(storage)
@@ -128,9 +133,11 @@ final class SessionWorkspaceTests: XCTestCase {
         let restored = try XCTUnwrap(restarted.session(id: session.id))
         XCTAssertEqual(restored.selectedWorkspaceRunID, a)
         XCTAssertFalse(restored.workspace.isShown)
-        XCTAssertTrue(restored.toggleWorkspacePresentation(turnID: first, runID: a))
+        XCTAssertTrue(restored.selectWorkspacePresentation(turnID: first, runID: a))
         XCTAssertEqual(restored.workspace.h5.files["index.html"], "<main>A</main>")
-        XCTAssertTrue(restored.toggleWorkspacePresentation(turnID: third, runID: c))
+        XCTAssertTrue(restored.selectWorkspacePresentation(turnID: third, runID: c))
+        XCTAssertFalse(restored.workspace.isShown)
+        XCTAssertEqual(restored.workspace.togglePosition, dock)
         XCTAssertEqual(restored.workspace.slots["canvas"]?.content["shape"], "circle")
         XCTAssertThrowsError(try restored.withWorkspaceBinding(a) {
             try restored.updateSlotState(["zoom": "stale"], slot: "canvas")
@@ -212,6 +219,93 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         XCTAssertEqual(session.workspace.h5.files["index.html"], "first")
         XCTAssertEqual(session.workspace.h5.state, ["rows": "[]", "filter": "all"])
+    }
+
+    @MainActor
+    func testAtomicWorkspaceEditsAndVerificationReceipt() async throws {
+        let session = AISession(id: "batch-edits")
+        let tool = AppAgentWorkspaceTool()
+        let previous = AppAgentWorkspaceTool.verifyInteractions
+        defer {
+            AppAgentWorkspaceTool.verifyInteractions = previous
+        }
+        let original = "start middle end"
+        _ = try await tool.execute(arguments: [
+            "op": .string("write"), "files": .object(["index.html": .string(original)])
+        ], session: session)
+        let first: JSONValue = .object(["old": .string("start"), "new": .string("middle")])
+        let ambiguous: JSONValue = .object(["old": .string("middle"), "new": .string("x")])
+        var args: [String: JSONValue] = ["op": .string("edit"), "edits": .array([first, ambiguous])]
+        guard case .error = try await tool.execute(arguments: args, session: session) else {
+            return XCTFail("Ambiguous batch accepted")
+        }
+        XCTAssertEqual(session.workspace.h5.files["index.html"], original)
+        let second: JSONValue = .object(["old": .string("middle end"), "new": .string("finish")])
+        args["edits"] = .array([first, second])
+        args["steps"] = .array([.object(["action": .string("assert")])])
+        AppAgentWorkspaceTool.verifyInteractions = { current, _ in
+            XCTAssertEqual(current.workspace.h5.files["index.html"], "middle finish")
+            return .object(["passed": .bool(false)])
+        }
+        guard case .json(let result) = try await tool.execute(arguments: args, session: session) else {
+            return XCTFail("Expected verification receipt")
+        }
+        XCTAssertEqual(result.objectValue?["saved"], .bool(true))
+        XCTAssertEqual(result.objectValue?["verification"]?.objectValue?["passed"], .bool(false))
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "middle finish")
+    }
+
+    func testWriteSelectsRegisteredSlotAtomicallyWithoutForcingPresentation() async throws {
+        let session = AISession(id: "select-slot")
+        let tool = AppAgentWorkspaceTool(slots: [.init(name: "canvas", summary: "Drawing")])
+        try session.updateWorkspace { data in
+            data.h5.isShown = false
+            data.slots["chart"] = .init(isShown: true)
+            data.slots["canvas"] = .init(content: ["id": "saved"])
+        }
+        let prior = session.workspace
+        var args: [String: JSONValue] = [
+            "op": .string("write"), "files": .object(["index.html": .string("panel")]),
+            "target": .string("unknown")
+        ]
+        guard case .error = try await tool.execute(arguments: args, session: session) else {
+            return XCTFail("Unregistered slot accepted")
+        }
+        XCTAssertEqual(prior, session.workspace)
+        args["target"] = .string("canvas")
+        guard case .json(let receipt) = try await tool.execute(arguments: args, session: session) else {
+            return XCTFail("Missing slot receipt")
+        }
+        XCTAssertEqual(receipt.objectValue?["selectedSlot"], .string("canvas"))
+        XCTAssertNotNil(receipt.objectValue?["display"])
+        XCTAssertTrue(session.workspace.h5.isShown)
+        XCTAssertEqual(session.workspace.shownSlot, "canvas")
+        XCTAssertEqual(session.workspace.slots["canvas"]?.content["id"], "saved")
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "panel")
+    }
+
+    func testReadWorkspaceFilePagesLosslessly() async throws {
+        let session = AISession(id: "paged-workspace")
+        let tool = AppAgentWorkspaceTool()
+        let text = String(repeating: "字⚙️/\n", count: 6000)
+        _ = try await tool.execute(arguments: [
+            "op": .string("write"), "files": .object(["index.html": .string(text)])
+        ], session: session)
+        var args: [String: JSONValue] = ["op": .string("read"), "path": .string("index.html")]
+        var combined = ""
+        for _ in 0..<6 {
+            guard case .json(let page) = try await tool.execute(arguments: args, session: session) else {
+                return XCTFail("Cannot read page")
+            }
+            XCTAssertLessThan(try JSONEncoder().encode(page).count, 32768)
+            combined += try XCTUnwrap(page.objectValue?["text"]?.stringValue)
+            guard let offset = page.objectValue?["nextOffset"] else {
+                break
+            }
+            args["offset"] = offset
+        }
+        XCTAssertEqual(combined, text)
     }
 
     @MainActor
@@ -375,6 +469,19 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.slots.isEmpty)
         XCTAssertEqual(session.workspace.h5.files, ["index.html": "ok"])
         XCTAssertTrue(session.workspace.h5.state.isEmpty)
+    }
+
+    func testSelectionGuideRequiresBidirectionalSlotAndAppearsOnce() throws {
+        let readOnly = AppAgentWorkspaceSlot(name: "feed", summary: "Feed", events: ["change": "id"])
+        let first = AppAgentWorkspaceSlot(name: "one", summary: "One", commands: ["pick": "id"], events: ["tap": "id"])
+        let second = AppAgentWorkspaceSlot(name: "two", summary: "Two", commands: ["pick": "id"], events: ["tap": "id"])
+        let hint = "link selection both ways"
+        let passive = try XCTUnwrap(AppAgentWorkspaceTool(slots: [readOnly]).usageGuide)
+        XCTAssertFalse(passive.contains(hint))
+        let active = AppAgentWorkspaceTool(slots: [first, second])
+        XCTAssertFalse(active.description.contains(hint))
+        let guide = try XCTUnwrap(active.usageGuide)
+        XCTAssertEqual(guide.components(separatedBy: hint).count, 2)
     }
 
     func testHiddenH5WithoutShownSlotHasNoContent() {

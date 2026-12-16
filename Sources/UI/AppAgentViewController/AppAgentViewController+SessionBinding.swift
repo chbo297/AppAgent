@@ -480,14 +480,14 @@ extension AppAgentViewController {
         }
     }
 
-    /// 工作区直接从会话读取进度。隐藏的消息列表在重新显示时按版本刷新。
+    /// 完全收起的消息列表在重新展开时按会话版本刷新。工作区进度直接读取会话，无需排版隐藏的消息。
     private func deferChatUpdatesIfNeeded() -> Bool {
-        if chatPanelContainer.isHidden {
-            workspace?.scheduleProgressRefresh()
-            return true
+        guard !inputBar.isCollapsed,
+              chatPanelCoordinator.isFullyCollapsed || chatPanelCoordinator.pendingMessageRefresh else {
+            return false
         }
-        return !inputBar.isCollapsed
-            && (chatPanelCoordinator.isFullyCollapsed || chatPanelCoordinator.pendingMessageRefresh)
+        workspace?.scheduleProgressRefresh()
+        return true
     }
 
     func handleUIStateChange(key: String) {

@@ -12,17 +12,19 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     private var deadline: Task<Void, Never>?
     private var started = false
     private var checkingActions = false
+    private var nativeActions: Set<String> = []
     private var skippedDuringLoad: Set<String> = []
 
-    static func run(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue]) async throws -> JSONValue {
+    static func run(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue],
+                    scripts: [String] = []) async throws -> JSONValue {
         guard workspace.h5.isShown, !(workspace.h5.files["index.html"] ?? "").isEmpty else {
             throw AppAgentWorkspaceH5Error.invalid("verify needs a visible H5 page")
         }
-        let verifier = try AppAgentWorkspaceVerifier(workspace: workspace, layout: layout, steps: steps)
+        let verifier = try AppAgentWorkspaceVerifier(workspace: workspace, layout: layout, steps: steps, scripts: scripts)
         return try await verifier.replay()
     }
 
-    private init(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue]) throws {
+    private init(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue], scripts: [String]) throws {
         let content = try AppAgentWorkspaceH5Content(workspace: workspace, fallbackTitle: "")
         handler = AppAgentWorkspaceSchemeHandler(content: content)
         let configuration = WKWebViewConfiguration()
@@ -32,6 +34,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         configuration.userContentController.addUserScript(WKUserScript(
             source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        for source in scripts {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         guard let width = layout["width"] as? NSNumber, let height = layout["height"] as? NSNumber,
               width.doubleValue > 0, height.doubleValue > 0 else {
             throw AppAgentWorkspaceH5Error.invalid("Workspace viewport unavailable")
@@ -94,15 +100,18 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             return
         }
         switch type {
-        case "invoke", "send", "slotCommand", "switchView", "setDisplayState":
+        case "verificationSteps":
+            checkingActions = true
+        case "invoke", "send", "requestChanges", "slotCommand", "switchView", "setDisplayState":
             if checkingActions {
-                finish(.failure(AppAgentWorkspaceH5Error.invalid("Native action (\(type)) was not executed; verify on device")))
+                nativeActions.insert(type)
             } else {
                 skippedDuringLoad.insert(type)
-                if let callID = body["callID"] as? Int {
-                    web.callAsyncJavaScript("window.__appAgentInvokeResult(id, {ok:false, error:'Verification copy'})",
-                                            arguments: ["id": callID], in: nil, in: .page, completionHandler: nil)
-                }
+            }
+            if let callID = body["callID"] as? Int {
+                web.callAsyncJavaScript("window.__appAgentInvokeResult(id, {"
+                                        + "ok:false, error:'Verification copy'})",
+                                        arguments: ["id": callID], in: nil, in: .page, completionHandler: nil)
             }
         case "error":
             finish(.failure(AppAgentWorkspaceH5Error.invalid(body["message"] as? String ?? "Page script error")))
@@ -124,12 +133,16 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        checkingActions = true
         web.callAsyncJavaScript(Self.replayScript, arguments: arguments, in: nil, in: .page) { result in
             self.finish(Result {
                 let raw = try result.get()
                 let data = try JSONSerialization.data(withJSONObject: raw)
                 var report = try JSONDecoder().decode([String: JSONValue].self, from: data)
+                // 只报告尝试过的调用类型。即使页面乐观更新成功，也不能据此判定原生交互通过。
+                if !self.nativeActions.isEmpty {
+                    report["passed"] = .bool(false)
+                    report["requiresDevice"] = .array(self.nativeActions.sorted().map(JSONValue.string))
+                }
                 if !self.skippedDuringLoad.isEmpty {
                     report["skippedNativeDuringLoad"] = .array(self.skippedDuringLoad.sorted().map(JSONValue.string))
                 }
@@ -148,7 +161,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             const matches = document.querySelectorAll(selector);
             if (matches.length > 1) {
-                throw Error("Ambiguous selector: " + selector);
+                throw Error(matches.length + " matches for " + selector + ". Use a unique selector or observe with an equals array.");
             }
             return matches[0];
         }
@@ -192,7 +205,17 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             };
         }
         function read(step) {
-            const node = select(step.observe ?? step.target);
+            const selector = step.observe ?? step.target;
+            if (Array.isArray(step.equals)) {
+                const nodes = document.querySelectorAll(selector);
+                if (nodes.length > 32) {
+                    throw Error("Narrow observation to at most 32 elements");
+                }
+                return Array.from(nodes, node => property(node, step));
+            }
+            return property(select(selector), step);
+        }
+        function property(node, step) {
             if (step.property === "visible") {
                 return visiblePoint(node) !== null;
             }
@@ -201,6 +224,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             switch (step.property) {
             case "text": return node.innerText?.trim().slice(0, 512) ?? null;
+            case "valid": return node.validity?.valid ?? null;
             case "height": return Math.round(node.getBoundingClientRect().height);
             case "value": case "checked": case "open": return node[step.property] ?? null;
             case "aria-selected": case "aria-expanded": return node.getAttribute(step.property);
@@ -209,9 +233,19 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         function act(step) {
             const node = select(step.target);
+            if (!node) {
+                throw Error("Target missing");
+            }
+            if (step.action === "scroll") {
+                node.scrollIntoView({
+                    block:"center", inline:"nearest", behavior:"instant"
+                });
+                return;
+            }
             const point = visiblePoint(node);
             if (!point) {
-                throw Error("Target missing or outside viewport");
+                const hidden = !node.getClientRects().length || getComputedStyle(node).visibility !== "visible";
+                throw Error(hidden ? "Target hidden" : "Target clipped or outside viewport. Scroll first.");
             }
             const x = point.x;
             const y = point.y;
@@ -233,13 +267,17 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 pointer("pointerup", y);
                 hit.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, clientX: x, clientY: y}));
                 return;
-            case "input":
+            case "type": case "input":
                 if (!node.matches("input,textarea") || node.readOnly || typeof step.value !== "string") {
                     throw Error("Editable input and value required");
                 }
                 node.value = step.value;
                 node.dispatchEvent(new Event("input", {bubbles: true}));
-                node.dispatchEvent(new Event("change", {bubbles: true}));
+                if (step.action === "input") {
+                    node.dispatchEvent(new Event("change", {
+                        bubbles: true
+                    }));
+                }
                 return;
             case "dragUp": case "dragDown":
                 const end = Math.max(1, Math.min(innerHeight - 1, y + (step.action === "dragUp" ? -80 : 80)));
@@ -255,11 +293,14 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
         }
         function matches(step, before, after) {
-            if (after === null || before === after) {
+            if (after === null) {
                 return false;
             }
             if ("equals" in step) {
-                return after === step.equals;
+                return JSON.stringify(after) === JSON.stringify(step.equals);
+            }
+            if (before === after) {
+                return false;
             }
             if (step.change === "different") {
                 return true;
@@ -269,10 +310,26 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             return step.change === "increase" ? after > before : after < before;
         }
-        for (const step of steps) {
-            const result = {step: results.length + 1, passed: false};
+        // 等布局引发的初始化读取结束，再按消息顺序划分用户操作。
+        await pause(40);
+        window.webkit.messageHandlers.\(AppAgentWorkspaceBridgeScript.messageHandlerName).postMessage({type:"verificationSteps"});
+        for (let i = 0; i < steps.length; i++) {
+            let step = steps[i];
+            const result = {
+                step: i + 1, passed: false
+            };
             results.push(result);
             try {
+                // 操作和紧随其后的断言共用一次观察，不能把没有检查的操作当成通过。
+                const next = steps[i + 1];
+                if (step.action !== "assert" && !("equals" in step) && !("change" in step)
+                    && next?.action === "assert" && "equals" in next && !("change" in next)) {
+                    step = {
+                        ...step, observe:next.observe ?? next.target, property:next.property, equals:next.equals
+                    };
+                    i++;
+                    result.assertStep = i + 1;
+                }
                 if (("equals" in step) === ("change" in step)
                     || ("change" in step && !["increase", "decrease", "different"].includes(step.change))) {
                     throw Error("Choose one expected value or change");
@@ -283,21 +340,34 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                         throw Error("assert requires equals");
                     }
                     result.after = result.before;
-                    result.passed = result.after !== null && result.after === step.equals;
+                    result.passed = matches(step, result.before, result.after);
                     if (!result.passed) {
                         throw Error("Expected state was not observed");
                     }
                     continue;
                 }
+                const field = step.action === "input" || step.action === "type" ? select(step.target) : null;
+                const priorInput = field?.value;
                 act(step);
                 const until = Date.now() + 850;
                 do {
                     await pause(40);
                     result.after = read(step);
-                    result.passed = matches(step, result.before, result.after);
+                    result.changed = JSON.stringify(result.before) !== JSON.stringify(result.after);
+                    result.passed = matches(step, result.before, result.after)
+                        && (result.changed || (field && field.value !== priorInput) || step.action === "scroll");
                 } while (!result.passed && Date.now() < until);
                 if (!result.passed) {
-                    result.error = "Expected transition was not observed";
+                    result.error = !result.changed && matches(step, result.before, result.after)
+                        ? "Already matched before action. Observe a change or use assert."
+                        : "Expected value or change not observed";
+                }
+                if (field && field.value !== step.value) {
+                    result.value = field.value;
+                    result.valid = field.validity.valid;
+                    if (!result.passed && step.action === "input") {
+                        result.error += ". Input committed. Use type for the pre-commit value.";
+                    }
                 }
             } catch (error) {
                 result.error = String(error).slice(0, 256);

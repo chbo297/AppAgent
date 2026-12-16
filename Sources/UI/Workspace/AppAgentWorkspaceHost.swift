@@ -45,6 +45,10 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 页面撤下：回写仍针对原 Session，随后解除绑定。之后可能 bind 别的会话。
     func unbind()
 
+    /// The mounted page can receive interaction. Release display-only subscriptions when false.
+    /// A slot can remain bound while the app is inactive.
+    func workspaceActivityDidChange(isActive: Bool)
+
     /// 不再使用（功能关闭、内存告警）：释放视图占用的资源。
     func dispose()
 
@@ -57,11 +61,50 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     func snapshotImage() -> UIImage?
 }
 
+/// A bottom panel's committed position in the slot's view coordinates.
+public struct AppAgentWorkspaceSheetPosition: Sendable {
+    public enum Detent: String, Sendable {
+        case collapsed, half, full
+    }
+
+    public let detent: Detent
+    public let top: CGFloat
+    public let collapsedTop: CGFloat
+    public let changedByUser: Bool
+}
+
+/// Optional preference and layout callback for slots displayed under a Workspace bottom panel.
+@MainActor
+public protocol AppAgentWorkspaceSheetSlot: AppAgentWorkspaceSlotView {
+    /// Apply the viewport-sized defaults to the document's first standard bottom panel.
+    var prefersViewportSheet: Bool {
+        get
+    }
+
+    /// The previous document's panel geometry stops applying when a new document is mounted.
+    func workspaceSheetLayoutWillChange()
+
+    /// Called on initial layout, geometry changes, and once per committed user transition.
+    /// nil indicates that there is no viewport-sized panel.
+    func workspaceSheetDidChange(_ position: AppAgentWorkspaceSheetPosition?)
+}
+
+public extension AppAgentWorkspaceSheetSlot {
+    func workspaceSheetLayoutWillChange() {
+    }
+}
+
 /// One channel per mounted slot binding. A retained channel becomes inert on detach.
 @MainActor
 public final class AppAgentWorkspaceSlotChannel {
     let id = UUID().uuidString
     var receive: ((String, JSONValue, HostEvent?) -> Void)?
+    var estimateHalfTop: (() -> CGFloat?)?
+
+    /// 标准半屏面板的预计顶边（插槽坐标）。仅用于提前准备，实际位置以面板布局回执为准。
+    public var estimatedHalfSheetTop: CGFloat? {
+        estimateHalfTop?()
+    }
 
     public func emit(_ name: String, payload: JSONValue, modelEvent: HostEvent? = nil) {
         receive?(name, payload, modelEvent)
@@ -75,6 +118,29 @@ public protocol AppAgentWorkspaceInteractiveSlot: AppAgentWorkspaceSlotView {
     func handleCommand(_ name: String, arguments: [String: JSONValue]) throws -> JSONValue
 }
 
+/// A native review of an immutable proposal. The host resolves all labels and effects from
+/// authoritative data. Check isCurrent and business preconditions before each write.
+@MainActor
+public struct AppAgentWorkspaceChange {
+    public typealias IsCurrent = @MainActor () -> Bool
+    public typealias Apply = @MainActor (@escaping IsCurrent) async -> Tool.Output
+    public let title: String
+    public let details: String
+    let apply: Apply
+
+    public init(title: String, details: String, apply: @escaping Apply) {
+        self.title = title
+        self.details = details
+        self.apply = apply
+    }
+}
+
+/// Opt-in only. This path is independent of the invoke/send allowlist. Preparation is read-only.
+@MainActor
+public protocol AppAgentWorkspaceChangeHost: AppAgentWorkspaceHost {
+    func prepareWorkspaceChange(_ name: String, params: JSONValue, session: AISession) throws -> AppAgentWorkspaceChange
+}
+
 /// 可选扩展接入点：`ui.workspace.configure(host: host)`；nil 移除扩展，纯 H5 不要求实现此协议。
 @MainActor
 public protocol AppAgentWorkspaceHost: AnyObject {
@@ -82,6 +148,12 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// 宿主扩展当前是否开启（默认 true）。关闭只停用插槽/页面动作，不关闭 SDK 的 H5 工作区。
     /// 开关变化后再调 `configure(host:)`，不会创建视图；下一次 UI 刷新按新配置展示。
     func workspaceIsEnabled() -> Bool
+
+    /// Optional user-facing title for an in-flight tool in the Workspace progress card.
+    func workspaceProgressTitle(for call: AIAgentMessage.ToolCall) -> String?
+
+    /// Bundled host UI code for the Workspace main document, after the Workspace bridge is installed.
+    func workspaceDocumentScripts() -> [String]
 
     /// Named runtime images for HTML img elements; the host resolves only its own published names.
     func workspacePNG(named name: String) async -> Data?
@@ -105,6 +177,10 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// 该动作的实际回执是否要求让出屏幕。可用于区分开页、仅列举入口和待选择等结果。
     func workspacePageActionShouldRevealHostInterface(_ name: String, result: Tool.Output) -> Bool
 
+    /// This action uses withHostPageOpening and has a bounded timeout in the host.
+    /// The H5 bridge only delivers its result to the originating document.
+    func workspacePageActionUsesHostOpening(_ name: String) -> Bool
+
     /// 执行页面调用的宿主动作。`invoke` 时结果原样回给页面（12 秒内）；`send` 时结果丢弃。
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output
 
@@ -114,6 +190,9 @@ public protocol AppAgentWorkspaceHost: AnyObject {
 
 /// 不关心安全区的插槽视图（纯背景）不必实现；普通 UIKit 内容的插槽不必提供截图。
 public extension AppAgentWorkspaceSlotView {
+
+    func workspaceActivityDidChange(isActive: Bool) {
+    }
 
     func saveInteractionState() -> [String: String]? {
         nil
@@ -129,6 +208,14 @@ public extension AppAgentWorkspaceSlotView {
 
 /// 只要纯 H5 页面的宿主不必实现插槽和页面动作。
 public extension AppAgentWorkspaceHost {
+
+    func workspaceProgressTitle(for call: AIAgentMessage.ToolCall) -> String? {
+        nil
+    }
+
+    func workspaceDocumentScripts() -> [String] {
+        []
+    }
 
     func workspacePNG(named name: String) async -> Data? {
         nil
@@ -156,6 +243,10 @@ public extension AppAgentWorkspaceHost {
 
     func workspacePageActionShouldRevealHostInterface(_ name: String, result: Tool.Output) -> Bool {
         true
+    }
+
+    func workspacePageActionUsesHostOpening(_ name: String) -> Bool {
+        false
     }
 
     func workspacePerformPageAction(_ name: String, params: JSONValue, session: AISession) async -> Tool.Output {

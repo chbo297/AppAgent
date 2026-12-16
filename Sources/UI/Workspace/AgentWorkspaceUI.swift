@@ -13,6 +13,7 @@
 //
 
 #if canImport(UIKit)
+import BOUIKit
 import UIKit
 
 /// 不持有 UI 的观察 token；不可变包装允许在非隔离 deinit 中安全移除 Foundation 观察者。
@@ -77,6 +78,16 @@ public final class AgentWorkspaceUI: NSObject {
     private var configuredExtensionsEnabled: Bool?
     private var isRendering = false
     private var isTornDown = false
+    private var openingHostPageBindingID: UUID?
+    private weak var toggleMovementSnapshot: UIView?
+
+    private static let revealDuration: TimeInterval = 0.34
+
+    private struct ToggleOrigin {
+        let frame: CGRect
+        let snapshot: UIView
+        var reveal: AppAgentWorkspaceContainerVC.Reveal?
+    }
 
     /// SDK 工作区自身的 UI 开关，默认开启。关闭只释放展示资源，不阻止 Session 数据读写。
     public var isEnabled = true {
@@ -109,9 +120,6 @@ public final class AgentWorkspaceUI: NSObject {
 
     private var isObserving = false
 
-    /// 上一次报给对话界面的工作区展开状态；变了才让对话界面同步会话的绑定状态。
-    private var reportedExpanded = false
-
     private static let accessibilityName = "工作区页面"
 
     init(chatViewController: AppAgentViewController) {
@@ -128,21 +136,23 @@ public final class AgentWorkspaceUI: NSObject {
                 throw AppAgentWorkspaceH5Error.invalid("Verification needs this session’s visible H5 layout. Use workspace(op: switch_view, target: workspace, trigger: now), then retry verify.")
             }
             let snapshot = session.workspace
-            let report = try await AppAgentWorkspaceVerifier.run(workspace: snapshot, layout: layout, steps: steps)
+            let scripts = page.host?.workspaceDocumentScripts() ?? []
+            let report = try await AppAgentWorkspaceVerifier.run(workspace: snapshot, layout: layout,
+                                                                 steps: steps, scripts: scripts)
             guard session.workspace == snapshot else {
                 throw AppAgentWorkspaceH5Error.invalid("Workspace changed during verification; rerun on the latest page")
             }
             return report
         }
-        AppAgentWorkspaceTool.switchView = { target, session in
+        AppAgentWorkspaceTool.switchView = { target, session, fullscreen in
             guard session.isEditingDisplayedWorkspace, let ui = AgentUI.foreground else {
                 throw AppAgentViewSwitchError.notForeground
             }
-            try ui.switchView(to: target, for: session)
+            try ui.switchView(to: target, for: session, fullscreen: fullscreen)
         }
         // screenshot target=workspace 同理：只截正在前台的那个会话的工作区。
-        ScreenshotTool.prepareWorkspaceCapture = { session in
-            AgentWorkspaceUI.active?.prepareCapture(session: session)
+        ScreenshotTool.workspaceCapturer = { session, maxPixelWidth in
+            await AgentWorkspaceUI.active?.captureImage(session: session, maxPixelWidth: maxPixelWidth)
         }
         chatViewController.workspace = self
         chatViewController.onWorkspaceTapped = { [weak self] in
@@ -245,14 +255,16 @@ public final class AgentWorkspaceUI: NSObject {
 
     // MARK: - 给宿主和工具用的前台信息
 
-    /// 当前会话的工作区处于展开状态：会话要显示工作区、有可显示的内容、工作区功能开着。
-    /// 只看会话数据和开关，不看对话面板是否收成小球；界面隐藏时表示下次显示时的样子。
-    /// 用户点收起按钮、顶栏开关或模型 `workspace hide` 才会变成 false。
-    var isExpanded: Bool {
+    /// 收球后保留当前会话已经展示的页面。新页面的展示时机由输入栏状态或显式全屏请求决定。
+    func shouldPresent(allowingNewPage: Bool) -> Bool {
         guard !isTornDown, isEnabled, let session = currentSession() else {
             return false
         }
-        return session.displayedWorkspace.isShown && hasDisplayableContent(session.displayedWorkspace)
+        let data = session.displayedWorkspace
+        guard data.isShown, hasDisplayableContent(data) else {
+            return false
+        }
+        return allowingNewPage || (isWorkspaceOnScreen && container?.currentChild?.belongs(to: session) == true)
     }
 
     /// Host preflight for an action that may wait for its scene. Includes the floating ball
@@ -297,6 +309,14 @@ public final class AgentWorkspaceUI: NSObject {
         return page.slotView
     }
 
+    /// 提前创建可复用的宿主插槽。挂载和显隐仍由会话的 Workspace 决定。
+    public func prepareSlotView(named name: String, forSession sessionId: String) throws -> (any AppAgentWorkspaceSlotView)? {
+        guard isEnabled, canAffectHostUI(sessionId: sessionId) else {
+            return nil
+        }
+        return try sharedSlotView(named: name)
+    }
+
     /// 当前显示页面的运行情况（触摸分配、加载失败、脚本报错）；该会话的页面不在前台时为 nil。
     func liveReport(sessionId: String) -> JSONValue? {
         guard hasVisibleSessionContent(sessionId: sessionId), isShowing(pageId: sessionId),
@@ -319,23 +339,19 @@ public final class AgentWorkspaceUI: NSObject {
         return liveReport(sessionId: session.id)
     }
 
-    private func prepareCapture(session: AISession) -> ScreenshotTool.WorkspaceCapture? {
-        guard let page else {
+    private func captureImage(session: AISession, maxPixelWidth: CGFloat) async -> UIImage? {
+        guard Self.active === self, !isRendering,
+              let controller = chatViewController, controller.allowsUIUpdates,
+              currentSession() === session, controller.uiBinding.isWorkspaceVisible,
+              UIApplication.shared.applicationState == .active, session.isEditingDisplayedWorkspace,
+              let container, container.viewIfLoaded?.isHidden == false, let page = container.currentChild else {
             return nil
         }
-        return page.prepareCapture { [weak self, weak page] in
-            guard let self, let page, self.presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true else {
-                return false
-            }
-            return !self.isRendering && self.page === page && self.container?.currentChild === page
-                && self.isWorkspaceOnScreen && self.currentSession() === session
-                && UIApplication.shared.applicationState == .active && session.isEditingDisplayedWorkspace
-                && page.isBound(to: session)
-        }
+        return await page.captureImage(for: session, maxPixelWidth: maxPixelWidth)
     }
 
     private func isShowing(pageId: String) -> Bool {
-        Self.active === self && isExpanded && isWorkspaceOnScreen && page?.pageId == pageId
+        Self.active === self && page?.pageId == pageId && shouldPresent(allowingNewPage: false)
     }
 
     /// 当前显示的 AgentUI 持有这个会话时返回绑定。App 暂时失活仍保留页面。
@@ -370,15 +386,29 @@ public final class AgentWorkspaceUI: NSObject {
             return
         }
         page?.updateOverlayLayout(state)
-        if state.reason == .chatPanelHeightPan {
+        switch state.reason {
+        case .chatPanelHeightPan:
+            followChatPanelToggle()
             return
+        case .attachmentPanel, .collapsedMoveResolution:
+            return
+        default:
+            break
         }
         // 界面显隐、旋转等变化统一按当前状态重新对齐。
         render()
     }
 
     var isBrowsingWorkspace: Bool {
-        chatViewController?.chatPanelContainer.isHidden == true && isWorkspaceOnScreen
+        guard isWorkspaceOnScreen, let controller = chatViewController else {
+            return false
+        }
+        return controller.isChatPanelYieldingToWorkspace || controller.inputBar.isCollapsed
+            || controller.chatPanelCoordinator.currentDetent == .peek
+    }
+
+    func prepareProgressForBrowsing() {
+        container?.currentChild?.prepareProgressForBrowsing()
     }
 
     func scheduleProgressRefresh() {
@@ -387,17 +417,35 @@ public final class AgentWorkspaceUI: NSObject {
 
     func progress(for session: AISession, runID: UUID) -> AppAgentWorkspaceProgress? {
         guard chatViewController?.currentSession === session, session.selectedWorkspaceRunID == runID,
-              let record = session.turnRecord(turnID: session.currentTurnID),
-              record.runID == runID, !record.isFinished else {
+              !session.workspaceResultIsReady(runID: runID),
+              let record = session.turnRecord(turnID: session.currentTurnID), record.runID == runID,
+              !record.isFinished, record.stage != .finished else {
             return nil
         }
-        var activity = AppAgentActivityTimeline(startedAt: record.startedAt)
-        if let live = session.uiState.runActivity, live.runID == runID,
-           live.turnID == record.turnID, live.startedAt == record.startedAt {
-            activity = AppAgentActivityTimeline(activity: live)
+        let call = record.stage == .tooling ? runningTool(for: session, runID: runID) : nil
+        let title = call.map { call in
+            host?.workspaceProgressTitle(for: call) ?? "正在执行 \(call.name)…"
         }
-        ChatMessageAssembler.apply(record, to: &activity)
-        return AppAgentWorkspaceProgress(activity: activity, text: session.uiState.streamingText)
+        let text = record.stage == .streaming ? session.uiState.currentAttemptTextExcerpt(runID: runID) : ""
+        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title)
+    }
+
+    private func runningTool(for session: AISession, runID: UUID) -> AIAgentMessage.ToolCall? {
+        guard let activity = session.uiState.runActivity, activity.runID == runID else {
+            return nil
+        }
+        var returned: Set<String> = []
+        for event in activity.events.reversed() {
+            switch event.value {
+            case .toolCompleted(let id, _), .toolFailed(let id, _, _):
+                returned.insert(id)
+            case .toolStarted(let call) where !returned.contains(call.id):
+                return call
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     func chatViewControllerDidHidePanel(_ sender: AppAgentViewController) {
@@ -446,56 +494,54 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 让界面和数据对齐：显示当前会话的工作区（如果它要显示）。
     @discardableResult
-    private func render(requestedBy request: SessionUIOperationBinding? = nil) -> Bool {
+    private func render(requestedBy request: SessionUIOperationBinding? = nil, from origin: ToggleOrigin? = nil) -> Bool {
         guard !isTornDown, !isRendering else {
             return false
         }
-        if let request, !request.isCurrent || Task.isCancelled {
+        if let request, (!request.isCurrent || Task.isCancelled) {
             return false
         }
         isRendering = true
+        var toggleOrigin = origin
         defer {
-            updateAccessory()
-            reportExpansionIfChanged()
+            updateAccessory(toggleOrigin: toggleOrigin)
+            chatViewController?.reportWorkspaceExpansionIfChanged()
             isRendering = false
         }
-        // 整体展示状态与会话开关共同决定工作区是否可见。
-        let expanded = isExpanded
-        let selected = currentSession()
-        let presentation = selected.flatMap { presentationBinding(sessionId: $0.id) }
-        if let request, !request.isCurrent || Task.isCancelled {
+        // 整套界面显示时，按当前会话的工作区状态对齐页面。
+        let session = currentSession()
+        let presentation = session.flatMap {
+            presentationBinding(sessionId: $0.id)
+        }
+        if let request, (!request.isCurrent || Task.isCancelled) {
             return false
         }
-        guard expanded, let session = selected, let binding = presentation, binding.isWorkspaceExpanded else {
-            container?.hidePage()
-            if chatViewController?.chatPanelContainer.isHidden == true {
-                chatViewController?.restoreChatPanelIfHidden()
-                chatViewController?.notifyUIStateChangeIfNeeded(reason: .workspace)
+        guard let session, let presentation, presentation.isWorkspaceExpanded else {
+            if toggleOrigin == nil, container?.currentChild != nil, let controller = chatViewController {
+                toggleOrigin = captureToggleOrigin(controller.chatPanelView.navigationBar.workspaceButton, in: controller.view)
             }
+            container?.hidePage(animatingToggleBackdrop: true)
+            chatViewController?.setWorkspaceFocus(nil, animated: false)
             return false
         }
-        guard binding.isReadyForUI, UIApplication.shared.applicationState == .active else {
-            if let mounted = container?.currentChild, mounted.isBound(to: session) {
+        guard presentation.isReadyForUI, UIApplication.shared.applicationState == .active else {
+            if let mounted = container?.currentChild, mounted.belongs(to: session) {
                 mounted.suspendInteraction()
             } else {
                 container?.hidePage()
             }
             return false
         }
-        return show(session: session, requestedBy: request)
-    }
-
-    /// 展开状态变了就让对话界面同步会话的绑定状态（`AISession.uiBinding`）并报给宿主。
-    private func reportExpansionIfChanged() {
-        let expanded = isExpanded
-        guard expanded != reportedExpanded else {
-            return
+        let presented = show(session: session, requestedBy: request)
+        if !presented, request?.isCurrent != false, currentSession() === session,
+           chatViewController?.workspaceFocus == .fullscreen {
+            // 插槽刷新失败后页面已撤下，单独的小球不能继续让会话获得前台权限。
+            chatViewController?.setWorkspaceFocus(nil, animated: false)
         }
-        reportedExpanded = expanded
-        chatViewController?.workspaceExpansionDidChange()
+        return presented
     }
 
-    private func show(session: AISession, requestedBy request: SessionUIOperationBinding?) -> Bool {
+    private func show(session: AISession, requestedBy binding: SessionUIOperationBinding?) -> Bool {
         let container = makeContainerIfNeeded()
         let page = makePageIfNeeded()
         guard container.attach(to: chatViewController) else {
@@ -510,9 +556,11 @@ public final class AgentWorkspaceUI: NSObject {
             container.hidePage()
             return false
         }
-        guard presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true, isExpanded,
+        guard presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true,
               currentSession() === session, UIApplication.shared.applicationState == .active,
-              request.map({ $0.isCurrent && !Task.isCancelled }) != false else {
+              binding.map({
+                  $0.isCurrent && !Task.isCancelled
+              }) != false else {
             page.deactivate()
             container.hidePage()
             return false
@@ -524,7 +572,7 @@ public final class AgentWorkspaceUI: NSObject {
         return true
     }
 
-    func showForBrowsing(_ binding: SessionUIOperationBinding) throws {
+    func showForBrowsing(_ binding: SessionUIOperationBinding, fullscreen: Bool) throws {
         let session = binding.session
         guard isEnabled else {
             throw AppAgentViewSwitchError.unavailable
@@ -538,11 +586,14 @@ public final class AgentWorkspaceUI: NSObject {
             }
         }
 
-        guard Self.active === self, binding.isCurrent, !Task.isCancelled else {
+        // 从小球直接进入全屏时，先允许当前工作区挂载，避免先展开再收球。
+        guard Self.active === self, binding.isCurrent, !Task.isCancelled, let controller = chatViewController else {
             throw AppAgentViewSwitchError.notForeground
         }
-        if chatViewController?.uiOwner?.displayState == .collapsed {
-            chatViewController?.uiOwner?.setDisplayState(.expanded, animated: false)
+        if fullscreen {
+            controller.setWorkspaceFocus(.fullscreen, animated: false)
+        } else if controller.uiOwner?.displayState == .collapsed {
+            controller.uiOwner?.setDisplayState(.expanded, animated: false)
         }
         guard binding.isCurrent, !Task.isCancelled else {
             throw AppAgentViewSwitchError.notForeground
@@ -555,6 +606,7 @@ public final class AgentWorkspaceUI: NSObject {
             throw AppAgentViewSwitchError.notForeground
         }
         guard presented else {
+            controller.setWorkspaceFocus(nil, animated: false)
             throw AppAgentViewSwitchError.unavailable
         }
     }
@@ -584,13 +636,10 @@ public final class AgentWorkspaceUI: NSObject {
         if let page {
             return page
         }
-        let made = AppAgentWorkspacePageVC()
+        let made = AppAgentWorkspacePageVC(toggleButton: chatViewController?.chatPanelView.navigationBar.workspaceButton)
         made.workspace = self
         made.host = host
 
-        made.onCollapse = { [weak self] in
-            self?.collapseFromPage()
-        }
         if let state = chatViewController?.uiState {
             made.updateOverlayLayout(state)
         }
@@ -601,11 +650,12 @@ public final class AgentWorkspaceUI: NSObject {
     /// 功能关闭：收起并释放页面和插槽视图，把容器从会话容器里移除。会话里的数据不动。
     private func shutDown() {
         container?.hidePage()
+        chatViewController?.setWorkspaceFocus(nil, animated: false)
         page?.releaseResources()
         disposeSlotViews()
         container?.detach()
         updateAccessory()
-        reportExpansionIfChanged()
+        chatViewController?.reportWorkspaceExpansionIfChanged()
     }
 
     /// AgentUI 永久卸载时在 MainActor 调用；普通 hide 保留懒创建的页面与插槽缓存。
@@ -632,14 +682,42 @@ public final class AgentWorkspaceUI: NSObject {
     // MARK: - 用户操作（不经工具门禁）
 
     /// 页面的浮动收起按钮，或页面按钮调了宿主动作：把当前会话工作区的「显示」改成关。
-    private func collapseFromPage() {
+    private func collapseFromPage(from origin: ToggleOrigin? = nil) {
         _ = try? currentSession()?.updateWorkspace { workspace in
             workspace.isShown = false
         }
-        render()
+        render(from: origin)
     }
 
-    /// 宿主受理了会打开页面的动作，给原生页面让出工作区和对话界面。
+    /// Runs one native page open per foreground binding. The host returns true when the destination is visible.
+    public func withHostPageOpening(
+        for session: AISession,
+        open: (_ isCurrent: @escaping @MainActor () -> Bool) async throws -> Bool
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard let binding = SessionUIOperationBinding.capture(session), binding.isCurrent,
+              canAffectHostUI(sessionId: session.id) else {
+            throw AppAgentWorkspaceH5Error.invalid("请切回此会话后再打开页面。")
+        }
+        guard openingHostPageBindingID != binding.id else {
+            throw AppAgentWorkspaceH5Error.invalid("正在打开页面，请稍候。")
+        }
+        openingHostPageBindingID = binding.id
+        defer {
+            if openingHostPageBindingID == binding.id {
+                openingHostPageBindingID = nil
+            }
+        }
+        let opened = try await open {
+            binding.isCurrent
+        }
+        if opened, binding.isCurrent, let controller = chatViewController {
+            collapseForHostPage(session: session, controller: controller)
+        }
+        return opened
+    }
+
+    /// 给已经打开的原生页面让出工作区和对话界面。
     @discardableResult
     public func revealHostInterface(for session: AISession) -> Bool {
         guard hasVisibleSessionContent(session: session), let controller = chatViewController,
@@ -647,33 +725,215 @@ public final class AgentWorkspaceUI: NSObject {
             Logger.info("HostUIHandoff", "handoff skipped outside requesting foreground session")
             return false
         }
-        session.setWorkspaceVisibilityPreference(false)
-        AIAgentTurnRecord.$executingRunID.withValue(nil) {
-            _ = try? session.updateWorkspace { $0.isShown = false }
-        }
-        session.setChatPanel(.collapsed)
-        render(requestedBy: binding)
-        guard binding.isCurrent, !Task.isCancelled else { return false }
-        controller.viewIfLoaded?.endEditing(true)
-        guard binding.isCurrent, !Task.isCancelled else { return false }
-        controller.applySessionChatPanel(.collapsed, animated: false)
-        Logger.info("HostUIHandoff", "workspace hidden and chat collapsed")
+        collapseForHostPage(session: session, controller: controller)
         return true
     }
 
-    /// 顶栏开关：当前会话的工作区有内容时才出现，亮暗表示是否显示。
-    func updateAccessory() {
+    private func collapseForHostPage(session: AISession, controller: AppAgentViewController) {
+        session.setWorkspaceVisibilityPreference(false)
+        session.setChatPanel(.collapsed)
+        AIAgentTurnRecord.$executingRunID.withValue(nil) {
+            _ = try? session.updateWorkspace { $0.isShown = false }
+        }
+        guard let binding = SessionUIOperationBinding.capture(session), binding.isCurrent else {
+            return
+        }
+        render(requestedBy: binding)
+        guard binding.isCurrent, !Task.isCancelled else {
+            return
+        }
+        controller.viewIfLoaded?.endEditing(true)
+        guard binding.isCurrent, !Task.isCancelled else {
+            return
+        }
+        controller.applySessionChatPanel(.collapsed, animated: false)
+        Logger.info("HostUIHandoff", "workspace hidden and chat collapsed")
+    }
+
+    /// 同步工作区收放按钮的位置、回复的选中态以及宿主底部预留高度。
+    private func updateAccessory(toggleOrigin: ToggleOrigin? = nil) {
         guard let chatViewController, chatViewController.isViewLoaded else {
             return
         }
-        guard !isTornDown, isEnabled, let session = currentSession(), hasDisplayableContent(session.displayedWorkspace) else {
-            chatViewController.workspaceAccessory = nil
+        let accessory: AppAgentNavigationAccessory?
+        if !isTornDown, isEnabled, let session = currentSession(), hasDisplayableContent(session.displayedWorkspace) {
+            accessory = AppAgentNavigationAccessory(
+                isActive: session.displayedWorkspace.isShown && isShowing(pageId: session.id) && page?.isBound(to: session) == true,
+                accessibilityName: Self.accessibilityName
+            )
+        } else {
+            accessory = nil
+        }
+        // Commit the host inset and layout before resolving the button's destination.
+        let layoutDuration = toggleOrigin?.reveal == nil
+            ? AppAgentViewController.hostReservedBottomChangeDuration : Self.revealDuration
+        chatViewController.setWorkspaceAccessory(accessory, layoutDuration: layoutDuration)
+        updateTogglePlacement(from: toggleOrigin)
+    }
+
+    private func captureToggleOrigin(_ button: AppAgentPageToggleButton, in root: UIView) -> ToggleOrigin? {
+        guard button.window != nil, !button.isHidden, !UIAccessibility.isReduceMotionEnabled,
+              let snapshot = button.snapshotView(afterScreenUpdates: false) else {
+            return nil
+        }
+        let frame: CGRect
+        if let visibleButton = button.layer.presentation(), let visibleRoot = root.layer.presentation() {
+            frame = visibleRoot.convert(visibleButton.bounds, from: visibleButton)
+        } else {
+            frame = root.convert(button.bounds, from: button)
+        }
+        return ToggleOrigin(frame: frame, snapshot: snapshot)
+    }
+
+    private var isPlacingToggle = false
+
+    /// 实时高度只驱动已可用、已收起的工作区。持久状态和浮动入口仍由 render 管理。
+    func followChatPanelToggle() {
+        guard !isRendering, chatViewController?.workspaceAccessory?.isActive == false else {
             return
         }
-        chatViewController.workspaceAccessory = AppAgentNavigationAccessory(
-            isActive: session.displayedWorkspace.isShown && isShowing(pageId: session.id) && page?.isBound(to: session) == true,
-            accessibilityName: Self.accessibilityName
-        )
+        updateTogglePlacement(followingChatPanel: true)
+    }
+
+    private func updateTogglePlacement(from capturedOrigin: ToggleOrigin? = nil, followingChatPanel: Bool = false) {
+        guard !isPlacingToggle, let controller = chatViewController, controller.isViewLoaded else {
+            return
+        }
+        isPlacingToggle = true
+        defer {
+            isPlacingToggle = false
+        }
+
+        let navigationBar = controller.chatPanelView.navigationBar
+        let inputBar = controller.inputBar
+        let button = navigationBar.workspaceButton
+        let root = controller.view!
+        let progress = controller.chatPanelCoordinator.inputBarHandoffProgress
+        let canDockInInput = inputBar.bounds.width >= AppAgentInputBarMetrics.minimumExpandedWidth
+        let destination: UIView?
+        let floatingPage: AppAgentWorkspacePageVC?
+        if !isTornDown, isEnabled, let session = currentSession(),
+           presentationBinding(sessionId: session.id) != nil, hasDisplayableContent(session.displayedWorkspace) {
+            floatingPage = isWorkspaceOnScreen && page?.isBound(to: session) == true ? page : nil
+            if let floatingPage {
+                destination = floatingPage.view
+            } else if inputBar.isCollapsed {
+                destination = nil
+            } else {
+                if progress == 1 {
+                    destination = canDockInInput ? inputBar : nil
+                } else if progress > 0, canDockInInput, !UIAccessibility.isReduceMotionEnabled {
+                    destination = root
+                } else {
+                    destination = navigationBar
+                }
+            }
+        } else {
+            floatingPage = nil
+            destination = nil
+        }
+        let crossing = destination === root
+        if button.superview === destination {
+            if crossing {
+                positionToggleDuringHandoff(button, progress: progress, navigationBar: navigationBar, inputBar: inputBar, root: root)
+            }
+            return
+        }
+
+        let wasCrossing = button.superview === root
+        let shouldAnimate = !followingChatPanel && !crossing && !wasCrossing && destination != nil
+        if let snapshot = toggleMovementSnapshot {
+            container?.cancelReveal()
+            snapshot.removeFromSuperview()
+            toggleMovementSnapshot = nil
+        }
+        button.alpha = 1
+        let origin = shouldAnimate || capturedOrigin?.reveal != nil
+            ? capturedOrigin ?? captureToggleOrigin(button, in: root) : nil
+        if crossing {
+            inputBar.reservesWorkspaceToggleSlot = true
+        }
+        if button.superview === inputBar {
+            inputBar.workspaceToggleButton = nil
+        } else {
+            button.removeFromSuperview()
+        }
+
+        button.setStyle(floatingPage == nil ? .bar : .floating)
+        button.accessibilityName = Self.accessibilityName
+        button.isHidden = false
+        button.isUserInteractionEnabled = !crossing
+        button.accessibilityElementsHidden = crossing
+        button.setExpanded(floatingPage != nil, animated: false)
+        if let floatingPage {
+            floatingPage.attachToggleButton()
+        } else if destination === inputBar {
+            inputBar.workspaceToggleButton = button
+        } else if destination === navigationBar {
+            navigationBar.addSubview(button)
+            navigationBar.setNeedsLayout()
+            navigationBar.layoutIfNeeded()
+        } else if crossing {
+            root.insertSubview(button, aboveSubview: inputBar)
+            positionToggleDuringHandoff(button, progress: progress, navigationBar: navigationBar, inputBar: inputBar, root: root)
+        }
+        if !crossing {
+            inputBar.reservesWorkspaceToggleSlot = false
+        }
+        guard let origin, !button.isHidden else {
+            return
+        }
+        let targetView: UIView = destination == nil ? inputBar : button
+        let target = root.convert(targetView.bounds, from: targetView)
+        guard origin.reveal != nil || !origin.frame.isApproximatelyEqual(to: target) else {
+            return
+        }
+        animateToggle(origin, toward: target, button: button, in: root)
+    }
+
+    private func animateToggle(_ origin: ToggleOrigin, toward target: CGRect, button: AppAgentPageToggleButton, in root: UIView) {
+        let snapshot = origin.snapshot
+        snapshot.frame = origin.frame
+        snapshot.isUserInteractionEnabled = false
+        root.addSubview(snapshot)
+        toggleMovementSnapshot = snapshot
+        button.alpha = 0
+
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(origin.reveal == nil ? 0.24 : Self.revealDuration)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        let cleanup = origin.reveal.flatMap { reveal in
+            container?.animateReveal(reveal, from: origin.frame, to: target, in: root)
+        }
+        CATransaction.setCompletionBlock { [weak self, weak button, weak snapshot] in
+            Task { @MainActor in
+                cleanup?()
+                if let snapshot, self?.toggleMovementSnapshot === snapshot {
+                    self?.toggleMovementSnapshot = nil
+                    button?.alpha = 1
+                }
+                snapshot?.removeFromSuperview()
+            }
+        }
+
+        let movement = CABasicAnimation(keyPath: "position")
+        movement.fromValue = snapshot.center
+        movement.toValue = CGPoint(x: target.midX, y: target.midY)
+        movement.duration = CATransaction.animationDuration()
+        movement.timingFunction = CATransaction.animationTimingFunction()
+        snapshot.center = CGPoint(x: target.midX, y: target.midY)
+        snapshot.layer.add(movement, forKey: "workspaceTogglePosition")
+        CATransaction.commit()
+    }
+
+    private func positionToggleDuringHandoff(
+        _ button: AppAgentPageToggleButton, progress: CGFloat,
+        navigationBar: AppAgentChatPanelNavigationBar, inputBar: AppAgentInputBar, root: UIView
+    ) {
+        let header = navigationBar.convert(navigationBar.workspaceToggleFrame, to: root)
+        let dock = inputBar.convert(inputBar.workspaceToggleFrame, to: root)
+        button.bo_setFrame(AppAgentChatPanelContentLayout.interpolate(from: header, to: dock, progress: progress),
+                           tolerance: 0.001)
     }
 
     func buttonState(for message: ChatMessage) -> (enabled: Bool, selected: Bool) {
@@ -682,29 +942,38 @@ public final class AgentWorkspaceUI: NSObject {
               let content = record.workspacePresentation, hasDisplayableContent(content) else {
             return (false, false)
         }
-        let selected = session.selectedWorkspaceRunID == runID && session.displayedWorkspace.isShown
-            && isShowing(pageId: session.id) && page?.isBound(to: session) == true
+        let selected = session.selectedWorkspaceRunID == runID
         return (true, selected)
     }
 
-    func togglePresentation(for message: ChatMessage) {
+    func selectPresentation(for message: ChatMessage) {
         let state = buttonState(for: message)
-        guard state.enabled, let session = currentSession(), hasVisibleSessionContent(session: session),
+        guard state.enabled, !state.selected, let session = currentSession(), hasVisibleSessionContent(session: session),
               let turnID = message.turnID, let runID = message.workspaceRunID,
-              session.toggleWorkspacePresentation(turnID: turnID, runID: runID, isSelected: state.selected) else {
+              session.selectWorkspacePresentation(turnID: turnID, runID: runID) else {
             return
         }
         render()
     }
 
     private func toggleFromAccessory() {
-        guard isEnabled else {
+        guard isEnabled, let controller = chatViewController else {
             return
         }
-        _ = try? currentSession()?.updateWorkspace { workspace in
-            workspace.isShown.toggle()
+        let button = controller.chatPanelView.navigationBar.workspaceButton
+        var origin = captureToggleOrigin(button, in: controller.view)
+        if isWorkspaceOnScreen {
+            if origin != nil, let snapshot = container?.captureClosingSnapshot() {
+                origin?.reveal = .closing(snapshot)
+            }
+            collapseFromPage(from: origin)
+            return
         }
-        render()
+        origin?.reveal = .opening
+        _ = try? currentSession()?.updateWorkspace { workspace in
+            workspace.isShown = true
+        }
+        render(from: origin)
     }
 
     // MARK: - 生命周期

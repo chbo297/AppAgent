@@ -22,14 +22,15 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 宿主窗口（.normal）
 ```
 
-- **整体显隐**。收球时面板和会话 Workspace 一起退场。展开时，面板按会话档位恢复，Workspace 按原有开关恢复。
-  对话面板走自己的三档，工作区按会话数据显示或隐藏，互不影响。状态的完整定义见下一节。
+- **输入栏与工作区**。输入栏收成小球时，对话面板随之退场，已经显示的 Workspace 保持可操作。点小球恢复原对话档位。
+  有可展示的内容时，工作区使用同一枚收放按钮。工作区打开时按钮停在页面上，圆形磨砂背景在停靠位置淡入。收起时图标回到对话面板顶栏，圆底在原位淡出。对话面板降到最小档时，按钮移到输入栏语音按钮左侧。只有小球且工作区收起时，先点小球展开输入栏即可找到按钮。
+- 点按钮收放时，圆形裁剪以按钮为圆心同步移动。展开裁剪实时画布，收起裁剪退场快照，页面内容保持原位置和尺寸。 宿主底部预留变化时，起点取当前显示位置，落点取避让后的布局。输入栏、对话面板、图标和圆形裁剪使用同一缓入缓出节奏。
 - 面板跟随输入栏宽度、随键盘上移只作用在对话面板容器上；工作区全屏，不随键盘移动。
 - 浮动收起按钮可拖至系统安全区内最近的一边。停靠边和沿边比例保存在本会话的 `workspace.togglePosition`，随页面快照复制，旧页面默认在左上角。
 - 没有页面时工作区容器隐藏，触摸穿透到宿主窗口。功能关闭时容器从会话容器移除。
 - 归属按窗口判定（`HostInspectionUIKit.isAppAgentOwned`），工作区页面和插槽视图都算 AppAgent 的界面，
   `app_ui` 等内省工具不会把它们当成宿主页面。插槽内容由宿主自己注册的工具操作。
-- 宿主动作需要露出原生页面时，工作区收到受理回执后收起，并将对话面板降到最低档。宿主工具收到开页回执后调用 `ui.workspace.revealHostInterface(for: session)`。SDK 校验当前前台会话实例、收起工作区、键盘和对话面板，保留工作区内容和输入栏形态。网页动作先按 `workspacePageActionHidesWorkspace` 跟踪请求，再按 `workspacePageActionShouldRevealHostInterface` 核对回执，同样经此入口收起。受理和页面已展示由宿主分别报告。
+- 宿主可让网页按钮、原生插槽和对话操作共用 `ui.workspace.withHostPageOpening(for:open:)`。宿主确认目标页面打开后返回 true，SDK 根据发起时的前台会话绑定收起工作区、键盘和对话面板，保留会话内容和输入栏。网页动作实现 `workspacePageActionUsesHostOpening` 后，开页期限由宿主负责，网页换文档只影响 JS 回执。已有宿主仍可通过 `workspacePageActionHidesWorkspace` 和 `workspacePageActionShouldRevealHostInterface` 使用桥接回执收起。
 
 ## 会话与界面的状态
 
@@ -40,8 +41,8 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 |------|------|--------|
 | 会话是否绑定在界面上 | 是这套界面的当前会话。界面暂时隐藏时仍然绑定着 | `AISession.uiBinding != nil` |
 | 界面是否显示 | 整套对话界面（含小球）在不在屏幕上；`AgentUI.show/hide` | `uiBinding.isUIVisible`、`AppAgentUIState.isWindowVisible` |
-| Agent 整体展开 / 收球 | `AgentUI.setDisplayState`；浏览工作区可以单独让出面板 | `uiBinding.isChatPanelExpanded`、`AppAgentUIState.isInputBarCollapsed` |
-| 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；收起按钮 / 顶栏开关 / `workspace hide` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
+| 输入栏展开 / 收球 | `AgentUI.setDisplayState`；普通浏览保留输入栏与拖拽条，全屏浏览保留小球 | `uiBinding.isChatPanelExpanded`、`AppAgentUIState.isInputBarCollapsed` |
+| 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；工作区收放按钮或 `workspace show/hide` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
 | App 是否 active | 系统 active / 非 active | `uiBinding.isApplicationActive` |
 | 窗口场景是否 active | 这套 AgentUI 所属的 UIWindowScene 是否为 foregroundActive | `uiBinding.isSceneActive` |
 
@@ -50,7 +51,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 - App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，前台操作暂停。恢复 active 时按当前会话数据刷新。后台内存告警可以释放页面资源。
 - 界面可提交操作 = 界面显示 ∧ App active ∧ 所属场景 active。收成小球也可以提交。
 - 对话面板可见 = 界面可提交操作 ∧ 对话面板展开。
-- 工作区可见 = 界面可提交操作 ∧ Agent 展开 ∧ 会话工作区展开。
+- 工作区可见 = 界面可提交操作 ∧ 会话工作区展开。收球时保留已挂载的工作区，全屏浏览请求可在小球状态下首次挂载。
 - `isForeground` 表示对话面板或工作区可见，供依赖可见内容的操作使用。
 
 与数据的关系：
@@ -65,20 +66,41 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 ## 安全区
 
 H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 `insets` 和插槽的
-`safeAreaDidChange(_:)` 都表示系统边缘。输入栏和小球可移动，页面按需避让它们实际占用的矩形。
+`safeAreaDidChange(_:)` 都表示系统边缘。页面可按 `layout.overlays` 避让输入栏、小球和工作区浮动开关实际占用的矩形。
+
+## 结果呈现
+
+用户希望整理个人数据，但尚未指定具体对象或去留时，先提供可浏览全部分组和条目的只读视图，展示建议及影响，允许逐项选择、修改或放弃。删除项默认不勾选，仅在用户确认具体变更后执行。没有工作区时，在聊天里列出建议等待选择。工具可用或用户允许模拟点击，都不能代替业务确认。
+
+用户指定格式时按指定格式交付。默认以 Workspace 承载复杂规划、多项可逐条查看的建议、分组或方案对比，以及需要筛选或展开的结果。「看看」「给建议」同样按结果结构判断。简单问答留在聊天。
+
+现有工作区视图符合需求时直接复用。需要自定义选择、比较或编辑时，从业务接口取数，按任务生成 H5。后续按用户要求修改页面，在 state 保留相关选择和草稿，刷新后对照最新数据核对。只在需要状态、文件或手册时调用 `workspace read`，可与无依赖的查询同轮发出。
+
+用户要求先看预览且已有足够内容时，先展示预览再补细节。其他快速结果一次交付。耗时较长时，如果提前展示有价值且没有明显拖慢整体交付，先让用户看到关键结构和已核实的内容，优先呈现结论、概览或关键发现。待完成部分明确标记，细节在当前界面成批补充。根据任务决定首屏出现的时机和更新粒度，核心结果完成后再结束回合。
+
+根据内容采用分步视图、对比或可展开清单，按需补充搜索和筛选。交付后聊天保留一两句摘要并指向本轮展示入口。工作区不可用或交付失败时，按优先级在聊天中给出完整结果。
+
+呈现规则由 SDK 的 `AIAgentProfile` 提供。宿主接入只为依赖自身数据语义、原生能力或业务流程的部分补充约束，具体工具操作见下文。
 
 ## 浏览和返回
 
-- 原生入口 `ui.switchView(to:for:animated:)` 操作当前 UI 绑定的会话，输入栏在小球状态也能调用。目标 `.workspace` 展示当前工作区并临时让出对话面板；`.chatPanel` 恢复会话的收起、半屏或全屏档位。两种目标下 Agent 都保持展开。
-- 每个会话共用一个工作窗口。成功回答若生成了展示，SDK 按该轮保存交付时的文件、页面状态、插槽内容和状态，并默认展示最新结果。纯文字回答沿用当前窗口。点击回复正文左下角的窗口图标可切换到该轮，再点可收起；顶栏开关控制当前展示。按钮选中表示该轮正在窗口中展示。
-- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 在原会话绑定的场景可用时切换到 workspace 或 chatPanel，收成小球仍可切换。暂时失活时等原场景恢复。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可从顶栏打开保存的当前工作区。
-- H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换，读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
+- 原生入口 `ui.switchView(to: .workspace, for: session)` 默认保留输入栏，临时将对话面板降到只显示拖拽条的最小档。全屏浏览时调用 `ui.switchView(to: .workspace, for: session, fullscreen: true)`，输入栏收成小球，工作区仍可操作。两种方式都保留原对话档位。点小球或切换到 `.chatPanel` 后恢复该档位。
+- 用户要求全屏或底部操作会被输入栏挡住时，在带 `trigger: now` 或 `trigger: preview` 的 `write`、`show` 或目标为 `workspace` 的 `switch_view` 上加 `fullscreen: true`。只在首次展示时切换，后续刷新沿用用户选择。全屏状态只在当前界面生效，换会话或关闭工作区后失效。
+- 每个会话共用一个工作窗口。成功回答若生成了展示，SDK 按该轮保存交付时的文件、页面状态、插槽内容和状态，并默认填充最新结果。纯文字回答沿用当前窗口。点击回复正文左下角的实心矩形可把该轮填充到工作区，保留窗口的收放和浮动按钮位置。蓝色标出已填充的结果，未选中的结果用灰色。
+- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 可切换到 Workspace 或聊天，`trigger: preview` 用于 Workspace。两者都要求原会话仍绑定且界面未隐藏，收成小球仍可切换，原场景暂时失活时等待恢复。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可用收放按钮打开保存的当前工作区。
+- H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换。全屏时调用 `await appAgent.workspace.switchView("workspace", options)`，将 `options.fullscreen` 设为 `true`。布局事件中的 `inputMode` 为 `ball`，按小球实际矩形避让。读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
 
-新建可视化答案时，模型先写包含标题、主要分区和已知内容的首屏，在同一次 `write` 上带 `trigger: now`。原生插槽就绪时也可在 `show` 上带该参数。工具先提交会话数据，再通过已有的前台切换入口展开 Workspace、临时让出对话面板。对于已经画好的框架，可直接调用 `switch_view(target: workspace, trigger: now)` 专注查看。单独调用普通 `show` 会保留聊天面板的当前状态。回执中的 `onScreen` 表示工作区已在屏幕上，`focused` 表示工作区在屏幕上且对话面板已让出。切换未成功时，回执中的 `previewError` 说明原因。首屏依赖页面状态时，在同一次 `write` 传入 `state`，页面文件和状态一起校验并提交。主会话在每批操作后用 `edit` 或 `set_state` 展示已核验的进度，用户可随时回到聊天。执行失败、取消或重启恢复中断轮次时，属于该轮且正在显示的草稿会收起，文件与页面状态仍可查看。
+模型用 `write` 或 `show` 交付时，`trigger: now` 展开已就绪的结果并让出对话面板，即使还在组织最后的回复也没有进度条。耗时任务用 `trigger: preview` 提前展示有用的首屏，再原地成批更新内容。已有内容可用 `switch_view` 加同样的参数。单独使用普通 `show` 保留聊天面板。回执的 `onScreen` 表示已在屏幕上，`focused` 表示对话面板已让出，`previewError` 说明切换失败的原因。首屏依赖状态时，在同一次 `write` 同时提交页面文件与 `state`。
 
-聊天收起且正在浏览本轮生成的 H5 时，右上角默认显示进度条。进度直接读取同一轮的会话状态，隐藏的消息列表在重新展开时按版本刷新。流式正文到达后显示最近的文字。进度条避开系统安全区，触摸穿透到下层。展开聊天、切到历史展示或本轮结束时，进度条消失。它只存在于当前网页的展示层。
+用户让出对话面板查看本轮未完成的工作区时，右上角显示实际运行阶段、尚未返回的工具或当前请求的新正文。聊天面板完全收起时，工作区直接读取会话进度，消息列表在重新展开时按会话版本刷新。H5 未就绪或纯原生插槽时由 UIKit 显示。展开聊天、转到历史展示、交付就绪结果或本轮结束时，进度条消失。失败、取消或恢复中断时，属于该轮的在屏草稿按会话规则收起。
 
 ## H5 控件与宿主边界
+
+仅当宿主有同时声明命令与事件的插槽时，工具手册会补充双向联动原则。当列表和宿主视图呈现同一批可选择的对象时，两边按稳定标识关联。宿主负责可用操作和当前选择，页面通过回执或状态更新显示结果，切换后让选中项保持可见。选中、修改对象和打开详情应有各自的触发区，操作某一控件不能连带触发另一控件。已有宿主控件能处理的切换无需模型再次参与。
+
+验收要覆盖双向点按、重复点击、切换结果、会话重开、操作失败和过期回执。通用桥只负责当前页面与插槽之间的传递。具体对象标识、选择行为和界面样式由宿主声明，页面只使用宿主已提供的动作。
+
+Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表中把同一项的操作放在紧凑的区域，次要动作尽量同行。窄屏或放大文字时允许内容换行，保留足够的点按范围。宿主的设计说明只补充其业务信息、控件和交互约定。 分阶段结果由页面订阅同一份状态，页面按任务选择信息结构，并在原界面补齐后续数据。
 
 按钮用 `<button>`，点按展开用 `<details>`，静态分栏用 CSS Grid 或 Flex。页面负责内容、主题和本地交互。多个页面反复需要同一种交互、浏览器原生行为覆盖不足、且能脱离具体业务验证时，才将它收为 Workspace 的可选 H5 组件。
 
@@ -99,17 +121,23 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 
 有中间档时，使用 `<details data-appagent-sheet="attached" open data-appagent-sheet-size="medium">`，通过 `--appagent-sheet-mid-height` 和 `--appagent-sheet-max-height` 指定中间档和高档的高度。拖动面板正文或标题可逐档切换，标题也支持上下方向键。有纵向溢出的列表独立滚动。收起时 summary 随内容定高，放入需要保留的标题与摘要、搜索框或主操作。页面可用 `[open]` 和 `[open][data-appagent-sheet-size="large"]` 改变各档的内容和外观。
 
-预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。默认面板悬浮并避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 用于避让顶部安全区及浮动按钮默认位置的标签。
+底层原生插槽可实现 `AppAgentWorkspaceSheetSlot`，通过 `prefersViewportSheet` 为页面第一个标准面板启用视口档位。页面也可用 `data-appagent-sheet-layout="viewport"` 明确指定主面板，或在标准面板上用 `data-appagent-sheet-layout="custom"` 保留自定档位。视口面板默认半屏，扣除顶部安全区与底部实际占用后取一半作为内容高度。手指松开后按位移与速度选档，原生插槽收到目标档位和遮挡顶边；拖动过程没有档位回调。原生插槽自行决定如何响应，回调不写入对话。
+
+已知首屏使用标准半屏面板时，原生插槽可通过当前绑定的 `AppAgentWorkspaceSlotChannel.estimatedHalfSheetTop` 取得预计顶边。未激活、缺少布局数据或通道已解绑时返回 `nil`。估算只考虑安全区和输入栏，不包含网页标题实测高度。插槽可据此在后台准备内容，展示和保存交互状态仍以 `workspaceSheetDidChange` 的实际位置为准。
+
+预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。默认面板悬浮并避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>骑行路线</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
 
 宿主可通过 `workspacePNG(named:)` 提供命名的运行时图片，在插槽或宿主说明里声明可用名称。页面在 `img` 上使用 `app-host-image://asset/<name>`，加载失败时显示页面的占位图。预览和已保存页面按当前账号解析，图片读取独立于页面按钮的调用通道。
 
 ## 截图
 
 `screenshot target=workspace` 截当前会话正在前台的工作区：插槽在下、H5（WKWebView 快照）在上、再画收起按钮。
-等待 H5 快照期间，如果工作区收起、切换会话或答案，或者网页或插槽重新绑定，本次截图作废。
+同一次调用启动 H5 快照并立即冻结原生图层，网页返回后再合成。H5 快照按输出宽度限制缩小。
 插槽默认按普通视图渲染；内容由 OpenGL / Metal 引擎绘制时，宿主实现 `AppAgentWorkspaceSlotView.snapshotImage()`
 返回引擎截图（百度地图子图区返回 `BMMapViewAPI.snapshot`）。`target=screen` 按窗口层级合成整屏。两者都是用户眼前的画面，
 不走宿主检查边界、不需要授权、不落盘。`target=app`（默认）合成所选场景与 scope 内的可见窗口，包括其中 present 的页面。显式传 `path:"W<n>:root"` 可只截指定窗口，传子路径可截局部视图。
+
+工作区截图通过宿主执行门禁后，按调用方的会话实例选取当时挂载的页面、网页和原生插槽。等待 H5 快照期间若工作区收起、页面或图层换绑，或 H5 快照缺失，本次返回错误。滚动、动画等同一页面内的变化允许出现在截图中。
 
 ## 数据
 
@@ -119,7 +147,9 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 - `h5`：`isShown`、`files`（相对路径 → 文本，入口 `index.html`）、`state`（String → String）。
 - `slots`：插槽名 → `isShown`、`content`（业务展示数据）、`state`（交互 / 视图配置），两份字典都是 String → String，
   各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽铺满整个页面（H5 之下），同一时间最多显示一个。
-  H5 仍用 `files` + `state`，不另加 `content`。未上线，不提供旧插槽存档迁移或编码别名。
+  旧快照缺少 `content` 时读为空字典并保留 `state`。从文件恢复时会跳过内容为 null、类型错误或超限的插槽，
+  保留网页和其他健康插槽，包括历史答复中的工作区。这类会话可浏览，原文件保持只读，页面桥暂停调用宿主动作和原生插槽命令。
+  H5 使用 `files` 和 `state`。
 - 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发
   `AISession.workspaceDidChangeNotification`，随后延迟保存；保存失败有限重试并记录最终错误。恢复同样校验当前格式的工作区。
 
@@ -129,7 +159,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 ## 谁负责什么
 
 - **AppAgent（`AgentWorkspaceUI`，`Sources/UI/Workspace/`）**：容器、页面 VC、H5 加载与安全边界、触摸分配、显隐时机
-  （切会话、面板显隐、退后台、内存告警）、对话面板顶栏的工作区开关、给模型的 `workspace` 工具。
+  （切会话、面板显隐、退后台、内存告警）、工作区收放按钮的位置与行为、给模型的 `workspace` 工具。
 - **宿主（可选）**：实现 `AppAgentWorkspaceHost`，只回答这几件事：扩展开没开、
   有哪些插槽（`workspaceSlots`，名字 + 一句说明）及按名创建插槽视图（`AppAgentWorkspaceSlotView`，每个 `AgentUI` 的每个名字一个）、
   页面按钮能调哪些宿主动作。宿主不提供界面层级。操作插槽内容的工具由宿主自己注册，经 `ui.workspace.slotView(named:forSession:)`
@@ -155,7 +185,7 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 
 - `ui.workspace.configure(host: AppAgentWorkspaceHost?)` 只配置扩展；nil 移除扩展，H5 仍可用。可重复调用以刷新插槽描述或扩展开关。
   同一 agent、宿主、扩展开关和有效插槽描述再次配置时，仍刷新界面，跳过已有会话的工具重装。
-  注册只存描述，不创建容器、页面、WKWebView 或插槽；真正展示时才调用 `makeWorkspaceSlotView(named:)`。
+  注册只存描述。明确需要某个原生插槽时，前台宿主可用 `prepareSlotView(named:forSession:)` 提前创建可复用视图。准备操作不挂载视图，不切换页面，实际显隐仍由会话数据决定。
   换提供方先解绑并释放旧资源，不复用旧提供方的插槽视图。
 - `ui.workspace.isEnabled` 默认 true，是整个工作区的 **UI 开关**：false 释放展示资源，true 按当前会话恢复；不删除或阻止 Session 数据读写。
   宿主的 `workspaceIsEnabled()` 默认 true，只控制插槽和页面动作扩展，false 不关闭 SDK 的纯 H5。
@@ -164,18 +194,33 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 - UIKit 下 Core 默认注册纯 H5 `workspace` 工具；配置宿主后 SDK 按 agent 更新不可变插槽描述，不把宿主配置写入共享 `ToolCentral.default`。
   `slots` 为空时只有 H5 层，显式工具禁用与策略过滤仍生效。
 
+## 只读指标试点
+
+宿主可在一个原生插槽中使用 `AppAgentWorkspaceMetricSlot`。一个插槽名对应一个稳定的宿主数据源和指标。宿主确认工具结果已提交后，用 `prepare(in:slot:sourceMessageID:toolCallID:)` 绑定来源并选中插槽。用户在工作区点击「固定此结果」，可查看原工具回执、固定最多 30 个副本，或撤销最后一次增删。
+
+宿主实现 `AppAgentWorkspaceMetricSource`，按收到的会话授权并回放最新样本。挂载页面激活时，首个副本开启一路订阅。移除最后一个、离开页面或失活时释放。恢复时从源读最新样本。插槽按采样时间丢弃乱序读数，过期时保留末值并标记。在约 33 ms 窗口内取最后一条有效读数，只更新视口里的现有标签，屏外副本滚入时应用最新读数。会话只保存来源 ID 和副本 ID。
+
+iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模型配置。用 `-verify-workspace-live-metric` 在模拟器或真机运行功能检查和 1、10、30 个副本的性能测量，报告保存在应用 Documents 下的 `workspace-live-metric-report.json`。真机使用 Release 构建，每档 40 批、每批 8 条样本，相邻批次至少相隔 55 ms。
+
+压测分别记录 AppAgent 刷新耗时、样本到标签更新的延迟和 60 Hz 显示回调间隔。附加 `-workspace-metric-compare-layout` 在 30 个副本时单独复现旧脚本的强制同步布局。需要核对实际呈现时用 Instruments 的 Animation Hitches，附加 `-workspace-metric-wait-for-trace` 留出附加进程的时间，按 `MetricIdle`、`MetricReplay` 和 `MetricForcedLayout` 区间对照。
+
 ## 工具 `workspace`
 
 只改执行它的会话自己的数据，后台会话也能改；界面只跟随当前会话，后台改动在切到该会话时才显示。
 
-- `read`（可带 `path` 读全文）/ `write`（`files`、`title`、`replace_all`，可选 `state` 按键合并，值为字符串或 null）/ `edit`（`path`、`old`、`new`，old 必须恰好出现一次）
+- `read`（`path` 直接读取文件，长文本用返回的 `nextOffset` 作为 `offset` 续读）/ `write`（`files`、`title`、`replace_all`，可选 `state` 按键合并，值为字符串或 null）/ `edit`（单处传 `path`、`old`、`new`。多处传 `edits`，可共用外层 `path` 或逐项指定，省略时编辑 `index.html`。最多 32 处，按序精确匹配，任一项缺失或不唯一则整批不提交）
   / `delete`（`paths`）/ `set_state`（`state: {key: string|null}`）/ `clear`。
 - `show` / `hide` 配 `target`：不传是整个工作区（各层设置保留）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
-- `verify` 在前台 H5 页的临时 WebKit 副本里按顺序执行页面操作，对比指定元素的前后值。支持点按、输入、上下拖动的 DOM 事件。副本沿用会话文件、初始状态和当前布局，页面写入随副本销毁。原生滚动仲裁与宿主动作需在设备上验证。
+- 首次展示可用 `write` 同时指定 `target` 为已注册插槽、`trigger=preview` 以及可选的 `steps`，一次写入、挂载并检查。只选插槽不抢前台，未知插槽整批拒绝。
+- `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
+- `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
+- `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
+- 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、地图等插槽反馈需在设备验证。
+- 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
 - 文件和状态变更提交到会话后立即返回概览。前台的 `show`、`hide` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
 
-## 页面 JS 约定（v4）
+## 页面 JS 约定（v6）
 
 交互插槽由宿主通过 `AppAgentWorkspaceSlot.commands/events` 声明名字和数据格式。视图实现
 `AppAgentWorkspaceInteractiveSlot`；SDK 在 bind 成功后调用 `connect(_:)`，同一绑定更新内容时继续使用原通道。
@@ -191,32 +236,35 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 原生分发使用 `__appAgentSlotEvent(documentID,binding,slot,name,payload)`，
 接收命令使用 `slotCommand`（slot、binding、command、args、callID）。SDK 验证当前文档、会话、绑定和能力声明；
 宿主独立展示保存页时可以复用 `AppAgentWorkspaceSlotBridge.script`。
+带原生插槽时，`AppAgentWorkspaceTouchBridge.script` 提供同一套穿透调度。滚动或拖动页内面板时，网页暂时接住新触摸，停稳后恢复自动穿透。 自动模式将 SDK 面板及把手视为完整交互区域，吸附动画结束或取消后再按最终几何恢复穿透。
 
 布局分别提供系统安全区与实际遮挡。读取 `window.appAgent.workspace.layout` 或监听 `appagent:layout`。
 首个布局前为 null。快照包含 version、active、hasSlot、epoch、width、height、insets、inputMode 和 overlays。
 会话工作区的 inputMode 为 expanded 或 ball；宿主单独展示已保存的页面时，也可以用 hidden 表示 Agent UI 已隐藏。每个 overlay 有 kind 和 rect（x/y/width/height，H5 视口左上角起算的 CSS 像素）。
-旋转、移动或折叠时跟随原生更新；小球只占自己的矩形。SDK 统一使用 viewport-fit=cover 和单位缩放。
+旋转、显隐及键盘变化会发布布局。对话及附件面板停稳后发布最终遮挡，输入栏及小球在松手确定目标时发布一次。网页滚动及 DOM 更新由浏览器自身事件通知。`workspaceToggle` 是会话工作区浮动开关的点击矩形，通常为 44 × 44 CSS 像素。原生布局同步时附带开关位置。H5 避让使用默认左上角，在首屏排版时一次完成。SDK 统一使用 viewport-fit=cover 和单位缩放。
 
 模型写的页面只依赖下面这些接口。宿主若要在 AppAgent 之外运行保存下来的页面（例如百度地图的需求体验页），
 照这份约定实现同样的命名空间、原生回调和隔离规则；约定改动时升版本号并在 CHANGELOG 里写明，两边一起改。
 
 文档开始时注入：
 
-- `window.appAgent.workspace`：`layout`、`switchView(target)`、`state`、`setState(key, value|null)`、`setTouchRegions(regions)`、`useAutoTouchRegions()`；
-  事件 `appagent:layout`（布局变化）、`appagent:state`（模型改了 state）。
+- `window.appAgent.workspace`：`layout`、`switchView(target, options?)`、`state`、`setState(key, value|null)`、`setTouchRegions(regions)`、`useAutoTouchRegions()`；
+  事件 `appagent:layout`（原生布局或手动触摸区域的视口坐标系变化）、`appagent:state`（模型改了 state）。
 - `window.hostApp` 调宿主登记的页面动作（名单由 `workspaceCanPerformPageAction` 决定，不要求用户点击）：
   - `invoke(action, args)`：等宿主返回，Promise 给 `{ok, result|error}`。用于取信息，或要确认宿主真的执行了的动作。
-    同一时间一个，12 秒没返回按超时失败（宿主那边可能仍在执行）。
+    同一时间一个。默认 12 秒超时。使用统一开页入口的动作遵循宿主开页期限。
   - `send(action, args)`：单向发出，不等结果，返回是否已发出；宿主执行失败页面不知道。
   - 宿主用 `workspacePageActionHidesWorkspace` 指定需要让出界面的动作（默认为 true，取信息类返回 false）。会话工作区等宿主受理后才收起工作区、键盘和对话面板，保留输入栏。拒绝或等待超时时保留原页，打开页面的按钮应使用 `invoke` 显示失败原因。
-- 页面不在前台时：`invoke` 直接返回失败，`send` 直接丢弃。
+- v6 增加 `window.hostApp.requestChanges(name, args)`。用户提交草稿时调用，与 `invoke` 共用请求通道，等原生确认和业务回执。取消时保留草稿，部分成功时刷新核对，避免重复执行。
+  宿主按需实现 `AppAgentWorkspaceChangeHost`，只读解析白名单操作，根据真实数据生成清单。原生确认后仅执行该清单，每次写前核对 `isCurrent()` 和业务条件。普通页面动作不接收变更。未接入、只读或无会话的页面拒绝提交。
+- 页面不在前台时，`invoke` 和 `requestChanges` 返回失败，`send` 直接丢弃。
 - `setState` 是纯数据写入，不依赖 active layout：非空 key 最多 256 UTF-8 字节，value 为 string/null；校验后立即发送，
   原生写文档绑定的 Session，不积攒隐藏期间的 pendingState。原生先提交 Session，再同步替换页面 state 并发 `appagent:state`，
   通知不自动回写原生；加载完成同步最新 Session state。已发出的消息不能撤回。
 - 原生到页面的回调：`window.__appAgentWorkspaceLayout(layout)`（version、epoch、active、hasSlot、width、height、insets、inputMode、overlays）、
   `window.__appAgentWorkspaceState(state)`、`window.__appAgentInvokeResult(callID, result)`。
 - 页面到原生的消息（`webkit.messageHandlers`，带 documentID）：`ready`、`setState`、`setTouchRegions`
-  （epoch、revision、viewport、mode、rects、polygons、blocks）、`switchView`（target、callID）、`slotCommand`、`invoke`、`send`、`error`。
+  （epoch、revision、viewport、mode、rects、polygons、blocks）、`switchView`（target、可选 fullscreen、callID）、`slotCommand`、`invoke`、`send`、`requestChanges`、`error`。
 - 隔离：每份文档独立的内存 scheme origin、CSP（只允许本 origin 和 inline 脚本样式），非持久化数据存储，
   不加载远程页面和本地文件，不注入宿主的通用 JS 桥。实现见 `AppAgentWorkspaceBridgeScript`、
   `AppAgentWorkspaceSchemeHandler`、`AppAgentWorkspaceUIPolicy`。
@@ -231,7 +279,7 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
   给哪个。App 失活时可用 `saveInteractionState()` 回存现场，返回当前已应用的完整 state；页面撤下或换插槽时 `unbind()`，功能关闭或内存告警且没人在用时 `dispose()`。
   原生插槽保留绑定的 Session，回调/解绑写回它，不写回当前前台会话。
 - 当前插槽的 content / state 变化也会 bind；字典没变或只改 H5 时不重新绑定。宿主按差异应用，避免重置未变的用户交互。
-- 同一会话、同一轮工作区内，只改标题、插槽数据或 H5 state 时复用页面。文件或插槽透明背景变化、切换工作区实例时重新加载。
+- 同一会话、同一轮工作区内，只改标题、插槽数据或 H5 state 时复用页面，保留滚动位置和焦点。文件变化、插槽背景在透明与不透明之间切换或切换工作区实例时重新加载。
 - 文档替换即失效旧 invoke 占用和回调，新文档不等待旧文档超时；已经发给宿主的动作不会因此取消。
 
 ## 测试

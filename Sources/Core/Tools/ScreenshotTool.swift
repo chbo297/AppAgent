@@ -76,12 +76,6 @@ public struct ScreenshotTool: ToolProtocol {
                 return .error("save_as_file only works with target app.")
             }
         }
-        #if canImport(UIKit)
-        // Pin the presentation before the asynchronous host gate. Render only after the gate allows it.
-        let workspace = target == .workspace ? await MainActor.run {
-            Self.prepareWorkspaceCapture?(session)
-        } : nil
-        #endif
         let context: HostInspectionContext
         do {
             context = try await Self.captureContext(
@@ -93,8 +87,7 @@ public struct ScreenshotTool: ToolProtocol {
         #if canImport(UIKit)
         if target != .app {
             let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
-            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth,
-                                               context: context, workspace: workspace)
+            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth, context: context)
         }
         let requestedPath = arguments["path"]?.stringValue
         let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
@@ -249,19 +242,13 @@ public struct ScreenshotTool: ToolProtocol {
         }
     }
 
-    /// The UI owns the presentation identity. Core checks it again before encoding.
-    struct WorkspaceCapture: Sendable {
-        let isCurrent: @MainActor @Sendable () -> Bool
-        let render: @MainActor @Sendable (CGFloat) async -> UIImage?
-    }
-
-    @MainActor static var prepareWorkspaceCapture: ((AISession) -> WorkspaceCapture?)?
+    /// The UI resolves the capture source for the requesting session when rendering starts.
+    @MainActor static var workspaceCapturer: (@MainActor (AISession, CGFloat) async -> UIImage?)?
 
     /// workspace / screen：用户眼前的画面，不走宿主检查边界，也不需要授权。
     @MainActor
     static func captureComposite(
-        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext,
-        workspace: WorkspaceCapture?
+        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext
     ) async -> Tool.Output {
         guard !Task.isCancelled else {
             return .error("Screenshot cancelled.")
@@ -273,24 +260,15 @@ public struct ScreenshotTool: ToolProtocol {
         let source: String
         switch target {
         case .workspace:
-            guard let workspace else {
-                if AppAgentWorkspaceTool.liveReporter?(session) != nil {
-                    return .error("The workspace is on screen but its composed image is unavailable. Retry after the current layout finishes.")
-                }
-                return .error("This conversation's workspace is not on screen. Use workspace(op: switch_view, target: workspace, trigger: now) and retry.")
-            }
-            guard workspace.isCurrent() else {
-                return .error("The workspace changed before capture. Retry on the intended page.")
-            }
-            let captured = await workspace.render(maxPixelWidth)
+            let captured = await workspaceCapturer?(session, maxPixelWidth)
             guard !Task.isCancelled else {
                 return .error("Screenshot cancelled.")
             }
-            guard workspace.isCurrent() else {
-                return .error("The workspace changed during capture. Retry on the intended page.")
-            }
             guard let captured else {
-                return .error("The workspace image is unavailable. Retry after the current layout finishes.")
+                if AppAgentWorkspaceTool.liveReporter?(session) != nil {
+                    return .error("The workspace is on screen but its composed image is unavailable. Retry on the intended page.")
+                }
+                return .error("This conversation's workspace is not on screen. Use workspace(op: switch_view, target: workspace, trigger: now) and retry.")
             }
             image = captured
             source = "this conversation's workspace"

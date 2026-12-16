@@ -1,24 +1,32 @@
 #if canImport(UIKit)
 import UIKit
 
-/// 展示当次快照。原按钮行固定，其他行放在裁切的滚动区域；图片只随可见行创建。
-/// 长按期间手指停在列表上下边缘会自动滚动，仍由原输入栏上的同一次触摸选择。
+/// 展示当次快照。锚点行可选一个主操作，其余入口放在可以滚动的列表中。
+/// 移动同一次长按手势选择选项，图片只随可见行创建。
 final class AppAgentQuickActionsView: UIView {
     static let minimumWidth: CGFloat = 176
     static let maximumWidth: CGFloat = 266
 
-    let actions: [AppAgentQuickAction]
+    let anchorAction: AppAgentQuickAction?
+    let options: [AppAgentQuickAction]
+    var actions: [AppAgentQuickAction] {
+        anchorAction.map {
+            [$0] + options
+        } ?? options
+    }
     private(set) var layout: AppAgentQuickActionsLayout?
     private(set) var highlightedIndex: Int?
     /// 选中行变化时回调（含移出菜单变为 nil），控制器据此切换原按钮圆环的大小。
     var onHighlightChange: ((Int?) -> Void)?
     var highlightedAction: AppAgentQuickAction? {
-        highlightedIndex.map { index in
-            actions[index]
+        guard let index = highlightedIndex else {
+            return nil
         }
+        return index == 0 ? anchorAction : options[index - 1]
     }
 
     private let dimmingView = UIView()
+    private var liftedAnchorHost: UIView?
     private let materialView: UIVisualEffectView
     private let usesGlass: Bool
     private let listView = UIScrollView()
@@ -28,9 +36,10 @@ final class AppAgentQuickActionsView: UIView {
     private var scrollDirection: CGFloat = 0
     private var displayLink: CADisplayLink?
 
-    init(actions: [AppAgentQuickAction]) {
+    init(anchorAction: AppAgentQuickAction? = nil, options: [AppAgentQuickAction]) {
         let effect = Self.makeBackgroundEffect()
-        self.actions = actions
+        self.anchorAction = anchorAction
+        self.options = options
         self.materialView = UIVisualEffectView(effect: effect)
         self.usesGlass = !(effect is UIBlurEffect)
         super.init(frame: .zero)
@@ -67,7 +76,7 @@ final class AppAgentQuickActionsView: UIView {
     /// 只测量标题，不构造图片或菜单行。
     var preferredWidth: CGFloat {
         let font = UIFont.systemFont(ofSize: 17)
-        let titleWidth = actions.dropFirst().map { action in
+        let titleWidth = options.map { action in
             ceil((action.title as NSString).size(withAttributes: [.font: font]).width)
         }.max() ?? 0
         let width = titleWidth + 16 * 2 + 24 + 12 + AppAgentQuickActionsLayout.contentInset * 2
@@ -75,17 +84,35 @@ final class AppAgentQuickActionsView: UIView {
     }
 
     func show(anchorFrame: CGRect, in screenView: UIView, below anchorView: UIView, animated: Bool) {
-        guard let cardHost = anchorView.superview, !actions.isEmpty else {
+        guard let anchorHost = anchorView.superview, !actions.isEmpty else {
             return
         }
+        let cardHost: UIView
+        let anchor: UIView
+        if anchorHost.superview === screenView {
+            cardHost = anchorHost
+            anchor = anchorView
+        } else {
+            // 顶栏位于对话面板的裁切窗口内。菜单在当前窗口展示，原按钮继续跟踪长按。
+            let liftedHost = UIView(frame: screenView.bounds)
+            liftedHost.isUserInteractionEnabled = false
+            let replica = anchorView.snapshotView(afterScreenUpdates: false) ?? UIView()
+            replica.frame = anchorFrame
+            replica.layer.zPosition = 2
+            liftedHost.addSubview(replica)
+            screenView.addSubview(liftedHost)
+            liftedAnchorHost = liftedHost
+            cardHost = liftedHost
+            anchor = replica
+        }
         let layout = AppAgentQuickActionsLayout.make(
-            anchorFrame: anchorFrame, width: preferredWidth, itemCount: actions.count,
+            anchorFrame: anchorFrame, width: preferredWidth, itemCount: options.count + 1,
             bounds: screenView.bounds, safeAreaInsets: screenView.safeAreaInsets
         )
         self.layout = layout
         dimmingView.frame = screenView.bounds
         screenView.insertSubview(dimmingView, belowSubview: cardHost)
-        cardHost.insertSubview(self, belowSubview: anchorView)
+        cardHost.insertSubview(self, belowSubview: anchor)
         bounds = CGRect(origin: .zero, size: layout.cardFrame.size)
         center = screenView.convert(CGPoint(x: layout.cardFrame.midX, y: layout.cardFrame.midY), to: cardHost)
         materialView.frame = bounds
@@ -93,16 +120,18 @@ final class AppAgentQuickActionsView: UIView {
         listView.frame = layout.listFrame
         listView.contentSize = CGSize(width: layout.listFrame.width, height: layout.listContentHeight)
         listView.contentOffset = CGPoint(x: 0, y: layout.initialContentOffset)
-        let anchorRow = makeRow(at: 0)
-        anchorRow.frame = layout.rowFrame(at: 0)
-        anchorRow.iconCenter = CGPoint(
-            x: layout.arrowCenterInCard.x - anchorRow.frame.minX,
-            y: layout.arrowCenterInCard.y - anchorRow.frame.minY
-        )
-        rowViews[0] = anchorRow
-        materialView.contentView.addSubview(anchorRow)
+        if let anchorAction {
+            let anchorRow = makeRow(action: anchorAction, isAnchor: true)
+            anchorRow.frame = layout.rowFrame(at: 0)
+            anchorRow.iconCenter = CGPoint(
+                x: layout.arrowCenterInCard.x - anchorRow.frame.minX,
+                y: layout.arrowCenterInCard.y - anchorRow.frame.minY
+            )
+            rowViews[0] = anchorRow
+            materialView.contentView.addSubview(anchorRow)
+            setHighlightedIndex(0, feedback: false)
+        }
         updateVisibleRows()
-        setHighlightedIndex(0, feedback: false)
         selectionFeedback.prepare()
 
         guard animated, !UIAccessibility.isReduceMotionEnabled else {
@@ -164,6 +193,7 @@ final class AppAgentQuickActionsView: UIView {
         UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
             self.alpha = 0
             self.dimmingView.alpha = 0
+            self.liftedAnchorHost?.alpha = 0
         }, completion: { _ in
             self.tearDown()
         })
@@ -177,6 +207,8 @@ final class AppAgentQuickActionsView: UIView {
         rowViews.removeAll()
         removeFromSuperview()
         dimmingView.removeFromSuperview()
+        liftedAnchorHost?.removeFromSuperview()
+        liftedAnchorHost = nil
     }
 
     /// 自动滚动也走这个入口，滚动后统一更新图片可见性与命中。
@@ -206,12 +238,12 @@ final class AppAgentQuickActionsView: UIView {
         }
         let offset = listView.contentOffset.y
         let first = max(0, Int(floor(offset / AppAgentQuickActionsLayout.rowHeight)))
-        let last = min(actions.count - 2, Int(ceil((offset + layout.listFrame.height) / AppAgentQuickActionsLayout.rowHeight)) - 1)
+        let last = min(options.count - 1, Int(ceil((offset + layout.listFrame.height) / AppAgentQuickActionsLayout.rowHeight)) - 1)
         guard first <= last else {
             return
         }
         let indices = (first...last).map { position in
-            layout.growsUpward ? actions.count - 1 - position : position + 1
+            layout.growsUpward ? layout.itemCount - 1 - position : position + 1
         }.sorted()
         let visible = Set(indices)
         for (index, row) in rowViews where index != 0 && !visible.contains(index) {
@@ -222,7 +254,7 @@ final class AppAgentQuickActionsView: UIView {
             if let existing = rowViews[index] {
                 row = existing
             } else {
-                row = makeRow(at: index)
+                row = makeRow(action: options[index - 1], isAnchor: false)
                 rowViews[index] = row
             }
             row.frame = layout.listRowFrame(at: index)
@@ -233,10 +265,10 @@ final class AppAgentQuickActionsView: UIView {
         }
     }
 
-    private func makeRow(at index: Int) -> AppAgentQuickActionRowView {
-        let row = AppAgentQuickActionRowView(action: actions[index], showsTitle: index != 0)
+    private func makeRow(action: AppAgentQuickAction, isAnchor: Bool) -> AppAgentQuickActionRowView {
+        let row = AppAgentQuickActionRowView(action: action, showsTitle: !isAnchor)
         row.iconOnTrailingSide = layout?.opensLeft ?? false
-        row.scalesIconWithHighlight = index == 0
+        row.scalesIconWithHighlight = isAnchor
         row.layer.cornerRadius = AppAgentQuickActionsLayout.rowHeight / 2
         return row
     }
@@ -245,7 +277,8 @@ final class AppAgentQuickActionsView: UIView {
         guard let point = lastTouchPoint else {
             return
         }
-        setHighlightedIndex(layout?.itemIndex(at: point, contentOffset: listView.contentOffset.y), feedback: true)
+        let index = layout?.itemIndex(at: point, contentOffset: listView.contentOffset.y)
+        setHighlightedIndex(index == 0 && anchorAction == nil ? nil : index, feedback: true)
     }
 
     private func setHighlightedIndex(_ index: Int?, feedback: Bool) {
@@ -398,4 +431,67 @@ private final class AppAgentQuickActionRowView: UIView {
         }
     }
 }
+/// 一次长按选项会话。锚点和业务动作由调用方提供，锚点本身可以没有默认操作。
+@MainActor
+final class AppAgentQuickActionsPresentation {
+    private(set) weak var anchor: UIView?
+    private(set) var menu: AppAgentQuickActionsView?
+    private var onDismiss: (() -> Void)?
+
+    func show(
+        from anchor: UIView, in host: UIView, anchorAction: AppAgentQuickAction?, options: [AppAgentQuickAction],
+        animated: Bool, onHighlight: ((Int?) -> Void)? = nil, onDismiss: (() -> Void)? = nil
+    ) {
+        dismiss()
+        guard anchor.superview != nil, anchorAction != nil || !options.isEmpty else {
+            return
+        }
+        let panel = AppAgentQuickActionsView(anchorAction: anchorAction, options: options)
+        panel.onHighlightChange = onHighlight
+        panel.show(anchorFrame: anchor.convert(anchor.bounds, to: host), in: host, below: anchor, animated: animated)
+        self.anchor = anchor
+        menu = panel
+        self.onDismiss = onDismiss
+    }
+
+    func handle(_ event: AppAgentInputBarQuickActionsGestureEvent, from anchor: UIView, in host: UIView, opening: () -> Void) {
+        guard event.phase == .began || self.anchor === anchor else {
+            return
+        }
+        switch event.phase {
+        case .began:
+            opening()
+            if menu != nil {
+                Self.makeImpactGenerator(in: host).impactOccurred()
+            }
+        case .moved:
+            menu?.highlightItem(at: event.locationInHost)
+        case .ended:
+            menu?.highlightItem(at: event.locationInHost)
+            let action = menu?.highlightedAction
+            let selectedAt = Date()
+            dismiss(animated: true)
+            action?.handler(selectedAt)
+        case .cancelled:
+            dismiss()
+        }
+    }
+
+    func dismiss(animated: Bool = false) {
+        menu?.dismiss(animated: animated)
+        menu = nil
+        anchor = nil
+        let cleanup = onDismiss
+        onDismiss = nil
+        cleanup?()
+    }
+
+    static func makeImpactGenerator(in view: UIView) -> UIImpactFeedbackGenerator {
+        if #available(iOS 17.5, *) {
+            return UIImpactFeedbackGenerator(style: .medium, view: view)
+        }
+        return UIImpactFeedbackGenerator(style: .medium)
+    }
+}
+
 #endif

@@ -82,10 +82,10 @@ public enum AppAgentUIChangeReason: Equatable, Sendable {
     /// 展开态点 menu、手势结算判定为收起，或外部主动请求收起。
     case collapse
 
-    /// 展开态从 menu 按钮起手横向拖拽 resize，跟手逐帧。
+    /// 展开态从 menu 按钮起手横向拖拽 resize 的原生布局。
     case expandedResizePan
 
-    /// 收起态从 menu 按钮起手拖拽移动，跟手逐帧。
+    /// 收起态从 menu 按钮起手拖拽移动的原生布局。
     case collapsedMovePan
 
     /// 收起态拖拽结束后的吸附落点。
@@ -238,11 +238,13 @@ public protocol AppAgentUIDelegate: AnyObject {
     /// AppAgent 的展示状态变了：输入栏展开/收起/位置、对话面板的位置与高度、
     /// 键盘避让，以及当前盖住宿主的所有区域。
     ///
-    /// 对话面板上下移动时，在拖动、减速和后续动画全部结束后报告最终几何。
+    /// 对话面板和附件面板移动停稳后报告最终几何。输入栏或小球拖动结束后，
+    /// 发布目标几何和随后的吸附动画参数。
     /// 相同遮挡去重；实时命中或查询可直接读取 AgentUI.state。
     func appAgentUIStateDidChange(_ state: AppAgentUIState)
 
     /// 宿主当前页面底部需要 AppAgent 让出的高度（pt），例如首页底部 tab 栏；当前页面底部没有常驻控件返回 0。
+    /// 用于展开态输入栏与未保存拖拽位置的小球默认落点。
     ///
     /// AppAgent 在设置 `AgentUI.delegate` 时取一次，之后只在宿主调用
     /// `AgentUI.invalidateHostReservedBottomHeight()` 时重新取，结果缓存在

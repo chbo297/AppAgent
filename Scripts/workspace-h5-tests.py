@@ -15,6 +15,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = [
     ROOT / "Sources/Core/Foundation/JSONValue.swift",
+    ROOT / "Sources/Core/Foundation/Locked.swift",
+    ROOT / "Sources/Core/Foundation/Logger.swift",
     ROOT / "Sources/Core/Session/SessionWorkspace.swift",
     *(ROOT / "Sources/UI/Workspace" / (name + ".swift") for name in (
         "AppAgentWorkspaceH5Content", "AppAgentWorkspaceUIPolicy",

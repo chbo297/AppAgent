@@ -54,8 +54,7 @@ enum AppAgentInputBarFramePolicy {
         let storedExpandedWidth: CGFloat?
         let storedCollapsedPlacement: CGPoint?
 
-        /// 展开态此刻要让出的宿主预留高度（≥ 0），叠加在系统安全区之上、不属于安全区；
-        /// 各面板档位使用同一高度。键盘避让时不叠加。
+        /// 展开态静止位置和小球默认位置使用的宿主预留高度（≥ 0），叠加在系统安全区之上。
         var hostReservedBottomLift: CGFloat = 0
 
         /// 展开态的完整高度（输入栏按草稿行数给出，单行即 `barHeight`）。
@@ -65,7 +64,7 @@ enum AppAgentInputBarFramePolicy {
     // MARK: - 可用区域
 
     /// `avoidingKeyboard` 为 true 的是展开态口径：有键盘贴键盘，否则再让出宿主的底部高度；
-    /// 收起态胶囊（false）只避开安全区。
+    /// 小球的拖拽与落点恢复（false）只避开安全区，默认落点另减宿主预留高度。
     static func availableFrame(in context: Context, avoidingKeyboard: Bool) -> CGRect {
         let bounds = context.bounds
         let safeInsets = context.safeAreaInsets
@@ -328,11 +327,13 @@ enum AppAgentInputBarFramePolicy {
     static func defaultCollapsedFrame(_ context: Context) -> CGRect {
         let available = availableFrame(in: context, avoidingKeyboard: false)
         let width = AppAgentInputBarMetrics.collapsedMinWidth
+        let height = AppAgentInputBarMetrics.barHeight
+        let bottom = available.maxY - max(0, context.hostReservedBottomLift)
         return CGRect(
             x: max(available.minX, available.maxX - width),
-            y: max(available.minY, available.maxY - AppAgentInputBarMetrics.barHeight),
+            y: max(available.minY, bottom - height),
             width: width,
-            height: AppAgentInputBarMetrics.barHeight
+            height: height
         )
     }
 

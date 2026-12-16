@@ -16,10 +16,10 @@ import UIKit
 /// 会话一旦绑定，它的对话面板和工作区同时绑定在这套界面上，但两者各自展开 / 收起，互不牵连。
 /// 各状态独立记录：
 /// - `isUIVisible`：对话界面整体在显示（含收成小球）。界面暂时隐藏时会话仍然绑定着。
-/// - `isChatPanelExpanded`：对话面板展开；false 表示已收球或正在专注浏览工作区。界面隐藏期间记的是下次显示时的样子。
-///   注意这和面板档位 `AISession.chatPanel` 不同：档位 `.collapsed` 是展开状态下的最低一档，仍然可见。
+/// - `isChatPanelExpanded`：对话界面处于常规展示。收球或为工作区临时收起面板时为 false，后者保留最小档的拖拽条。
+///   `AISession.chatPanel` 单独保存常规展示的档位，包含最小档 `.collapsed`。
 /// - `isWorkspaceExpanded`：工作区展开（会话要显示工作区、有可显示的内容、工作区功能开着）。
-///   整体收球时为 false。会话记录的开关保留。
+///   收成小球时已显示的工作区保持展开，工作区按自己的显隐操作收起。
 /// - `isApplicationActive`：App 处于 active。
 /// - `isSceneActive`：绑定窗口所属场景处于 foregroundActive。
 ///
@@ -72,12 +72,14 @@ struct SessionUIBindingRecord: Sendable, Equatable {
 struct SessionUIOperationBinding: Sendable {
     enum Status { case invalid, waiting, ready }
 
+    let id: UUID
     let session: AISession
     let sceneIdentifier: String?
     private let turnID: Int
     private let status: @MainActor @Sendable () -> Status
 
     init(session: AISession, sceneIdentifier: String? = nil, status: @escaping @MainActor @Sendable () -> Status) {
+        self.id = session.uiBindingRecord?.id ?? UUID()
         self.session = session
         self.sceneIdentifier = sceneIdentifier
         self.turnID = session.currentTurnID

@@ -25,15 +25,30 @@ extension AppAgentViewController {
         chatPanelView.onSessionListRequested = { [weak self] in
             self?.toggleSessionSidebar()
         }
+        chatPanelCoordinator.onDisplayHeightChanged = { [weak self] in
+            self?.cancelChatPanelQuickActionsIfAnchorMoved()
+            self?.workspace?.followChatPanelToggle()
+        }
         chatPanelCoordinator.onMovementEnded = { [weak self] reason in
             if let reason {
                 // 自动展开也补齐折叠态跳过的阶段通知，并保留本轮回复高度。
                 self?.refreshChatIfNeeded(reason: reason)
+                self?.chatPanelView.listView.restoreWorkspaceReadingPosition()
             }
             self?.notifyUIStateChangeIfNeeded(reason: .chatPanelHeightPan)
         }
         chatPanelView.onCollapseRequested = { [weak self] in
-            self?.setChatPanelDetent(.peek, animated: true)
+            guard let self else {
+                return
+            }
+            self.makeQuickActionsHapticGenerator().impactOccurred()
+            self.setChatPanelDetent(.peek, animated: true)
+        }
+        chatPanelView.navigationBar.onCollapseButtonPress = { [weak self] gesture in
+            guard let self, let event = gesture.event(in: self.view) else {
+                return
+            }
+            self.handleQuickActionsGesture(event, source: .chatPanel)
         }
         chatPanelView.onNewSessionRequested = { [weak self] in
             self?.startNewSession()
@@ -45,7 +60,11 @@ extension AppAgentViewController {
             self?.onNavigationAccessoryTapped?()
         }
         chatPanelView.navigationBar.onWorkspaceTapped = { [weak self] in
-            self?.onWorkspaceTapped?()
+            guard let self, let action = self.onWorkspaceTapped else {
+                return
+            }
+            self.makeQuickActionsHapticGenerator().impactOccurred()
+            action()
         }
         chatPanelCoordinator.onDetentSettled = { [weak self] detent in
             self?.chatPanelDidSettle(at: detent)
@@ -66,7 +85,7 @@ extension AppAgentViewController {
             self?.workspace?.buttonState(for: message) ?? (false, false)
         }
         chatPanelView.listView.onBrowseWorkspace = { [weak self] message in
-            self?.workspace?.togglePresentation(for: message)
+            self?.workspace?.selectPresentation(for: message)
         }
         // 过程区展开态由 ViewController 持有：列表每轮结束都会整体重建，
         // 只有把「用户点开了哪一轮」记在这边才不会被重建擦掉。
@@ -180,6 +199,7 @@ extension AppAgentViewController {
         }
         // 收球时面板跟随输入栏淡出，工作区由绑定状态驱动。
         chatPanelContainer.apply(layout, animation: animation)
+        workspace?.followChatPanelToggle()
         if revealingChat {
             chatPanelView.listView.restoreWorkspaceReadingPosition()
         }
@@ -187,14 +207,6 @@ extension AppAgentViewController {
         // 决策卡片要停在 inputBar 上方：面板 viewport 会一直延伸到 inputBar 底下那一段。
         let panelBottomInView = chatPanelContainer.frame.maxY
         chatPanelView.decisionCardBottomInset = max(0, panelBottomInView - inputBar.frame.minY + 8)
-    }
-
-    func restoreChatPanelIfHidden() {
-        guard chatPanelContainer.isHidden else {
-            return
-        }
-        chatPanelContainer.isHidden = false
-        refreshChatIfNeeded()
     }
 
     /// 工作区容器挂进会话容器，位于对话面板之下。由 `AgentWorkspaceUI` 在要显示工作区时调用。
@@ -205,15 +217,34 @@ extension AppAgentViewController {
         container.didMove(toParent: self)
     }
 
-    /// 按会话保存的档位摆面板。输入框收成小球时面板看不见，只记下档位，展开时就在这一档。
+    /// 工作区浏览和返回对话共享会话的原档位，程序化收起只改变当前展示。
+    func setWorkspaceFocus(_ focus: WorkspaceFocus?, animated: Bool) {
+        guard workspaceFocus != focus else {
+            return
+        }
+        if workspaceFocus == nil {
+            chatPanelView.listView.rememberWorkspaceReadingPosition()
+        }
+        workspaceFocus = focus
+
+        // 全屏时面板跟随输入栏退场。挂载成功后由收球布局统一通知，避免重复渲染插槽。
+        if focus == .fullscreen {
+            return
+        }
+        applySessionChatPanel(currentSession?.chatPanel ?? .half, animated: animated)
+        notifyUIStateChangeIfNeeded(reason: .workspace)
+        updateDecisionCardEligibility()
+    }
+
+    /// 普通浏览工作区时暂用最小档，其余情况按会话保存的档位摆面板。
     func applySessionChatPanel(_ panel: SessionChatPanel, animated: Bool) {
         let detent: AppAgentChatPanelDetent
-        switch panel {
-        case .collapsed:
+        switch (workspaceFocus == .peek, panel) {
+        case (true, _), (_, .collapsed):
             detent = .peek
-        case .half:
+        case (_, .half):
             detent = .half
-        case .full:
+        case (_, .full):
             detent = .full
         }
         guard chatPanelCoordinator.currentDetent != detent else {
@@ -224,9 +255,14 @@ extension AppAgentViewController {
 
     /// 用户把面板拖停在某一档（或新消息自动展开）后写回当前会话。
     func chatPanelDidSettle(at detent: AppAgentChatPanelDetent) {
-        guard !inputBar.isCollapsed, !chatPanelContainer.isHidden else {
+        guard !inputBar.isCollapsed, workspaceFocus != .fullscreen else {
             return
         }
+        let wasYielding = isChatPanelYieldingToWorkspace
+        guard !wasYielding || detent != .peek else {
+            return
+        }
+        workspaceFocus = nil
         let panel: SessionChatPanel
         switch detent {
         case .peek:
@@ -237,6 +273,10 @@ extension AppAgentViewController {
             panel = .full
         }
         currentSession?.setChatPanel(panel)
+        if wasYielding {
+            notifyUIStateChangeIfNeeded(reason: .workspace)
+            updateDecisionCardEligibility()
+        }
     }
 
     /// 业务主动切换档位，实际动画和中途打断由 BODragScroll 管理。
@@ -265,7 +305,7 @@ extension AppAgentViewController {
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             return
         }
-        restoreChatPanelIfHidden()
+        setWorkspaceFocus(nil, animated: false)
         if usesFixedDebugReply {
             sendFixedDebugReply(to: trimmed, attachments: attachments)
         } else {

@@ -146,7 +146,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let bar = AppAgentChatPanelNavigationBar(frame: CGRect(x: 0, y: 0, width: 390, height: 48))
         let host = AppAgentNavigationAccessory(isActive: true, accessibilityName: "Host page")
         bar.accessory = host
-        bar.workspaceAccessory = AppAgentNavigationAccessory(isActive: false, accessibilityName: "Workspace")
+        bar.addSubview(bar.workspaceButton)
         var hostTaps = 0
         var workspaceTaps = 0
         bar.onAccessoryTapped = {
@@ -158,11 +158,22 @@ final class AgentWorkspaceUITests: XCTestCase {
         bar.layoutIfNeeded()
         XCTAssertFalse(bar.accessoryButton.frame.intersects(bar.workspaceButton.frame))
         XCTAssertLessThan(bar.accessoryButton.frame.maxX, bar.workspaceButton.frame.minX)
+        let reservedFrame = bar.workspaceToggleFrame
+        let hostAccessoryFrame = bar.accessoryButton.frame
+        let titleLabel = try XCTUnwrap(bar.subviews.compactMap {
+            $0 as? UILabel
+        }.first)
+        let titleFrame = titleLabel.frame
         try invokeRegisteredAction(bar.workspaceButton)
         XCTAssertEqual(workspaceTaps, 1)
         XCTAssertEqual(hostTaps, 0)
         XCTAssertEqual(bar.accessory, host)
-        bar.workspaceAccessory = nil
+        bar.workspaceButton.removeFromSuperview()
+        bar.setNeedsLayout()
+        bar.layoutIfNeeded()
+        XCTAssertEqual(bar.workspaceToggleFrame, reservedFrame)
+        XCTAssertEqual(bar.accessoryButton.frame, hostAccessoryFrame)
+        XCTAssertEqual(titleLabel.frame, titleFrame)
         XCTAssertFalse(bar.accessoryButton.isHidden)
         try invokeRegisteredAction(bar.accessoryButton)
         XCTAssertEqual(hostTaps, 1)
@@ -301,7 +312,7 @@ final class AgentWorkspaceUITests: XCTestCase {
                 """)
             let mode = collapsed ? "ball" : "expanded"
             let kind = collapsed ? "ball" : "inputBar"
-            XCTAssertEqual(values as? String, "4,\(mode),\(kind),\(Int(width)),\(Int(portraitBottom))")
+            XCTAssertEqual(values as? String, "6,\(mode),\(kind),\(Int(width)),\(Int(portraitBottom))")
         }
 
         window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
@@ -314,16 +325,20 @@ final class AgentWorkspaceUITests: XCTestCase {
     }
 
     func testWorkspaceScreenshotReportsCancellationBeforeInterpretingMissingImage() async {
-        let workspace = ScreenshotTool.WorkspaceCapture(isCurrent: { true }, render: { _ in
+        let previous = ScreenshotTool.workspaceCapturer
+        defer {
+            ScreenshotTool.workspaceCapturer = previous
+        }
+        ScreenshotTool.workspaceCapturer = { _, _ in
             await Task.yield()
             withUnsafeCurrentTask { $0?.cancel() }
             return nil
-        })
+        }
 
         let capture = Task {
             await ScreenshotTool.captureComposite(
                 .workspace, session: AISession(id: "cancelled-capture"), maxPixelWidth: 320,
-                context: .init(), workspace: workspace
+                context: .init()
             )
         }
 
@@ -333,7 +348,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(message, "Screenshot cancelled.")
     }
 
-    func testWorkspaceScreenshotPinsPresentationBeforeHostGate() async throws {
+    func testWorkspaceScreenshotResolvesSourceAfterHostGate() async throws {
         let gate = WorkspaceScreenshotGate()
         let tools = ToolCentral()
         let tool = ScreenshotTool()
@@ -343,22 +358,24 @@ final class AgentWorkspaceUITests: XCTestCase {
             toolCentral: tools
         )
         let session = await agent.createSession()
-        let previous = ScreenshotTool.prepareWorkspaceCapture
-        defer { ScreenshotTool.prepareWorkspaceCapture = previous }
-        ScreenshotTool.prepareWorkspaceCapture = { _ in
-            let generation = gate.generation
-            return ScreenshotTool.WorkspaceCapture(isCurrent: { gate.generation == generation }) { _ in
-                XCTFail("The screenshot must not render a presentation selected during the gate check")
-                return nil
+        let previous = ScreenshotTool.workspaceCapturer
+        defer {
+            ScreenshotTool.workspaceCapturer = previous
+        }
+        ScreenshotTool.workspaceCapturer = { requestedSession, width in
+            XCTAssertTrue(requestedSession === session)
+            XCTAssertEqual(width, 320)
+            XCTAssertEqual(gate.checkCount, 1)
+            return UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in
             }
         }
 
-        let output = try await tool.execute(arguments: ["target": .string("workspace")], session: session)
-        guard case .error(let message) = output else {
-            return XCTFail("Expected the workspace change to invalidate the request")
+        let output = try await tool.execute(arguments: [
+            "target": .string("workspace"), "maxWidth": .number(320)
+        ], session: session)
+        guard case .image = output else {
+            return XCTFail("Expected a screenshot after the host gate")
         }
-        XCTAssertEqual(gate.generation, 1)
-        XCTAssertTrue(message.contains("changed before capture"), message)
     }
 
     func testWorkspaceScreenshotDiscardsReboundLayersAfterWebSnapshot() async throws {
@@ -388,12 +405,12 @@ final class AgentWorkspaceUITests: XCTestCase {
         let webImage = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
 
         func capture(
-            snapshot: @escaping @MainActor @Sendable (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?
+            snapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?
         ) async throws -> UIImage? {
             for _ in 0..<500 {
                 if page.isPageReady {
-                    let capture = try XCTUnwrap(page.prepareCapture(takeWebSnapshot: snapshot, isStillPresented: { true }))
-                    return await capture.render(320)
+                    page.view.layoutIfNeeded()
+                    return await page.captureImage(for: first, maxPixelWidth: 320, takeWebSnapshot: snapshot)
                 }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -446,9 +463,34 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertNil(missingWebImage, "A missing H5 snapshot must not be reported as a complete workspace image")
         XCTAssertEqual(slot.snapshotCount, 0)
 
-        let stable = try await capture { _, _ in webImage }
-        XCTAssertNotNil(stable)
+        slot.view.backgroundColor = .red
+        let stable = try await capture { _, configuration in
+            let nativeScale = page.view.window?.screen.scale ?? UIScreen.main.scale
+            if nativeScale > 1 {
+                let width = try XCTUnwrap(configuration.snapshotWidth)
+                XCTAssertEqual(width.doubleValue, Double(320 / nativeScale), accuracy: 1)
+            }
+            try first.updateH5State(["tab": "updated"])
+            try page.render(session: first)
+            slot.view.backgroundColor = .blue
+            return webImage
+        }
+        let image = try XCTUnwrap(stable)
+        XCTAssertLessThanOrEqual(image.size.width * image.scale, 320)
         XCTAssertEqual(slot.snapshotCount, 1)
+
+        let pixels = try XCTUnwrap(image.cgImage)
+        let center = try XCTUnwrap(pixels.cropping(to: CGRect(x: pixels.width / 2, y: pixels.height / 2,
+                                                             width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let buffer = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                                    | CGBitmapInfo.byteOrder32Big.rawValue))
+            buffer.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertGreaterThan(rgba[2], rgba[0], "The fallback draws the same bound slot at composition time")
     }
 
     func testHostlessH5IgnoresStoredSlotsAndExtensionDisable() throws {
@@ -490,6 +532,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         // 首次写入就能使用通用面板，宿主的布局说明只随对应插槽的详细指南提供。
         XCTAssertTrue(standalone.description.contains("data-appagent-sheet"))
         XCTAssertTrue(withSlot.description.contains("data-appagent-sheet"))
+        XCTAssertFalse(standalone.description.contains(guide))
         XCTAssertFalse(withSlot.description.contains(guide))
         XCTAssertTrue(try XCTUnwrap(standalone.usageGuide).contains("data-appagent-sheet"))
         XCTAssertFalse(try XCTUnwrap(standalone.usageGuide).contains(guide))
@@ -754,6 +797,49 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(otherEvents, [modelEvent])
     }
 
+    func testChangeRequestCannotExecuteWithoutVisibleConfirmation() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = "<p>Review</p>"
+        }
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        ui.workspace.configure(host: host)
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        ui.show()
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { controller in
+            controller as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
+            view as? WKWebView
+        }.first)
+        for _ in 0..<250 where !page.isPageReady {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(page.isPageReady)
+        XCTAssertNil(page.view.window)
+        _ = try await web.evaluateJavaScript("""
+            hostApp.requestChanges('collection', {
+                approved:true
+            }).then(r => window.refused = !r.ok);
+            null
+            """)
+        for _ in 0..<250 {
+            if (try await web.evaluateJavaScript("!!window.refused") as? Bool) == true {
+                XCTAssertEqual(host.prepared, 0)
+                return
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTFail("Expected a refusal when native confirmation cannot be presented")
+    }
+
     func testVerifyRunsAgainstCurrentSessionWithoutWritingStateBack() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Workspace verification requires a foreground UIKit application")
@@ -786,6 +872,479 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         XCTAssertEqual(report.objectValue?["passed"], .bool(true))
         XCTAssertNil(session.workspace.h5.state["filter"])
+    }
+
+    func testRecoveredWorkspaceShowsPageAndHealthySlotWithReadOnlyBridge() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Recovered workspace presentation requires an active UIKit application")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = root.appendingPathComponent("recovered.json")
+        let snapshot = Data("""
+        {"id":"recovered","title":"Recovered","ownerAgentID":"workspace-ui-recovery","messages":[],
+         "createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z",
+         "workspace":{"isShown":true,"title":"Saved page",
+           "h5":{"isShown":true,"files":{
+               "index.html":"<main>Recovered page</main>"
+           },"state":{
+               }},
+           "slots":{"bad":{"isShown":true,"state":{
+               },"content":null},
+                    "canvas":{"isShown":true,"state":{
+                        },"content":{
+                        "label":"Good slot"
+                    }}}}}
+        """.utf8)
+        try snapshot.write(to: file)
+        let agent = makeIsolatedAgent(id: "workspace-ui-recovery", sessionStorage: FileSessionStorage(directory: root))
+        try await agent.restoreAll()
+        let session = try XCTUnwrap(agent.session(id: "recovered"))
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        ui.workspace.configure(host: host)
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+            withExtendedLifetime(host) {
+            }
+        }
+        ui.show()
+        let slot = try XCTUnwrap(ui.workspace.slotView(named: "canvas", forSession: session.id) as? WorkspaceSlotSpy)
+        XCTAssertEqual(slot.lastContent["label"], "Good slot")
+        let container = try XCTUnwrap(ui.viewController.children.compactMap {
+            $0 as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap {
+            $0 as? WKWebView
+        }.first)
+        for _ in 0..<250 where !page.isPageReady {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(page.isPageReady)
+        let text = try await web.evaluateJavaScript("document.querySelector('main').textContent") as? String
+        XCTAssertEqual(text, "Recovered page")
+        let denial = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
+            web.callAsyncJavaScript("return (await hostApp.invoke('read', {})).error",
+                                    arguments: [:], in: nil, in: .page) { result in
+                continuation.resume(with: result.map {
+                    $0 as? String
+                })
+            }
+        }
+        XCTAssertEqual(denial, "workspace history is read-only")
+        XCTAssertEqual(try Data(contentsOf: file), snapshot)
+    }
+
+    func testWorkspaceRevealAlignsWithHeaderAboveHostBottomBar() async throws {
+        try await verifyWorkspaceRevealAboveHostBottomBar(chatPanel: .half)
+    }
+
+    func testWorkspaceRevealAlignsWithInputAboveHostBottomBar() async throws {
+        try await verifyWorkspaceRevealAboveHostBottomBar(chatPanel: .collapsed)
+    }
+
+    private func verifyWorkspaceRevealAboveHostBottomBar(chatPanel: SessionChatPanel) async throws {
+        guard UIApplication.shared.applicationState == .active, UIView.areAnimationsEnabled,
+              !UIAccessibility.isReduceMotionEnabled else {
+            throw XCTSkip("Workspace page motion requires an active UIKit application with animations")
+        }
+
+        let frame = UIScreen.main.bounds
+        let host = UIWindow(frame: frame)
+        let hostController = UIViewController()
+        hostController.view.backgroundColor = UIColor(red: 0.84, green: 0.91, blue: 0.90, alpha: 1)
+        host.rootViewController = hostController
+        host.isHidden = false
+
+        let agent = agent()
+        let session = await agent.createSession()
+        session.setChatPanel(chatPanel)
+        try session.updateWorkspace { workspace in
+            workspace.isShown = true
+            workspace.h5.files["index.html"] = """
+            <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+            <style>
+            html {
+                background: #eaf2ff;
+                color: #152d48;
+                font: 17px -apple-system;
+            }
+            main {
+                margin: 90px 22px;
+                padding: 24px;
+                background: white;
+                border-radius: 22px;
+            }
+            h1 {
+                margin: 0 0 12px;
+                font-size: 28px;
+            }
+            p {
+                color: #385b87;
+                line-height: 1.6;
+            }
+            </style>
+            <main><h1>周末漫步路线</h1><p>湖滨步道 · 旧城街巷 · 公园</p></main>
+            """
+        }
+
+        let ui = AgentUI(agent: agent, session: session, window: AppAgentWindow(frame: frame))
+        let controller = ui.viewController
+        let hostBottomLift: CGFloat = 64
+        controller.hostReservedBottomHeight = hostBottomLift
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+            host.isHidden = true
+        }
+        ui.show()
+        let container = try XCTUnwrap(controller.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        let animationKey = "workspaceReveal"
+        let button = controller.chatPanelView.navigationBar.workspaceButton
+        for _ in 0..<100 where !page.isPageReady {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(page.isPageReady)
+        let canvasFrame = page.canvas.frame
+        let web = try XCTUnwrap(page.canvas.subviews.compactMap { subview in
+            subview as? WKWebView
+        }.first)
+        let webSize = web.bounds.size
+        let presentationHost = try XCTUnwrap(container.view.superview)
+        let expandedWorkspaceInputBottom = controller.inputBar.frame.maxY
+        XCTAssertEqual(controller.effectiveHostReservedBottomHeight, 0)
+        try await Task.sleep(for: .milliseconds(450))
+
+        try invokeRegisteredAction(button)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertNil(container.currentChild)
+        let expectedDock: UIView = chatPanel == .collapsed ? controller.inputBar : controller.chatPanelView.navigationBar
+        XCTAssertTrue(button.superview === expectedDock)
+        XCTAssertEqual(controller.effectiveHostReservedBottomHeight, hostBottomLift)
+        XCTAssertEqual(controller.inputBar.frame.maxY, expandedWorkspaceInputBottom - hostBottomLift, accuracy: 0.1)
+        let snapshot = try XCTUnwrap(presentationHost.subviews.first { view in
+            view.layer.mask?.animation(forKey: animationKey) != nil
+        })
+        let closingMask = try XCTUnwrap(snapshot.layer.mask as? CAShapeLayer)
+        let closingPath = try XCTUnwrap(closingMask.path)
+        let root = controller.view!
+        let dock = root.convert(button.bounds, from: button)
+        let circle = snapshot.convert(closingPath.boundingBox, to: root)
+        XCTAssertEqual(circle.midX, dock.midX, accuracy: 0.1)
+        XCTAssertEqual(circle.midY, dock.midY, accuracy: 0.1)
+        XCTAssertEqual(circle.width, min(dock.width, dock.height), accuracy: 0.1)
+        let closingMotion = try XCTUnwrap(closingMask.animation(forKey: animationKey))
+        let movingIcon = try XCTUnwrap(root.subviews.first { view in
+            view.layer.animation(forKey: "workspaceTogglePosition") != nil
+        })
+        let iconMotion = try XCTUnwrap(movingIcon.layer.animation(forKey: "workspaceTogglePosition") as? CABasicAnimation)
+        let inputMotion = try XCTUnwrap(controller.inputBar.layer.animation(forKey: "position"))
+        XCTAssertEqual(closingMotion.duration, iconMotion.duration)
+        XCTAssertEqual(closingMotion.duration, inputMotion.duration, accuracy: 0.001)
+        XCTAssertFalse(snapshot.isUserInteractionEnabled)
+        XCTAssertEqual(snapshot.bounds.size, canvasFrame.size)
+        XCTAssertTrue(CATransform3DIsIdentity(snapshot.layer.transform))
+        for _ in 0..<80 where snapshot.superview != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(snapshot.superview)
+
+        try invokeRegisteredAction(button)
+        XCTAssertTrue(container.currentChild === page)
+        XCTAssertEqual(controller.effectiveHostReservedBottomHeight, 0)
+        XCTAssertEqual(controller.inputBar.frame.maxY, expandedWorkspaceInputBottom, accuracy: 0.1)
+        let openingIcon = try XCTUnwrap(root.subviews.first { view in
+            view.layer.animation(forKey: "workspaceTogglePosition") != nil
+        })
+        let openingMotion = try XCTUnwrap(openingIcon.layer.animation(forKey: "workspaceTogglePosition") as? CABasicAnimation)
+        let openingStart = try XCTUnwrap(openingMotion.fromValue as? CGPoint)
+        XCTAssertEqual(openingStart.x, dock.midX, accuracy: 0.1)
+        XCTAssertEqual(openingStart.y, dock.midY, accuracy: 0.1)
+        let openingMask = try XCTUnwrap(page.canvas.layer.mask as? CAShapeLayer)
+        XCTAssertNotNil(openingMask.animation(forKey: animationKey))
+        let openingPath = try XCTUnwrap(openingMask.path)
+        let floating = button.convert(button.bounds, to: page.canvas)
+        XCTAssertEqual(openingPath.boundingBox.midX, floating.midX, accuracy: 0.1)
+        XCTAssertEqual(openingPath.boundingBox.midY, floating.midY, accuracy: 0.1)
+        XCTAssertTrue(openingPath.contains(.zero))
+        XCTAssertTrue(openingPath.contains(CGPoint(x: canvasFrame.width, y: canvasFrame.height)))
+        XCTAssertTrue(CATransform3DIsIdentity(page.canvas.layer.transform))
+        XCTAssertEqual(page.canvas.frame, canvasFrame)
+        XCTAssertEqual(web.bounds.size, webSize)
+
+        // Closing again removes the live mask without changing the canvas geometry.
+        try invokeRegisteredAction(button)
+        XCTAssertNil(container.currentChild)
+        XCTAssertNil(page.canvas.layer.mask)
+        XCTAssertEqual(page.canvas.frame, canvasFrame)
+    }
+
+    func testWorkspaceToggleBackdropFadesInPlaceAfterPageDetaches() async throws {
+        guard UIView.areAnimationsEnabled, !UIAccessibility.isReduceMotionEnabled else {
+            throw XCTSkip("Workspace backdrop transition requires animations")
+        }
+        let root = UIViewController()
+        let container = AppAgentWorkspaceContainerVC()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+        root.addChild(container)
+        container.view.frame = root.view.bounds
+        root.view.addSubview(container.view)
+        container.didMove(toParent: root)
+
+        let page = AppAgentWorkspacePageVC()
+        container.showPage(page)
+        let backdrop = try XCTUnwrap(page.view.subviews.compactMap { view in
+            view as? UIVisualEffectView
+        }.first)
+        let frame = root.view.convert(backdrop.bounds, from: backdrop)
+        XCTAssertFalse(backdrop.isUserInteractionEnabled)
+        XCTAssertNotNil(backdrop.effect)
+        container.hidePage(animatingToggleBackdrop: true)
+        XCTAssertNil(container.currentChild)
+        XCTAssertTrue(container.view.isHidden)
+        XCTAssertTrue(backdrop.superview === root.view)
+        XCTAssertEqual(backdrop.frame, frame)
+        XCTAssertNil(backdrop.effect)
+        for _ in 0..<50 where backdrop.superview != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(backdrop.superview)
+    }
+
+    func testForegroundH5NeedsNoHostAndWorkspaceToggleLeavesHostAccessoryAlone() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Foreground workspace requires an active UIKit application")
+        }
+        let agent = agent()
+        let session = await agent.createSession()
+        let dock = SessionWorkspace.TogglePosition(edge: .right, fraction: 0.25)
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.togglePosition = dock
+            data.h5.files["index.html"] = "<main>H5 without a host</main>"
+        }
+        let ui = AgentUI(agent: agent, session: session,
+                         window: AgentUITestWindow())
+        ui.viewController.decisionCardController = AppAgentDecisionCardController()
+        let controller = ui.viewController
+        let workspace = ui.workspace
+        defer {
+            ui.hide()
+            workspace.tearDown()
+        }
+        let hostAccessory = AppAgentNavigationAccessory(isActive: true, accessibilityName: "Host")
+        controller.navigationAccessory = hostAccessory
+        var hostTaps = 0
+        controller.onNavigationAccessoryTapped = {
+            hostTaps += 1
+        }
+        ui.show()
+        XCTAssertNil(controller.view.window, "Headless coverage must not depend on a real UIKit window")
+        XCTAssertTrue(ui.state.isWindowVisible)
+        XCTAssertTrue(controller.allowsUIUpdates)
+        XCTAssertNotNil(workspace.liveReport(session: session))
+        XCTAssertNotNil(controller.workspaceAccessory)
+        let navigationBar = controller.chatPanelView.navigationBar
+        let button = navigationBar.workspaceButton
+        let container = try XCTUnwrap(controller.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        XCTAssertTrue(button.superview === container.currentChild?.view)
+        XCTAssertEqual(button.subviews.count, 1)
+        XCTAssertTrue(button.subviews.first is AppAgentPageToggleGlyph)
+        XCTAssertTrue(button.isExpanded)
+        try invokeRegisteredAction(button)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertTrue(button.superview === navigationBar)
+        XCTAssertEqual(button.subviews.count, 1)
+        XCTAssertTrue(navigationBar.accessoryButton.subviews.first is UIVisualEffectView)
+        XCTAssertFalse(button.isExpanded)
+        XCTAssertEqual(controller.navigationAccessory, hostAccessory)
+        XCTAssertEqual(hostTaps, 0)
+        XCTAssertNil(workspace.liveReport(session: session))
+        try invokeRegisteredAction(navigationBar.accessoryButton)
+        XCTAssertEqual(hostTaps, 1)
+
+        let drag = controller.chatPanelCoordinator.dragScrollView
+        let peek = try XCTUnwrap(drag.minimumDisplayHeight)
+        drag.scroll(toDisplayHeight: peek + 44, animated: false) { _ in
+        }
+        XCTAssertTrue(button.superview === controller.view)
+        XCTAssertFalse(button.isUserInteractionEnabled)
+        let start = button.frame
+        drag.scroll(toDisplayHeight: peek + 20, animated: false) { _ in
+        }
+        XCTAssertTrue(button.superview === controller.view)
+        XCTAssertGreaterThan(button.frame.midY, start.midY)
+        drag.scroll(toDisplayHeight: peek + 44, animated: false) { _ in
+        }
+        XCTAssertEqual(button.frame.midY, start.midY, accuracy: 0.01)
+
+        controller.setChatPanelDetent(.peek, animated: false)
+        for _ in 0..<50 where button.superview !== controller.inputBar {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(button.superview === controller.inputBar)
+        XCTAssertTrue(button.isUserInteractionEnabled)
+        XCTAssertEqual(button.subviews.count, 1)
+        let voiceX = controller.inputBar.inputSourceButton.frame.minX
+        XCTAssertEqual(voiceX - button.frame.maxX, AppAgentInputBarMetrics.innerPadding - 3)
+        XCTAssertLessThan(button.frame.minX + button.touchBounds.maxX, voiceX)
+        try invokeRegisteredAction(button)
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertTrue(button.superview === container.currentChild?.view)
+        XCTAssertEqual(button.floatingPosition, dock)
+        let emptySession = await agent.createSession()
+        try ui.setSession(emptySession)
+        XCTAssertNil(button.superview)
+    }
+
+    func testNativeSlotShowsProgressWithoutLoadingH5() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        ui.workspace.configure(host: host)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+
+        let turn = session.addUserMessage("绘制路线")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        let record = try XCTUnwrap(session.turnRecord(turnID: turn))
+        session.uiState.beginRunActivity(runID: run)
+        session.uiState.openRunActivity(runID: run, turnID: turn, startedAt: record.startedAt)
+        let tool = AppAgentWorkspaceTool(slots: host.workspaceSlots)
+        let result = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try await tool.execute(arguments: [
+                "op": .string("show"), "target": .string("canvas"), "trigger": .string("preview")
+            ], session: session)
+        }
+        guard case .json(.object(let receipt)) = result else {
+            return XCTFail(result.stringValue)
+        }
+        XCTAssertEqual(receipt["focused"], .bool(true))
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        let progress = try XCTUnwrap(page.canvas.subviews.compactMap { view in
+            view as? AppAgentWorkspaceProgressView
+        }.first)
+        XCTAssertFalse(progress.isHidden)
+        XCTAssertFalse(progress.isUserInteractionEnabled)
+        XCTAssertFalse(page.isPageReady)
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+
+        session.advanceTurnStage(turnID: turn, stage: .tooling, runID: run)
+        session.uiState.appendRunActivity(.toolStarted(.init(id: "draw", name: "canvas_draw", arguments: [:])),
+                                          runID: run, turnID: turn)
+        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") != true {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(progress.accessibilityLabel?.contains("canvas_draw") == true)
+        session.uiState.appendRunActivity(.toolCompleted(id: "draw", result: .text("drawn")),
+                                          runID: run, turnID: turn)
+        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") == true {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(progress.accessibilityLabel, "正在处理…")
+
+        try ui.switchView(to: .chatPanel, for: session, animated: false)
+        XCTAssertTrue(progress.isHidden)
+        try ui.switchView(to: .workspace, for: session, fullscreen: true, animated: false)
+        XCTAssertFalse(progress.isHidden)
+
+        let readyView = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try await tool.execute(arguments: [
+                "op": .string("switch_view"), "target": .string("workspace"), "trigger": .string("now")
+            ], session: session)
+        }
+        XCTAssertEqual(readyView.stringValue, "workspace")
+        XCTAssertTrue(progress.isHidden)
+        XCTAssertFalse(session.turnRecord(turnID: turn)?.isFinished == true)
+        session.advanceTurnStage(turnID: turn, stage: .requesting, runID: run)
+        session.uiState.setRunStage(.requesting)
+        XCTAssertNil(ui.workspace.progress(for: session, runID: run))
+
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        session.uiState.setStreaming(false)
+        for _ in 0..<100 where !progress.isHidden {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(progress.isHidden)
+        XCTAssertNotNil(ui.workspace.slotView(named: "canvas", forSession: session.id))
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+    }
+
+    func testFullscreenPreservesNativeSlotAndRestoresEachChatHeight() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        ui.workspace.configure(host: host)
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let controller = ui.viewController
+        let tool = AppAgentWorkspaceTool(slots: host.workspaceSlots)
+        let result = try await tool.execute(arguments: [
+            "op": .string("show"), "target": .string("canvas"),
+            "trigger": .string("now"), "fullscreen": .bool(true)
+        ], session: session)
+        guard case .json(.object(let receipt)) = result else {
+            return XCTFail(result.stringValue)
+        }
+        XCTAssertEqual(receipt["focused"], .bool(true))
+        let slot = try XCTUnwrap(ui.workspace.slotView(named: "canvas", forSession: session.id) as? WorkspaceSlotSpy)
+        let frame = slot.view.frame
+        let heights: [(SessionChatPanel, AppAgentChatPanelDetent)] = [
+            (.collapsed, .peek), (.half, .half), (.full, .full)
+        ]
+        for (height, detent) in heights {
+            try ui.switchView(to: .chatPanel, for: session, animated: false)
+            session.setChatPanel(height)
+            controller.applySessionChatPanel(height, animated: false)
+            try ui.switchView(to: .workspace, for: session, animated: false)
+            XCTAssertEqual(controller.chatPanelCoordinator.currentDetent, .peek)
+            try ui.switchView(to: .workspace, for: session, fullscreen: true, animated: false)
+            XCTAssertTrue(ui.state.isInputBarCollapsed)
+            XCTAssertTrue(ui.workspace.hasVisibleSessionContent(session: session))
+            XCTAssertEqual(slot.view.frame, frame)
+            XCTAssertEqual(session.chatPanel, height)
+            try ui.switchView(to: .chatPanel, for: session, animated: false)
+            XCTAssertEqual(controller.chatPanelCoordinator.currentDetent, detent)
+            XCTAssertEqual(session.chatPanel, height)
+        }
+        XCTAssertEqual(slot.bindCount, 1)
+        XCTAssertEqual(slot.unbindCount, 0)
+
+        try ui.switchView(to: .workspace, for: session, fullscreen: true, animated: false)
+        slot.failBinding = true
+        try session.updateSlotContent(["items": "changed"], slot: "canvas")
+        ui.workspace.chatViewController(controller, didSwitchSessionTo: session.id)
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+        XCTAssertFalse(ui.state.isWorkspaceExpanded)
+        XCTAssertEqual(session.uiBinding?.isForeground, false)
+        XCTAssertFalse(ui.workspace.hasVisibleSessionContent(session: session))
     }
 
     func testWorkspaceToolKeepsBackgroundWritesAndAllowsBoundSmallBallToSwitchViews() async throws {
@@ -828,7 +1387,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(ui.displayState, .expanded)
     }
 
-    func testWorkspaceRequestDoesNotHideReplacementSession() async throws {
+    func testFullscreenRequestDoesNotCollapseReplacementSession() async throws {
         final class SwitchOnPresentation: AppAgentUIDelegate {
             var onPresentation: (() -> Void)?
 
@@ -871,57 +1430,16 @@ final class AgentWorkspaceUITests: XCTestCase {
                 }
             }
             ui.delegate = observer
-            XCTAssertThrowsError(try ui.switchView(to: .workspace, for: first, animated: false))
+            XCTAssertThrowsError(try ui.switchView(to: .workspace, for: first, fullscreen: true, animated: false))
             let selected = returnBeforeCommit ? first : next
             XCTAssertTrue(ui.session === selected)
             XCTAssertFalse(ui.state.isInputBarCollapsed)
-            XCTAssertFalse(ui.viewController.chatPanelContainer.isHidden)
             XCTAssertEqual(selected.uiBinding?.isChatPanelVisible, true)
             XCTAssertNotNil(ui.workspace.liveReport(session: selected))
         }
     }
 
-    func testForegroundH5NeedsNoHostAndWorkspaceToggleLeavesHostAccessoryAlone() async throws {
-        guard UIApplication.shared.applicationState == .active else {
-            throw XCTSkip("Foreground workspace requires an active UIKit application")
-        }
-        let agent = agent()
-        let session = await agent.createSession()
-        try session.updateWorkspace { data in
-            data.isShown = true
-            data.h5.files["index.html"] = "<main>H5 without a host</main>"
-        }
-        let ui = AgentUI(agent: agent, session: session,
-                         window: AgentUITestWindow())
-        ui.viewController.decisionCardController = AppAgentDecisionCardController()
-        let controller = ui.viewController
-        let workspace = ui.workspace
-        defer {
-            ui.hide()
-            workspace.tearDown()
-        }
-        let hostAccessory = AppAgentNavigationAccessory(isActive: true, accessibilityName: "Host")
-        controller.navigationAccessory = hostAccessory
-        var hostTaps = 0
-        controller.onNavigationAccessoryTapped = {
-            hostTaps += 1
-        }
-        ui.show()
-        XCTAssertNil(controller.view.window, "Headless coverage must not depend on a real UIKit window")
-        XCTAssertTrue(ui.state.isWindowVisible)
-        XCTAssertTrue(controller.allowsUIUpdates)
-        XCTAssertNotNil(workspace.liveReport(session: session))
-        XCTAssertNotNil(controller.workspaceAccessory)
-        try invokeRegisteredAction(controller.chatPanelView.navigationBar.workspaceButton)
-        XCTAssertFalse(session.workspace.isShown)
-        XCTAssertEqual(controller.navigationAccessory, hostAccessory)
-        XCTAssertEqual(hostTaps, 0)
-        XCTAssertNil(workspace.liveReport(session: session))
-        try invokeRegisteredAction(controller.chatPanelView.navigationBar.accessoryButton)
-        XCTAssertEqual(hostTaps, 1)
-    }
-
-    func testCollapsingAgentSuspendsWorkspaceAndRestoresItsOwnPreference() async throws {
+    func testCollapsingInputBarKeepsWorkspaceUntilItsOwnButtonClosesIt() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Foreground workspace requires an active UIKit application")
         }
@@ -949,20 +1467,50 @@ final class AgentWorkspaceUITests: XCTestCase {
                                                            isWorkspaceExpanded: true, isApplicationActive: true))
         XCTAssertTrue(ui.state.isWorkspaceExpanded)
 
-        ui.setDisplayState(.collapsed, animated: false)
+        controller.inputBarDidRequestCollapse(controller.inputBar)
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+        XCTAssertTrue(container.currentChild === page)
+        XCTAssertNotNil(workspace.liveReport(session: session))
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(session.uiBinding?.isWorkspaceVisible, true)
+        XCTAssertEqual(session.uiBinding?.isChatPanelVisible, false)
+
+        let center = NotificationCenter.default
+        center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        defer {
+            if !controller.isApplicationActive {
+                center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            }
+        }
+        let turn = session.addUserMessage("Refresh the workspace")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try session.updateWorkspace { data in
+                data.h5.files["index.html"] = "<main>new workspace result</main>"
+            }
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        XCTAssertEqual(session.selectedWorkspaceRunID, run)
+        workspace.activityDidChange()
+        XCTAssertTrue(container.currentChild === page)
+        XCTAssertFalse(workspace.hasVisibleSessionContent(session: session))
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(container.currentChild === page)
+        XCTAssertTrue(page.isBound(to: session))
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+
+        let toggle = try XCTUnwrap(page.view.subviews.compactMap { view in
+            view as? AppAgentPageToggleButton
+        }.first)
+        try invokeRegisteredAction(toggle)
         XCTAssertTrue(ui.state.isInputBarCollapsed)
         XCTAssertFalse(ui.state.isWorkspaceExpanded)
-        XCTAssertNil(container.currentChild)
         XCTAssertTrue(container.view.isHidden)
         XCTAssertNil(workspace.liveReport(session: session))
-        XCTAssertFalse(workspace.hasVisibleSessionContent(session: session))
-        XCTAssertTrue(session.workspace.isShown)
         XCTAssertEqual(session.uiBinding?.isForeground, false)
-        ui.setDisplayState(.expanded, animated: false)
-        XCTAssertTrue(container.currentChild === page)
-        XCTAssertTrue(workspace.hasVisibleSessionContent(session: session))
-        page.onCollapse?()
-        ui.setDisplayState(.collapsed, animated: false)
+
         ui.setDisplayState(.expanded, animated: false)
         XCTAssertFalse(session.workspace.isShown)
         XCTAssertNil(container.currentChild)
@@ -1246,7 +1794,17 @@ final class AgentWorkspaceUITests: XCTestCase {
 }
 
 @MainActor
-private final class WorkspaceExtensionSpy: AppAgentWorkspaceHost {
+private final class WorkspaceExtensionSpy: AppAgentWorkspaceChangeHost {
+    var prepared = 0
+
+    func prepareWorkspaceChange(_ name: String, params: JSONValue, session: AISession) throws -> AppAgentWorkspaceChange {
+        prepared += 1
+        return AppAgentWorkspaceChange(title: "Review", details: name) { _ in
+            XCTFail("A script must never approve its own request")
+            return .error("unexpected")
+        }
+    }
+
     var enabled = true
     var makeCount = 0
     var slots = [AppAgentWorkspaceSlot(name: "canvas", summary: "A native canvas")]
@@ -1292,7 +1850,12 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
         frameAtSafeArea = view.frame
     }
 
+    var failBinding = false
+
     func bind(session: AISession, content: [String: String], state: [String: String]) throws {
+        if failBinding {
+            throw AppAgentViewSwitchError.unavailable
+        }
         bindCount += 1
         self.session = session
         lastContent = content
@@ -1319,10 +1882,10 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
 }
 @MainActor
 private final class WorkspaceScreenshotGate: ToolExecutionGate {
-    private(set) var generation = 0
+    private(set) var checkCount = 0
 
     func rejection(for tool: any ToolProtocol, arguments: [String: JSONValue], session: AISession) async -> String? {
-        generation += 1
+        checkCount += 1
         return nil
     }
 }

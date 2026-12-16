@@ -100,7 +100,7 @@ extension AppAgentViewController {
 
     /// 生效的预留高度可能变了（宿主页面切换、配套页面展开 / 收起）：已上屏时在一个 UIView 动画块里重排，
     /// 输入栏、面板容器和当前档位的展示高度共用同一条动画曲线；首帧前只标记布局。
-    func relayoutForHostReservedBottomChange() {
+    func relayoutForHostReservedBottomChange(duration: TimeInterval = AppAgentViewController.hostReservedBottomChangeDuration) {
         guard isViewLoaded else {
             return
         }
@@ -109,7 +109,7 @@ extension AppAgentViewController {
             return
         }
         UIView.animate(
-            withDuration: Self.hostReservedBottomChangeDuration,
+            withDuration: duration,
             delay: 0,
             options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
             animations: {
@@ -174,8 +174,7 @@ extension AppAgentViewController {
         let didChange = didInputBarFrameChange(from: oldFrame, to: targetFrame)
         if didChange {
             if quickActionsView != nil {
-                inputBar.cancelQuickActionsPress()
-                dismissQuickActions()
+                cancelQuickActionsPress()
             }
             inputBar.setInputBarFrame(targetFrame, animation: animation)
             voiceInputOverlayView.inputBarTopY = voiceInputOverlayView.convert(targetFrame.origin, from: view).y
@@ -205,20 +204,25 @@ extension AppAgentViewController {
     }
 
     func expandInputBar(animation: AppAgentInputBarFrameAnimation) {
-        let savedPanel = currentSession?.chatPanel
-        restoreChatPanelIfHidden()
         isDraggingExpandedInputBar = false
         isDraggingCollapsedInputBar = false
         resetExpandedResizeInteractionTracking()
         resetCollapsedMoveTracking()
         resetExpandedResizeWidthHoldTracking()
+
+        // 在展开布局通知宿主前退出全屏，避免宿主收到输入栏已展开、对话却仍不可见的状态。
+        if workspaceFocus == .fullscreen {
+            workspaceFocus = nil
+        }
         applyInputBarFrame(
             AppAgentInputBarFramePolicy.preferredExpandedFrame(inputBarLayoutContext),
             animation: animation,
             reason: .expand
         )
-        if let savedPanel {
-            applySessionChatPanel(savedPanel, animated: false)
+        if isChatPanelYieldingToWorkspace {
+            setWorkspaceFocus(nil, animated: animation.isAnimated)
+        } else if let panel = currentSession?.chatPanel {
+            applySessionChatPanel(panel, animated: false)
         }
     }
 
@@ -236,7 +240,6 @@ extension AppAgentViewController {
             animation: animated ? .standard : .immediate,
             reason: .collapse
         )
-        restoreChatPanelIfHidden()
     }
 
     // MARK: 拖拽约束（inputBar delegate 拖拽期间调用）

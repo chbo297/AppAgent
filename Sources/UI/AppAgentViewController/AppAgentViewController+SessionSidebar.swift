@@ -137,10 +137,11 @@ extension AppAgentViewController {
         let sessions = agent?.allSessions ?? []
         var items = sessions.map { session in
             let messageCount = session.messages.count
+            let detail = messageCount == 0 ? "暂无消息" : "\(messageCount) 条消息"
             return AppAgentSessionSidebarItem(
                 sessionID: session.id,
                 title: normalizedSessionTitle(session.title),
-                detail: messageCount == 0 ? "暂无消息" : "\(messageCount) 条消息",
+                detail: session.isHistoryReadOnly ? "只读历史 · \(detail)" : detail,
                 isSelected: session.id == currentSessionId
             )
         }

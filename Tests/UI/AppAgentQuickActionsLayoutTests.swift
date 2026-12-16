@@ -97,6 +97,78 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testChatPanelUsesQuickActionsGestureAndReleasesIntoSessionSettings() throws {
+        let controller = AppAgentViewController()
+        controller.registersDecisionCardController = false
+        controller.view.frame = bounds
+        controller.view.layoutIfNeeded()
+
+        let bar = controller.chatPanelView.navigationBar
+        let button = bar.collapseButton
+        let press = try XCTUnwrap(button.gestureRecognizers?.compactMap { recognizer in
+            recognizer as? AppAgentQuickActionsPressGestureRecognizer
+        }.first)
+        XCTAssertEqual(press.minimumPressDuration, AppAgentInputBar.defaultQuickActionsPressDuration)
+        XCTAssertEqual(press.allowableMovement, 10)
+        XCTAssertTrue(press.cancelsTouchesInView)
+        let coordinator = controller.chatPanelCoordinator
+        let drag = coordinator.dragScrollView
+        XCTAssertEqual(coordinator.dragScrollView(drag, strategyFor: drag.panGestureRecognizer, otherGesture: press),
+                       .systemDefault)
+        var opens = 0
+        bar.onSessionSettingsRequested = {
+            opens += 1
+        }
+
+        let anchor = button.convert(button.bounds, to: controller.view)
+        controller.handleQuickActionsGesture(.init(phase: .began, locationInHost: anchor.center), source: .chatPanel)
+        let panel = try XCTUnwrap(controller.quickActionsView)
+        XCTAssertEqual(panel.actions.map {
+            $0.title
+        }, ["收起对话面板", "会话设置"])
+        XCTAssertTrue(button.superview === bar)
+        let layout = try XCTUnwrap(panel.layout)
+        XCTAssertEqual(layout.anchorFrame, anchor)
+        let settings = layout.rowFrame(at: 1)
+        let selectedPoint = CGPoint(x: layout.cardFrame.midX, y: layout.cardFrame.minY + settings.midY)
+        controller.handleQuickActionsGesture(.init(phase: .ended, locationInHost: selectedPoint), source: .chatPanel)
+        XCTAssertEqual(opens, 1)
+        XCTAssertNil(controller.quickActionsView)
+    }
+
+    @MainActor
+    func testOptionsOnlyMenuHasNoActionOnTheAnchorRow() throws {
+        let host = UIView(frame: bounds)
+        let bar = UIView(frame: CGRect(x: 0, y: 130, width: bounds.width, height: 56))
+        let button = UIButton(frame: CGRect(x: bounds.width - 46, y: 10, width: 36, height: 36))
+        host.addSubview(bar)
+        bar.addSubview(button)
+
+        let presentation = AppAgentQuickActionsPresentation()
+        var selections = 0
+        let option = AppAgentQuickAction(title: "选项", imageProvider: {
+            UIImage(systemName: "tag")
+        }, handler: { _ in
+            selections += 1
+        })
+        let anchor = button.convert(button.bounds, to: host)
+        func show() {
+            presentation.show(from: button, in: host, anchorAction: nil, options: [option], animated: false)
+        }
+        show()
+        XCTAssertNil(presentation.menu?.highlightedAction)
+        presentation.handle(.init(phase: .ended, locationInHost: anchor.center), from: button, in: host, opening: show)
+        XCTAssertEqual(selections, 0)
+
+        show()
+        let layout = try XCTUnwrap(presentation.menu?.layout)
+        let row = layout.rowFrame(at: 1)
+        let location = CGPoint(x: layout.cardFrame.midX, y: layout.cardFrame.minY + row.midY)
+        presentation.handle(.init(phase: .ended, locationInHost: location), from: button, in: host, opening: show)
+        XCTAssertEqual(selections, 1)
+    }
+
+    @MainActor
     func testPanelKeepsOriginalButtonAndCancelsOnAnchorMove() throws {
         let controller = AppAgentViewController()
         controller.registersDecisionCardController = false
@@ -155,6 +227,44 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         XCTAssertGreaterThan(attachmentPanel.layer.zPosition, controller.inputBar.attachmentStrip.layer.zPosition)
         XCTAssertGreaterThan(original.layer.zPosition, attachmentPanel.layer.zPosition)
         controller.dismissQuickActions()
+    }
+
+    @MainActor
+    func testLongPressArrowFollowsBallSideInBothStates() throws {
+        let controller = AppAgentViewController()
+        controller.registersDecisionCardController = false
+        controller.view.frame = bounds
+        controller.view.layoutIfNeeded()
+
+        let configuration = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32))
+        func render(_ image: UIImage) -> Data? {
+            renderer.image { _ in
+                image.draw(at: .zero)
+            }.pngData()
+        }
+
+        let leftArrow = try XCTUnwrap(UIImage(systemName: "chevron.left", withConfiguration: configuration))
+        let rightArrow = try XCTUnwrap(UIImage(systemName: "chevron.right", withConfiguration: configuration))
+        let leftPixels = try XCTUnwrap(render(leftArrow))
+        let rightPixels = try XCTUnwrap(render(rightArrow))
+        XCTAssertNotEqual(leftPixels, rightPixels)
+
+        controller.storedCollapsedInputBarPlacement = CGPoint(x: 8, y: -10)
+        controller.collapseInputBar(animated: false)
+        let expandOnLeft = try XCTUnwrap(controller.makeQuickActionsSnapshot().first?.imageProvider())
+        XCTAssertEqual(render(expandOnLeft), rightPixels)
+        controller.expandInputBar(animated: false)
+        let collapseToLeft = try XCTUnwrap(controller.makeQuickActionsSnapshot().first?.imageProvider())
+        XCTAssertEqual(render(collapseToLeft), leftPixels)
+
+        controller.storedCollapsedInputBarPlacement = nil
+        controller.collapseInputBar(animated: false)
+        let expandOnRight = try XCTUnwrap(controller.makeQuickActionsSnapshot().first?.imageProvider())
+        XCTAssertEqual(render(expandOnRight), leftPixels)
+        controller.expandInputBar(animated: false)
+        let collapseToRight = try XCTUnwrap(controller.makeQuickActionsSnapshot().first?.imageProvider())
+        XCTAssertEqual(render(collapseToRight), rightPixels)
     }
 
     @MainActor

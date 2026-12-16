@@ -7,33 +7,35 @@
 import UIKit
 
 extension AppAgentViewController {
-    /// 输入栏识别手势，面板负责选中样式，控制器只负责展示和执行已有动作。
-    func handleQuickActionsGesture(_ event: AppAgentInputBarQuickActionsGestureEvent) {
-        switch event.phase {
-        case .began:
-            makeQuickActionsHapticGenerator().impactOccurred()
-            showQuickActions(animated: true)
-        case .moved:
-            quickActionsView?.highlightItem(at: event.locationInHost)
-        case .ended:
-            quickActionsView?.highlightItem(at: event.locationInHost)
-            let action = quickActionsView?.highlightedAction
-            let selectedAt = Date()
-            // 先摘掉面板，再改变输入栏 frame，避免面板跟着输入栏收缩或移动；松手时面板淡出。
-            dismissQuickActions(animated: true)
-            action?.handler(selectedAt)
-        case .cancelled:
-            dismissQuickActions()
+    enum QuickActionsSource {
+        case inputBar
+        case chatPanel
+    }
+
+    /// 两个入口共用手势阶段、菜单展示及松手选中。
+    func handleQuickActionsGesture(_ event: AppAgentInputBarQuickActionsGestureEvent, source: QuickActionsSource = .inputBar) {
+        let anchor = source == .inputBar ? inputBar.menuButton : chatPanelView.navigationBar.collapseButton
+        quickActionsPresentation.handle(event, from: anchor, in: view) {
+            showQuickActions(animated: true, source: source)
         }
     }
 
     func makeQuickActionsSnapshot() -> [AppAgentQuickAction] {
         let collapsed = inputBar.isCollapsed
+        // 展开态用实际收起落点，因为菜单按钮固定在输入栏左侧。
+        let ballFrame = collapsed
+            ? quickActionsAnchorFrame
+            : AppAgentInputBarFramePolicy.preferredCollapsedFrame(inputBarLayoutContext)
+        let ballOnLeft = ballFrame.midX <= view.bounds.midX
+        let arrowPointsRight = collapsed ? ballOnLeft : !ballOnLeft
         var snapshot = [
             AppAgentQuickAction(
                 title: collapsed ? "展开" : "收起",
                 imageProvider: {
-                    UIImage(systemName: collapsed ? "chevron.left" : "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+                    UIImage(
+                        systemName: arrowPointsRight ? "chevron.right" : "chevron.left",
+                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+                    )
                 },
                 handler: { [weak self] _ in
                     if collapsed {
@@ -66,35 +68,67 @@ extension AppAgentViewController {
         inputBar.convert(inputBar.menuButton.frame, to: view)
     }
 
-    func showQuickActions(animated: Bool) {
+    func showQuickActions(animated: Bool, source: QuickActionsSource = .inputBar) {
         dismissQuickActions()
-        let panel = AppAgentQuickActionsView(actions: makeQuickActionsSnapshot())
-        // 原按钮行选中时圆环保持按下的放大尺寸，选中其他行或移出菜单时缩回输入栏里的原尺寸。
-        panel.onHighlightChange = { [weak self] index in
-            self?.inputBar.menuButton.setPressFeedback(index == 0)
+        let navigationBar = chatPanelView.navigationBar
+        let anchor: UIView
+        let actions: [AppAgentQuickAction]
+        switch source {
+        case .inputBar:
+            anchor = inputBar.menuButton
+            actions = makeQuickActionsSnapshot()
+            inputBar.setQuickActionsVisible(true)
+        case .chatPanel:
+            anchor = navigationBar.collapseButton
+            actions = [
+                AppAgentQuickAction(title: "收起对话面板", imageProvider: {
+                    UIImage(systemName: "chevron.down")
+                }, handler: { [weak navigationBar] _ in
+                    navigationBar?.didTapCollapseButton()
+                }),
+                AppAgentQuickAction(title: "会话设置", imageProvider: {
+                    UIImage(systemName: "gearshape")
+                }, handler: { [weak navigationBar] _ in
+                    navigationBar?.onSessionSettingsRequested?()
+                })
+            ]
         }
-        inputBar.setQuickActionsVisible(true)
-        panel.show(
-            anchorFrame: quickActionsAnchorFrame,
-            in: view,
-            below: inputBar.menuButton,
-            animated: animated
+        quickActionsPresentation.show(
+            from: anchor, in: view, anchorAction: actions.first, options: Array(actions.dropFirst()), animated: animated,
+            onHighlight: { [weak self] index in
+                if source == .inputBar {
+                    self?.inputBar.menuButton.setPressFeedback(index == 0)
+                }
+            }, onDismiss: { [weak self] in
+                self?.inputBar.setQuickActionsVisible(false)
+                self?.inputBar.menuButton.setPressFeedback(false)
+                self?.chatPanelView.navigationBar.setCollapsePressFeedback(false)
+            }
         )
-        quickActionsView = panel
     }
 
     func dismissQuickActions(animated: Bool = false) {
-        quickActionsView?.dismiss(animated: animated)
-        quickActionsView = nil
-        inputBar.setQuickActionsVisible(false)
-        inputBar.menuButton.setPressFeedback(false)
+        quickActionsPresentation.dismiss(animated: animated)
     }
 
-    private func makeQuickActionsHapticGenerator() -> UIImpactFeedbackGenerator {
-        if #available(iOS 17.5, *) {
-            return UIImpactFeedbackGenerator(style: .medium, view: view)
+    func cancelQuickActionsPress() {
+        inputBar.cancelQuickActionsPress()
+        chatPanelView.navigationBar.cancelQuickActionsPress()
+        dismissQuickActions()
+    }
+
+    func cancelChatPanelQuickActionsIfAnchorMoved() {
+        let button = chatPanelView.navigationBar.collapseButton
+        guard quickActionsPresentation.anchor === button, let layout = quickActionsView?.layout else {
+            return
         }
-        return UIImpactFeedbackGenerator(style: .medium)
+        if !layout.anchorFrame.isApproximatelyEqual(to: button.convert(button.bounds, to: view)) {
+            cancelQuickActionsPress()
+        }
+    }
+
+    func makeQuickActionsHapticGenerator() -> UIImpactFeedbackGenerator {
+        AppAgentQuickActionsPresentation.makeImpactGenerator(in: view)
     }
 
     #if DEBUG

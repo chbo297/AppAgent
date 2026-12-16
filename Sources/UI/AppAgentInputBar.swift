@@ -399,6 +399,47 @@ public final class AppAgentInputBar: UIView {
     public let voiceInputHoldButton = UIButton(type: .custom)
     public let inputSourceButton = UIButton(type: .system)
     public let plusButton = UIButton(type: .system)
+
+    /// 飞渡中的按钮画在输入栏之上，先在这一排留出它落位时的空间。
+    var reservesWorkspaceToggleSlot = false {
+        didSet {
+            if reservesWorkspaceToggleSlot != oldValue {
+                layoutWorkspaceToggle()
+            }
+        }
+    }
+
+    var workspaceToggleFrame: CGRect {
+        let next = inputSourceButton.isHidden ? plusButton.frame : inputSourceButton.frame
+        let size = AppAgentInputBarMetrics.buttonSize
+        return CGRect(x: next.minX - size - workspaceToggleSpacing, y: next.minY, width: size, height: size)
+    }
+
+    private var workspaceToggleSpacing: CGFloat {
+        // Workspace 的图标比语音圆形图标窄，靠近 3 pt，视觉间距与后两格相近。
+        AppAgentInputBarMetrics.innerPadding - (inputSourceButton.isHidden ? 0 : 3)
+    }
+
+    var workspaceToggleButton: AppAgentPageToggleButton? {
+        didSet {
+            guard workspaceToggleButton !== oldValue else {
+                return
+            }
+            oldValue?.removeFromSuperview()
+            if let workspaceToggleButton {
+                addSubview(workspaceToggleButton)
+            }
+            layoutWorkspaceToggle()
+        }
+    }
+
+    private func layoutWorkspaceToggle() {
+        if bounds.width > 0, bounds.height > 0 {
+            layoutContent(for: bounds.size)
+        }
+        notifyExpandedHeightChangeIfNeeded()
+    }
+
     /// 右侧动作槽：与 plusButton 同一块矩形，按 `trailingAction` 显示发送或停止。
     public let trailingActionButton = UIButton(type: .custom)
     /// 发送 / 停止的图标单独挂一层 image view，不用按钮自己的 image。
@@ -440,12 +481,9 @@ public final class AppAgentInputBar: UIView {
     /// 长按小球呼出快捷操作。与 `inputBarPan` 互斥：先动起来就是拖动，先按满时长就是快捷操作，
     /// 成立的一方让另一方失败；成立时取消 menuButton 的触摸，松手不会再走点按展开 / 收起。
     private lazy var quickActionsPressGesture: AppAgentQuickActionsPressGestureRecognizer = {
-        let press = AppAgentQuickActionsPressGestureRecognizer(target: self, action: #selector(handleQuickActionsPress(_:)))
-        press.minimumPressDuration = quickActionsPressDuration
-        press.numberOfTouchesRequired = 1
-        press.allowableMovement = 10
-        press.delaysTouchesBegan = false
-        press.cancelsTouchesInView = true
+        let press = AppAgentQuickActionsPressGestureRecognizer(
+            target: self, action: #selector(handleQuickActionsPress(_:)), duration: quickActionsPressDuration
+        )
         press.delegate = self
         press.onPressChanged = { [weak self] pressed in
             self?.menuButton.setPressFeedback(pressed)
@@ -764,6 +802,7 @@ public final class AppAgentInputBar: UIView {
 
         textView.font = .systemFont(ofSize: 15)
         textView.returnKeyType = .send
+        textView.accessibilityIdentifier = "appagent.input.text"
         // 草稿变化走 `textViewDidChange`（用户输入）与 `text` / `clearText`（程序化）两条路。
         textView.delegate = self
 
@@ -889,7 +928,15 @@ public final class AppAgentInputBar: UIView {
         let sourceSlotWidth = inputSourceButton.isHidden
             ? AppAgentInputBarMetrics.buttonSize + AppAgentInputBarMetrics.innerPadding
             : 0
-        return width - Self.normalZeroInputAreaWidth + sourceSlotWidth
+        return max(0, width - Self.normalZeroInputAreaWidth + sourceSlotWidth - workspaceSlotWidth(for: width))
+    }
+
+    private func workspaceSlotWidth(for width: CGFloat) -> CGFloat {
+        guard workspaceToggleButton != nil || reservesWorkspaceToggleSlot,
+              width >= AppAgentInputBarMetrics.minimumExpandedWidth else {
+            return 0
+        }
+        return AppAgentInputBarMetrics.buttonSize + workspaceToggleSpacing
     }
 
     private func layoutContent(for size: CGSize) {
@@ -964,6 +1011,10 @@ public final class AppAgentInputBar: UIView {
 
         plusButton.frame = CGRect(x: plusX, y: buttonY, width: buttonSize, height: buttonSize)
         inputSourceButton.frame = CGRect(x: inputSourceX, y: buttonY, width: buttonSize, height: buttonSize)
+        if let workspaceToggleButton {
+            workspaceToggleButton.isHidden = workspaceSlotWidth(for: width) == 0
+            workspaceToggleButton.frame = workspaceToggleFrame
+        }
         let menuSide = AppAgentInputBarMetrics.menuButtonSide
         menuButton.frame = CGRect(x: 0, y: bottomRowY, width: menuSide, height: menuSide)
 
@@ -1213,8 +1264,7 @@ public final class AppAgentInputBar: UIView {
 
     /// 布局改变锚点时结束当前触摸序列；UIKit 回调 cancelled，松手不执行原来的操作。
     func cancelQuickActionsPress() {
-        quickActionsPressGesture.isEnabled = false
-        quickActionsPressGesture.isEnabled = true
+        quickActionsPressGesture.cancelPress()
     }
 
     @objc private func menuTapped() {
@@ -1345,24 +1395,10 @@ public final class AppAgentInputBar: UIView {
         handleVoiceInputGesture(gr, source: .keyboardModeLongPress)
     }
 
-    @objc private func handleQuickActionsPress(_ gr: UILongPressGestureRecognizer) {
-        let phase: AppAgentInputBarQuickActionsGestureEvent.Phase
-        switch gr.state {
-        case .began:
-            phase = .began
-        case .changed:
-            phase = .moved
-        case .ended:
-            phase = .ended
-        case .cancelled, .failed:
-            phase = .cancelled
-        default:
-            return
+    @objc private func handleQuickActionsPress(_ gr: AppAgentQuickActionsPressGestureRecognizer) {
+        if let event = gr.event(in: superview ?? self) {
+            delegate?.inputBar(self, didReceiveQuickActionsGesture: event)
         }
-        delegate?.inputBar(self, didReceiveQuickActionsGesture: AppAgentInputBarQuickActionsGestureEvent(
-            phase: phase,
-            locationInHost: hostLocation(of: gr)
-        ))
     }
 
     /// 探针 touchDown：仅在「键盘模式长按会触发语音」的同等条件下预热（#2/#3）；

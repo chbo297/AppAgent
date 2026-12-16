@@ -6,7 +6,7 @@
 #if canImport(UIKit)
 import UIKit
 
-/// 宿主挂在对话面板顶栏（会话设置按钮左侧）的一个开关按钮，用来展开 / 收起宿主自己的配套页面。
+/// 宿主挂在对话面板顶栏（工作区预留槽左侧）的一个开关按钮，用来展开 / 收起宿主自己的配套页面。
 ///
 /// 按钮用 `AppAgentPageToggleButton` 画：展开时上格占大半并着强调色，收起时折成顶端一条强调色细线，
 /// 提示「这里还有页面可以打开」。宿主页面里的收起按钮用同一个控件，两处长得一样。
@@ -28,6 +28,7 @@ final class AppAgentChatPanelNavigationBar: UIView {
     var onCollapseRequested: (() -> Void)?
     var onNewSessionRequested: (() -> Void)?
     var onSessionSettingsRequested: (() -> Void)?
+    var onCollapseButtonPress: ((AppAgentQuickActionsPressGestureRecognizer) -> Void)?
     var onAccessoryTapped: (() -> Void)?
     /// SDK 工作区独立拥有，不覆盖宿主的 accessory/onAccessoryTapped。
     var onWorkspaceTapped: (() -> Void)?
@@ -35,9 +36,8 @@ final class AppAgentChatPanelNavigationBar: UIView {
     let sessionListButton = UIButton(type: .system)
     let collapseButton = UIButton(type: .system)
     let newSessionButton = UIButton(type: .system)
-    let sessionSettingsButton = UIButton(type: .system)
     let accessoryButton = AppAgentPageToggleButton(style: .bar)
-    let workspaceButton = AppAgentPageToggleButton(style: .bar)
+    let workspaceButton = AppAgentPageToggleButton(style: .bar, showsBackground: false)
 
     var accessory: AppAgentNavigationAccessory? {
         didSet {
@@ -45,16 +45,6 @@ final class AppAgentChatPanelNavigationBar: UIView {
                 return
             }
             applyAccessory(previous: oldValue)
-            setNeedsLayout()
-        }
-    }
-
-    var workspaceAccessory: AppAgentNavigationAccessory? {
-        didSet {
-            guard workspaceAccessory != oldValue else {
-                return
-            }
-            applyWorkspaceAccessory(previous: oldValue)
             setNeedsLayout()
         }
     }
@@ -70,6 +60,31 @@ final class AppAgentChatPanelNavigationBar: UIView {
 
     private static let buttonSize: CGFloat = 36
     private static let horizontalInset: CGFloat = 10
+    private static let buttonSpacing: CGFloat = 6
+
+    /// 即使收放按钮停在输入栏或工作区，顶栏也给它保留原来的位置。
+    var workspaceToggleFrame: CGRect {
+        let right = max(Self.horizontalInset, bounds.width - Self.horizontalInset - collapseButton.frame.width)
+        let left = newSessionButton.frame.maxX
+        return CGRect(x: max(left, right - Self.buttonSpacing - collapseButton.frame.width),
+                      y: collapseButton.frame.minY, width: collapseButton.frame.width, height: collapseButton.frame.height)
+    }
+
+    var quickActionsPressDuration = AppAgentInputBar.defaultQuickActionsPressDuration {
+        didSet {
+            collapsePress.minimumPressDuration = quickActionsPressDuration
+        }
+    }
+
+    private lazy var collapsePress: AppAgentQuickActionsPressGestureRecognizer = {
+        let gesture = AppAgentQuickActionsPressGestureRecognizer(
+            target: self, action: #selector(didLongPressCollapse(_:)), duration: quickActionsPressDuration
+        )
+        gesture.onPressChanged = { [weak self] pressed in
+            self?.setCollapsePressFeedback(pressed)
+        }
+        return gesture
+    }()
 
     private let titleLabel = UILabel()
     private let separatorView = UIView()
@@ -107,21 +122,11 @@ final class AppAgentChatPanelNavigationBar: UIView {
             width: buttonSize,
             height: buttonSize
         )
-        sessionSettingsButton.frame = CGRect(
-            x: max(newSessionButton.frame.maxX, collapseButton.frame.minX - 6 - buttonSize),
-            y: buttonY,
-            width: buttonSize,
-            height: buttonSize
-        )
-        workspaceButton.frame = CGRect(
-            x: max(newSessionButton.frame.maxX, sessionSettingsButton.frame.minX - 6 - buttonSize),
-            y: buttonY,
-            width: buttonSize,
-            height: buttonSize
-        )
-
-        let accessoryRightEdge = workspaceButton.isHidden
-            ? sessionSettingsButton.frame.minX : workspaceButton.frame.minX
+        let workspaceFrame = workspaceToggleFrame
+        if workspaceButton.superview === self {
+            workspaceButton.frame = workspaceFrame
+        }
+        let accessoryRightEdge = workspaceFrame.minX
         accessoryButton.frame = CGRect(
             x: max(newSessionButton.frame.maxX, accessoryRightEdge - 6 - buttonSize),
             y: buttonY,
@@ -153,7 +158,6 @@ final class AppAgentChatPanelNavigationBar: UIView {
         sessionListButton.layer.cornerRadius = cornerRadius
         collapseButton.layer.cornerRadius = cornerRadius
         newSessionButton.layer.cornerRadius = cornerRadius
-        sessionSettingsButton.layer.cornerRadius = cornerRadius
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -178,6 +182,16 @@ final class AppAgentChatPanelNavigationBar: UIView {
             accessibilityLabel: "收起对话面板",
             action: #selector(didTapCollapseButton)
         )
+        collapseButton.addGestureRecognizer(collapsePress)
+        collapseButton.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "会话设置") { [weak self] _ in
+                guard let action = self?.onSessionSettingsRequested else {
+                    return false
+                }
+                action()
+                return true
+            }
+        ]
         addSubview(collapseButton)
 
         configure(
@@ -188,21 +202,11 @@ final class AppAgentChatPanelNavigationBar: UIView {
         )
         addSubview(newSessionButton)
 
-        configure(
-            sessionSettingsButton,
-            symbolName: "ellipsis",
-            accessibilityLabel: "会话设置",
-            action: #selector(didTapSessionSettingsButton)
-        )
-        addSubview(sessionSettingsButton)
-
         accessoryButton.isHidden = true
         accessoryButton.addTarget(self, action: #selector(didTapAccessoryButton), for: .touchUpInside)
         addSubview(accessoryButton)
 
-        workspaceButton.isHidden = true
         workspaceButton.addTarget(self, action: #selector(didTapWorkspaceButton), for: .touchUpInside)
-        addSubview(workspaceButton)
 
         titleLabel.text = title
         titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -231,7 +235,7 @@ final class AppAgentChatPanelNavigationBar: UIView {
     private func applyAppearance() {
         titleLabel.textColor = AppAgentAppearance.primaryText
         separatorView.backgroundColor = AppAgentAppearance.inputBarBorder
-        [sessionListButton, collapseButton, newSessionButton, sessionSettingsButton].forEach { button in
+        [sessionListButton, collapseButton, newSessionButton].forEach { button in
             button.tintColor = AppAgentAppearance.icon
             button.backgroundColor = AppAgentAppearance.voicePressedBackground
         }
@@ -248,16 +252,6 @@ final class AppAgentChatPanelNavigationBar: UIView {
         accessoryButton.setExpanded(accessory.isActive, animated: previous != nil)
     }
 
-    private func applyWorkspaceAccessory(previous: AppAgentNavigationAccessory?) {
-        guard let workspaceAccessory else {
-            workspaceButton.isHidden = true
-            return
-        }
-        workspaceButton.isHidden = false
-        workspaceButton.accessibilityName = workspaceAccessory.accessibilityName
-        workspaceButton.setExpanded(workspaceAccessory.isActive, animated: previous != nil)
-    }
-
     @objc func didTapSessionListButton() {
         onSessionListRequested?()
     }
@@ -270,8 +264,27 @@ final class AppAgentChatPanelNavigationBar: UIView {
         onNewSessionRequested?()
     }
 
-    @objc func didTapSessionSettingsButton() {
-        onSessionSettingsRequested?()
+    func cancelQuickActionsPress() {
+        collapsePress.cancelPress()
+    }
+
+    func setCollapsePressFeedback(_ pressed: Bool) {
+        let transform = pressed ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
+        guard let image = collapseButton.imageView, image.transform != transform else {
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            image.transform = transform
+        } else {
+            UIView.animate(withDuration: pressed ? 0.10 : 0.14, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState]) {
+                image.transform = transform
+            }
+        }
+    }
+
+    @objc private func didLongPressCollapse(_ gesture: AppAgentQuickActionsPressGestureRecognizer) {
+        onCollapseButtonPress?(gesture)
     }
 
     @objc func didTapAccessoryButton() {

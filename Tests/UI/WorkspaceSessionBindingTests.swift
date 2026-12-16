@@ -101,6 +101,20 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }.first)
         let limits = page.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 28, dy: 28)
         XCTAssertEqual(button.center, limits.origin)
+        let backdrop = try XCTUnwrap(page.view.subviews.compactMap { view in
+            view as? UIVisualEffectView
+        }.first)
+        func assertToggleOverlay(at center: CGPoint, line: UInt = #line) throws {
+            XCTAssertEqual(backdrop.center, center, line: line)
+            XCTAssertEqual(backdrop.bounds.size, button.intrinsicContentSize, line: line)
+            let overlays = try XCTUnwrap(page.workspaceLayoutPayload()?["overlays"] as? [[String: Any]], line: line)
+            let toggle = try XCTUnwrap(overlays.first { overlay in
+                overlay["kind"] as? String == "workspaceToggle"
+            }, line: line)
+            let rect = try XCTUnwrap(toggle["rect"] as? [String: CGFloat], line: line)
+            XCTAssertEqual(rect, ["x": center.x - 22, "y": center.y - 22, "width": 44, "height": 44], line: line)
+        }
+        try assertToggleOverlay(at: limits.origin)
         let cases: [(CGPoint, SessionWorkspace.TogglePosition)] = [
             (CGPoint(x: limits.minX + 2, y: limits.midY), .init(edge: .left, fraction: 0.5)),
             (CGPoint(x: limits.maxX - 2, y: limits.midY), .init(edge: .right, fraction: 0.5)),
@@ -116,6 +130,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
         try page.render(session: first)
         XCTAssertEqual(button.center, CGPoint(x: limits.minX + limits.width / 4, y: limits.maxY))
+        try assertToggleOverlay(at: button.center)
         try page.render(session: second)
         XCTAssertEqual(button.center, limits.origin)
         page.view.frame.size = CGSize(width: 800, height: 400)
@@ -123,6 +138,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         try page.render(session: first)
         let rotated = page.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 28, dy: 28)
         XCTAssertEqual(button.center, CGPoint(x: rotated.minX + rotated.width / 4, y: rotated.maxY))
+        XCTAssertEqual(backdrop.center, button.center)
     }
 
     func testTitleAndStateUpdatePreserveLoadedDocument() async throws {
@@ -281,10 +297,24 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         let web = try webView(page)
         session.setChatPanel(.full)
         ui.viewController.applySessionChatPanel(.full, animated: false)
-        func switchFromPage(_ target: String) async throws -> Bool {
+        try await waitUntil {
+            ui.viewController.chatPanelCoordinator.isFullyCollapsed
+        }
+        XCTAssertFalse(ui.viewController.inputBar.isCollapsed)
+        XCTAssertFalse(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertTrue(ui.viewController.chatPanelContainer.isUserInteractionEnabled)
+        XCTAssertEqual(ui.viewController.chatPanelCoordinator.currentDetent, .peek)
+        let handle = ui.viewController.chatPanelView.dragHandleAreaView
+        XCTAssertFalse(handle.isHidden)
+        XCTAssertGreaterThan(handle.bounds.height, 0)
+        XCTAssertLessThan(handle.convert(handle.bounds, to: ui.viewController.view).minY,
+                          ui.viewController.inputBar.frame.minY)
+        XCTAssertEqual(session.chatPanel, .full)
+        func switchFromPage(_ target: String, fullscreen: Bool = false) async throws -> Bool {
             try await withCheckedThrowingContinuation { continuation in
-                web.callAsyncJavaScript("return (await appAgent.workspace.switchView(target)).ok",
-                                        arguments: ["target": target], in: nil, in: .page) { result in
+                web.callAsyncJavaScript("return (await appAgent.workspace.switchView(target, options)).ok",
+                                        arguments: ["target": target, "options": ["fullscreen": fullscreen]],
+                                        in: nil, in: .page) { result in
                     continuation.resume(with: result.map { value in
                         value as? Bool == true
                     })
@@ -295,12 +325,26 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         let inactive = try await switchFromPage("chatPanel")
         XCTAssertFalse(inactive)
         XCTAssertEqual(ui.displayState, .expanded)
-        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertTrue(ui.viewController.isChatPanelYieldingToWorkspace)
         page.setWorkspaceActive(true)
         let response = try await switchFromPage("chatPanel")
         XCTAssertTrue(response)
         XCTAssertEqual(ui.displayState, .expanded)
         XCTAssertEqual(session.chatPanel, .full)
+        try await waitUntil {
+            ui.viewController.chatPanelCoordinator.currentDetent == .full
+                && !ui.viewController.chatPanelCoordinator.isFullyCollapsed
+        }
+        XCTAssertFalse(ui.viewController.isChatPanelYieldingToWorkspace)
+        let fullscreen = try await switchFromPage("workspace", fullscreen: true)
+        XCTAssertTrue(fullscreen)
+        XCTAssertEqual(page.workspaceLayoutPayload()?["inputMode"] as? String, "ball")
+        XCTAssertTrue(container.currentChild === page)
+        XCTAssertEqual(session.chatPanel, .full)
+        let restored = try await switchFromPage("chatPanel")
+        XCTAssertTrue(restored)
+        XCTAssertEqual(page.workspaceLayoutPayload()?["inputMode"] as? String, "expanded")
+        XCTAssertEqual(ui.viewController.chatPanelCoordinator.currentDetent, .full)
         XCTAssertThrowsError(try ui.switchView(to: .workspace, for: AISession(id: session.id)))
         let impostor = AISession(id: session.id)
         XCTAssertFalse(ui.workspace.revealHostInterface(for: impostor))
@@ -319,9 +363,108 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         let folded = try await switchFromPage("workspace")
         XCTAssertTrue(folded)
         XCTAssertEqual(ui.displayState, .expanded)
-        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertFalse(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertTrue(ui.viewController.isChatPanelYieldingToWorkspace)
+        XCTAssertTrue(ui.viewController.chatPanelCoordinator.isFullyCollapsed)
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertEqual(session.chatPanel, .collapsed)
+
+        ui.viewController.setChatPanelDetent(.half, animated: false)
+        try await waitUntil {
+            !ui.viewController.isChatPanelYieldingToWorkspace && session.chatPanel == .half
+        }
+        XCTAssertTrue(session.workspace.isShown)
+
+        try ui.switchView(to: .workspace, for: session, animated: false)
+        try session.updateWorkspace { data in
+            data.isShown = false
+        }
+        try await waitUntil {
+            !ui.viewController.isChatPanelYieldingToWorkspace
+                && ui.viewController.chatPanelCoordinator.currentDetent == .half
+        }
+        XCTAssertEqual(session.chatPanel, .half)
+    }
+
+    func testFullscreenKeepsWorkspaceLiveAcrossInputChangesAndAllowsExplicitHide() async throws {
+        let agent = makeIsolatedAgent()
+        let session = await agent.createSession()
+        session.setChatPanel(.full)
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        ui.show()
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let controller = ui.viewController
+        let tool = AppAgentWorkspaceTool()
+        let write = try await tool.execute(arguments: [
+            "op": .string("write"), "trigger": .string("now"), "fullscreen": .bool(true),
+            "files": .object(["index.html": .string("<main>全屏浏览</main>")])
+        ], session: session)
+        guard case .json(.object(let preview)) = write else {
+            return XCTFail("Missing fullscreen write receipt")
+        }
+        XCTAssertEqual(preview["focused"], .bool(true))
+        XCTAssertEqual(ui.displayState, .collapsed)
+        XCTAssertFalse(controller.chatPanelContainer.isUserInteractionEnabled)
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+        XCTAssertNotNil(ui.workspace.liveReport(session: session))
+        XCTAssertEqual(session.chatPanel, .full)
+
+        try ui.switchView(to: .workspace, for: session, fullscreen: true, animated: false)
+        XCTAssertEqual(session.uiBinding?.isWorkspaceVisible, true)
+        XCTAssertEqual(session.uiBinding?.isChatPanelVisible, false)
+        let overlays = ui.workspaceOverlays(in: controller.view).compactMap { area in
+            area["kind"] as? String
+        }
+        XCTAssertEqual(overlays, ["ball"])
+
+        controller.inputBarDidRequestExpand(controller.inputBar)
+        try await waitUntil {
+            controller.chatPanelCoordinator.currentDetent == .full && !controller.inputBar.isCollapsed
+        }
+        XCTAssertEqual(session.chatPanel, .full)
+        XCTAssertEqual(session.uiBinding?.isChatPanelVisible, true)
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+
+        let show = try await tool.execute(arguments: [
+            "op": .string("show"), "trigger": .string("now"), "fullscreen": .bool(true)
+        ], session: session)
+        guard case .json(.object(let shown)) = show else {
+            return XCTFail("Missing fullscreen show receipt")
+        }
+        XCTAssertEqual(shown["onScreen"], .bool(true))
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+        ui.setDisplayState(.collapsed, animated: false)
+        XCTAssertTrue(ui.state.isWorkspaceExpanded)
+        XCTAssertNotNil(ui.workspace.liveReport(session: session))
+
+        _ = try await tool.execute(arguments: ["op": .string("hide")], session: session)
+        try await waitUntil {
+            !ui.state.isWorkspaceExpanded && ui.workspace.liveReport(session: session) == nil
+        }
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+
+        let opened = try await tool.execute(arguments: [
+            "op": .string("switch_view"), "target": .string("workspace"),
+            "trigger": .string("now"), "fullscreen": .bool(true)
+        ], session: session)
+        guard case .text = opened else {
+            return XCTFail("Could not reopen fullscreen Workspace from the ball")
+        }
+        XCTAssertTrue(ui.state.isInputBarCollapsed)
+        XCTAssertNotNil(ui.workspace.liveReport(session: session))
+        let other = await agent.createSession()
+        try other.updateWorkspace { data in
+            data.h5.files["index.html"] = "<main>另一会话</main>"
+            data.isShown = true
+        }
+        try ui.setSession(other)
+        XCTAssertNil(session.uiBinding)
+        XCTAssertFalse(ui.state.isWorkspaceExpanded)
+        XCTAssertEqual(session.chatPanel, .full)
     }
 
     func testFirstLayoutRevealsLiveProgressUntilChatReopensOrTurnEnds() async throws {
@@ -342,7 +485,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         session.uiState.openRunActivity(runID: run, turnID: turn, startedAt: record.startedAt)
         let tool = AppAgentWorkspaceTool()
         let arguments: [String: JSONValue] = [
-            "op": .string("write"), "trigger": .string("now"),
+            "op": .string("write"), "trigger": .string("preview"),
             "files": .object(["index.html": .string("<main>页面框架</main>")])
         ]
         let receipt = try await tool.execute(arguments: arguments, session: background)
@@ -362,7 +505,9 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         }
         XCTAssertEqual(preview["focused"], .bool(true))
         XCTAssertEqual(ui.displayState, .expanded)
-        XCTAssertTrue(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertFalse(ui.viewController.chatPanelContainer.isHidden)
+        XCTAssertTrue(ui.viewController.isChatPanelYieldingToWorkspace)
+        XCTAssertEqual(ui.viewController.chatPanelCoordinator.currentDetent, .peek)
         XCTAssertTrue(session.workspace.isShown)
         let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
             child as? AppAgentWorkspaceContainerVC
@@ -389,9 +534,20 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             }
             XCTFail("Workspace progress did not reach the expected state")
         }
+        try await waitUntil {
+            ui.viewController.chatPanelCoordinator.isFullyCollapsed
+        }
         let hiddenActivity = ui.viewController.chatPanelView.listView.messages.last?.activity
-        session.uiState.appendRunActivity(.reasoning("正在整理分区"), runID: run, turnID: turn)
-        try await waitForDetail("正在整理分区")
+        session.uiState.appendStreamingText("已处理的上一阶段")
+        session.uiState.beginActivityAttempt(runID: run, turnID: turn)
+        session.advanceTurnStage(turnID: turn, stage: .streaming, runID: run)
+        session.uiState.appendRunActivity(.reasoning("这一阶段的思考"), runID: run, turnID: turn)
+        try await waitForDetail("")
+        try await waitUntil {
+            !page.view.subviews.contains { view in
+                view is AppAgentWorkspaceProgressView && !view.isHidden
+            }
+        }
         session.uiState.appendStreamingText("正在补充 <详情>")
         try await waitForDetail("正在补充 <详情>")
         let web = try webView(page)
@@ -464,7 +620,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertTrue(session.workspace.isShown)
     }
 
-    func testReplyButtonsSelectTheirOwnDisplayAndFollowTheWindowToggle() async throws {
+    func testReplyButtonsSelectContentIndependentlyOfWorkspaceVisibility() async throws {
         let agent = makeIsolatedAgent()
         let session = await agent.createSession()
         let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
@@ -517,12 +673,18 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertEqual(icon.minX, text.minX, accuracy: 0.5)
         XCTAssertEqual(icon.minY - text.maxY, 8, accuracy: 0.5)
         XCTAssertEqual(icon.size, CGSize(width: 18, height: 15))
+        XCTAssertEqual(glyph.layer.borderWidth, 0)
+        let pane = try XCTUnwrap(glyph.subviews.first)
+        let unselectedSize = pane.frame.size
+        XCTAssertEqual(pane.backgroundColor, AppAgentAppearance.secondaryText)
         XCTAssertEqual(firstButton.bounds.size, CGSize(width: 44, height: 44))
         XCTAssertNil(firstButton.currentTitle)
-        XCTAssertEqual(firstButton.accessibilityLabel, "查看展示")
+        XCTAssertEqual(firstButton.accessibilityLabel, "填充到工作区")
         XCTAssertFalse(firstButton.isSelected)
         firstButton.sendActions(for: .touchUpInside)
         XCTAssertTrue(firstButton.isSelected)
+        XCTAssertEqual(pane.frame.size, unselectedSize)
+        XCTAssertEqual(pane.backgroundColor, AppAgentAppearance.accent)
         XCTAssertTrue(ui.workspace.buttonState(for: answers[0]).selected)
         XCTAssertFalse(ui.workspace.buttonState(for: answers[2]).selected)
         XCTAssertEqual(ui.displayState, .expanded)
@@ -536,12 +698,17 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         let shown = try await evaluate("document.querySelector('main').textContent", on: webView(page))
         XCTAssertEqual(shown, "A")
         ui.viewController.onWorkspaceTapped?()
-        XCTAssertFalse(ui.workspace.buttonState(for: answers[0]).selected)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertTrue(ui.workspace.buttonState(for: answers[0]).selected)
         list.onBrowseWorkspace?(answers[2])
         XCTAssertTrue(ui.workspace.buttonState(for: answers[2]).selected)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "<main>C</main>")
         list.onBrowseWorkspace?(answers[2])
         XCTAssertFalse(session.workspace.isShown)
-        XCTAssertFalse(ui.workspace.buttonState(for: answers[2]).selected)
+        XCTAssertTrue(ui.workspace.buttonState(for: answers[2]).selected)
+        ui.viewController.onWorkspaceTapped?()
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertTrue(ui.workspace.buttonState(for: answers[2]).selected)
     }
 
     func testBrowseBelongsToAnsweredTurnAndSurvivesEncoding() async throws {
@@ -715,6 +882,76 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             session.workspace.h5.state["tab"] == "hidden"
         }
     }
+
+    func testManagedHostOpenCanRetryAndRevealAfterDocumentReload() async throws {
+        guard UIApplication.shared.applicationState == .active else {
+            throw XCTSkip("Host actions require an active application")
+        }
+        let agent = AIAgent(id: "managed-host-opening", profile: .init(autoPersist: false, registerBuiltInTools: false),
+                            sessionStorage: InMemorySessionStorage())
+        let session = await agent.createSession()
+        session.setChatPanel(.half)
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = "<main>first</main>"
+        }
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
+        let host = WorkspaceActionHost()
+        host.openingWorkspace = ui.workspace
+        ui.workspace.configure(host: host)
+        ui.show()
+        defer {
+            host.pendingOpen?.resume(returning: false)
+            host.pendingOpen = nil
+            ui.hide()
+            ui.workspace.tearDown()
+        }
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        try await waitUntil {
+            page.isPageReady
+        }
+        let invoke = "window.hostApp.invoke('managed', {}).then(r => window.openError = r.error); null"
+        _ = try await evaluate(invoke, on: webView(page))
+        try await waitUntil {
+            host.pendingOpen != nil
+        }
+        host.pendingOpen?.resume(returning: false)
+        host.pendingOpen = nil
+        var error: String?
+        for _ in 0..<100 {
+            error = try await evaluate("window.openError", on: webView(page))
+            if error != nil {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(error, "destination unavailable")
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(session.chatPanel, .half)
+
+        _ = try await evaluate(invoke, on: webView(page))
+        try await waitUntil {
+            host.pendingOpen != nil
+        }
+        try session.updateWorkspace { data in
+            data.h5.files["index.html"] = "<main>second</main>"
+        }
+        try page.render(session: session)
+        try await waitUntil {
+            page.isPageReady
+        }
+        XCTAssertTrue(session.workspace.isShown)
+        host.pendingOpen?.resume(returning: true)
+        host.pendingOpen = nil
+        try await waitUntil {
+            !session.workspace.isShown
+        }
+        XCTAssertEqual(session.chatPanel, .collapsed)
+        XCTAssertEqual(ui.displayState, .expanded)
+    }
 }
 
 @MainActor
@@ -722,6 +959,8 @@ private final class WorkspaceActionHost: AppAgentWorkspaceHost {
     var calls: [String] = []
     var lastParams: JSONValue?
     var pending: CheckedContinuation<Tool.Output, Never>?
+    weak var openingWorkspace: AgentWorkspaceUI?
+    var pendingOpen: CheckedContinuation<Bool, Never>?
 
     func workspaceIsEnabled() -> Bool {
         true
@@ -732,7 +971,27 @@ private final class WorkspaceActionHost: AppAgentWorkspaceHost {
     }
 
     func workspacePageActionHidesWorkspace(_ name: String) -> Bool {
-        name == "refused" || name == "open"
+        name == "refused" || name == "open" || name == "managed"
+    }
+
+    func workspacePageActionUsesHostOpening(_ name: String) -> Bool {
+        name == "managed"
+    }
+
+    func workspacePerformPageAction(_ name: String, params: JSONValue, session: AISession) async -> Tool.Output {
+        guard name == "managed", let openingWorkspace else {
+            return await workspacePerformPageAction(name, params: params)
+        }
+        do {
+            let opened = try await openingWorkspace.withHostPageOpening(for: session) { _ in
+                await withCheckedContinuation { continuation in
+                    pendingOpen = continuation
+                }
+            }
+            return opened ? .text("opened") : .error("destination unavailable")
+        } catch {
+            return .error(error.localizedDescription)
+        }
     }
 
     func workspacePerformPageAction(_ name: String, params: JSONValue) async -> Tool.Output {

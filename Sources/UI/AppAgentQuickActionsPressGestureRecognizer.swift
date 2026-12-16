@@ -6,6 +6,37 @@ final class AppAgentQuickActionsPressGestureRecognizer: UILongPressGestureRecogn
     var onPressChanged: ((Bool) -> Void)?
     private(set) var touchBeganTimestamp: TimeInterval?
 
+    convenience init(target: Any, action: Selector, duration: TimeInterval) {
+        self.init(target: target, action: action)
+        minimumPressDuration = duration
+        numberOfTouchesRequired = 1
+        allowableMovement = 10
+        delaysTouchesBegan = false
+        cancelsTouchesInView = true
+    }
+
+    func event(in host: UIView?) -> AppAgentInputBarQuickActionsGestureEvent? {
+        let phase: AppAgentInputBarQuickActionsGestureEvent.Phase
+        switch state {
+        case .began:
+            phase = .began
+        case .changed:
+            phase = .moved
+        case .ended:
+            phase = .ended
+        case .cancelled, .failed:
+            phase = .cancelled
+        default:
+            return nil
+        }
+        return AppAgentInputBarQuickActionsGestureEvent(phase: phase, locationInHost: location(in: host))
+    }
+
+    func cancelPress() {
+        isEnabled = false
+        isEnabled = true
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if touchBeganTimestamp == nil, let touch = touches.first {
             touchBeganTimestamp = touch.timestamp

@@ -91,6 +91,79 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(spy.states.first?.chatPanelFrame, after)
     }
 
+    func testInputBarGesturesPublishOnlyTheirFinalOcclusion() throws {
+        let controller = makeLaidOutViewController()
+        let bar = controller.inputBar
+        let spy = UIStateSpy()
+        controller.uiDelegate = spy
+        let expanded = bar.frame
+        spy.states.removeAll()
+
+        controller.inputBar(
+            bar, wantsFrame: CGRect(
+                x: expanded.minX + 50, y: expanded.minY,
+                width: expanded.width - 50, height: expanded.height
+            ), panKind: .expandedResize
+        )
+        XCTAssertFalse(bar.frame.isApproximatelyEqual(to: expanded))
+        controller.notifyUIStateChangeIfNeeded(reason: .layout)
+        XCTAssertTrue(spy.states.isEmpty)
+
+        controller.inputBar(
+            bar, didEndFramePan: .init(
+                kind: .expandedResize, velocity: CGPoint(x: 1400, y: 0),
+                frame: bar.frame, didHoldNearFinalPosition: false
+            )
+        )
+        XCTAssertTrue(bar.isCollapsed)
+        XCTAssertEqual(spy.states.map(\.reason), [.collapse])
+
+        let originalBall = bar.frame
+        spy.states.removeAll()
+        controller.inputBar(bar, wantsFrame: originalBall.offsetBy(dx: 35, dy: -100), panKind: .collapsedMove)
+        XCTAssertFalse(bar.frame.isApproximatelyEqual(to: originalBall))
+        controller.notifyUIStateChangeIfNeeded(reason: .layout)
+        XCTAssertTrue(spy.states.isEmpty)
+
+        controller.inputBar(
+            bar, didEndFramePan: .init(
+                kind: .collapsedMove, velocity: .zero, frame: bar.frame, didHoldNearFinalPosition: true
+            )
+        )
+        XCTAssertEqual(spy.states.map(\.reason), [.collapsedMoveResolution])
+        XCTAssertEqual(spy.states.last?.frame(of: .inputBar), controller.uiState.frame(of: .inputBar))
+    }
+
+    func testAttachmentMovementPublishesOnlyAfterIdle() async throws {
+        let controller = makeLaidOutViewController()
+        let spy = UIStateSpy()
+        controller.uiDelegate = spy
+        spy.states.removeAll()
+        let panel = controller.attachmentPanelCoordinator
+
+        controller.inputBar.showAttachmentPanel()
+        XCTAssertNotNil(controller.uiState.frame(of: .attachmentPanel))
+        XCTAssertTrue(spy.states.isEmpty)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+        XCTAssertEqual(spy.states.map(\.reason), [.attachmentPanel])
+        XCTAssertEqual(spy.states.last?.frame(of: .attachmentPanel), controller.uiState.frame(of: .attachmentPanel))
+
+        spy.states.removeAll()
+        controller.inputBar.toggleAttachmentPanel()
+        XCTAssertTrue(panel.containerView.isHidden)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+        XCTAssertEqual(spy.states.map(\.reason), [.attachmentPanel])
+        XCTAssertNil(spy.states.last?.frame(of: .attachmentPanel))
+    }
+
     /// 同一份画面不重复报：判等只看几何与显隐，reason 不参与。
     func testIdenticalGeometryIsNotReportedTwice() {
         let viewController = makeLaidOutViewController()
@@ -379,10 +452,9 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         listView.layoutIfNeeded()
 
         let table = try XCTUnwrap(listView.participantScrollView as? UITableView)
-        let delegate = try XCTUnwrap(table.delegate)
-        let tailIndexPath = IndexPath(row: 1, section: 0)
         func tailHeight() -> CGFloat {
-            delegate.tableView?(table, heightForRowAt: tailIndexPath) ?? 0
+            table.layoutIfNeeded()
+            return listView.messageFrame(at: 1).height
         }
 
         // 基准是 400，不是向上取整到 70 的倍数（420）。
@@ -415,7 +487,8 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         ))
         XCTAssertLessThan(tailHeight(), 400)
         listView.append(ChatMessage(role: .assistant, text: "", status: .streaming), followLatest: false)
-        XCTAssertEqual(delegate.tableView?(table, heightForRowAt: IndexPath(row: 3, section: 0)), 400)
+        table.layoutIfNeeded()
+        XCTAssertEqual(listView.messageFrame(at: 3).height, 400)
     }
 
     func testStreamingActivityUsesSameHeightStepsAndKeepsVisibleCellWithinStep() throws {
@@ -430,11 +503,12 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         list.layoutIfNeeded()
         let table = try XCTUnwrap(list.participantScrollView as? UITableView)
         table.layoutIfNeeded()
-        let path = IndexPath(row: 0, section: 0)
-        let delegate = try XCTUnwrap(table.delegate)
-        func height() -> CGFloat { delegate.tableView?(table, heightForRowAt: path) ?? 0 }
+        func height() -> CGFloat {
+            table.layoutIfNeeded()
+            return list.messageFrame(at: 0).height
+        }
         let initialHeight = height()
-        let cell = table.cellForRow(at: path)
+        let cell = list.visibleMessageCell(at: 0)
         let size = table.contentSize
         let offset = table.contentOffset
         timeline.appendThinking("中")
@@ -443,7 +517,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(table.contentSize, size)
         XCTAssertEqual(table.contentOffset, offset)
         if let cell {
-            XCTAssertTrue(table.cellForRow(at: path) === cell, "同台阶只重配原 cell，不 reloadRows")
+            XCTAssertTrue(list.visibleMessageCell(at: 0) === cell, "同台阶只重配原 cell，不 reloadRows")
         }
 
         timeline.appendThinking(String(repeating: "\n继续分析新的细节", count: 15))
@@ -1018,6 +1092,62 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(viewController.inputBar.frame.maxY, restingMaxY - 60, accuracy: 0.5)
     }
 
+    func testCollapsedInputBarStartsAboveHostReservationAndRestoresUserDrop() {
+        let defaults = UserDefaults.standard
+        let placementKey = AppAgentUserDefaultsInputBarLayoutStore.collapsedPlacementKey
+        let originalPlacement = defaults.string(forKey: placementKey)
+        defaults.removeObject(forKey: placementKey)
+        defer {
+            defaults.set(originalPlacement, forKey: placementKey)
+        }
+
+        let host = ReservedBottomHost(height: 60)
+        let controller = AppAgentViewController()
+        controller.startsInputBarCollapsed = true
+        controller.uiDelegate = host
+        controller.view.frame = bounds
+        controller.view.layoutIfNeeded()
+
+        let initialFrame = controller.inputBar.frame
+        let safeLeft = bounds.minX + controller.view.safeAreaInsets.left
+        let safeRight = bounds.maxX - controller.view.safeAreaInsets.right
+        let safeBottom = bounds.maxY - controller.view.safeAreaInsets.bottom
+        let horizontalInset = AppAgentInputBarFramePolicy.horizontalInset
+        XCTAssertTrue(controller.inputBar.isCollapsed)
+        XCTAssertEqual(initialFrame.maxX, safeRight - horizontalInset, accuracy: 0.5)
+        XCTAssertEqual(initialFrame.maxY, safeBottom - 60, accuracy: 0.5)
+
+        host.height = 0
+        controller.invalidateHostReservedBottomHeight()
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(controller.inputBar.frame.maxY, safeBottom, accuracy: 0.5)
+
+        host.height = 60
+        controller.invalidateHostReservedBottomHeight()
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(controller.inputBar.frame, initialFrame)
+
+        let dropFrame = initialFrame.offsetBy(
+            dx: safeLeft + horizontalInset - initialFrame.minX,
+            dy: safeBottom - initialFrame.maxY
+        )
+        XCTAssertEqual(controller.rubberBandedCollapsedInputBarFrame(dropFrame), dropFrame)
+        controller.finishCollapsedInputBarMove(.init(
+            kind: .collapsedMove,
+            velocity: .zero,
+            frame: dropFrame,
+            didHoldNearFinalPosition: true
+        ))
+        XCTAssertEqual(controller.inputBar.frame, dropFrame)
+
+        let restored = AppAgentViewController()
+        restored.startsInputBarCollapsed = true
+        restored.uiDelegate = host
+        restored.view.frame = bounds
+        restored.view.layoutIfNeeded()
+        XCTAssertEqual(restored.inputBar.frame, dropFrame)
+    }
+
     func testChatPanelContainerLayoutCollapsedKeepsTwelvePointOutsetAndFullHeight() {
         let collapsedFrame = CGRect(
             x: bounds.maxX - AppAgentInputBarMetrics.collapsedMinWidth - 12,
@@ -1460,7 +1590,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         bar.layoutIfNeeded()
 
         XCTAssertFalse(bar.accessoryButton.isHidden)
-        XCTAssertLessThan(bar.accessoryButton.frame.maxX, bar.sessionSettingsButton.frame.minX)
+        XCTAssertLessThan(bar.accessoryButton.frame.maxX, bar.workspaceToggleFrame.minX)
         XCTAssertFalse(bar.accessoryButton.isExpanded)
         XCTAssertEqual(bar.accessoryButton.accessibilityLabel, "工作区页面")
         XCTAssertEqual(bar.accessoryButton.accessibilityValue, "已收起")

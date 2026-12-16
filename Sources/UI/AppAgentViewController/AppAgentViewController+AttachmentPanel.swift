@@ -23,9 +23,12 @@ extension AppAgentViewController {
         coordinator.panelView.onTogglePhoto = { [weak self] localIdentifier, selected in
             self?.inputBar.toggleRecentPhoto(localIdentifier: localIdentifier, selected: selected)
         }
-        // 展开、收起、拖动都改变展示高度：输入栏按「最多到默认高度」的避让量逐帧跟着走，遮挡区重新上报。
+        // 输入栏按展示高度跟手，遮挡区在减速和吸附完成后发布。
         coordinator.onDisplayHeightChanged = { [weak self] in
             self?.layoutInputBar(reason: .attachmentPanel)
+        }
+        coordinator.onMovementEnded = { [weak self] in
+            self?.notifyUIStateChangeIfNeeded(reason: .attachmentPanel)
         }
         // 面板停在收起档已移除：输入栏回到原位；下拉到底时附件输入态还在，走和点叉同一个入口退出。
         coordinator.onCollapsed = { [weak self] in

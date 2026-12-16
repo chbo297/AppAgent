@@ -25,6 +25,7 @@ struct WorkspaceTurnDraft {
     let runID: UUID
     var detached: SessionWorkspace?
     var hasPresentation = false
+    var resultIsReady = false
     var keepHidden = false
 }
 
@@ -180,6 +181,29 @@ extension AISession {
         }
     }
 
+    func workspaceResultIsReady(runID: UUID) -> Bool {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        return workspaceDraft?.runID == runID && workspaceDraft?.resultIsReady == true
+    }
+
+    /// A ready result can be browsed while the model is still writing the reply.
+    @discardableResult
+    func setWorkspaceResultReady(_ ready: Bool) -> Bool? {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        guard let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
+              let previous = workspaceDraft?.resultIsReady else {
+            return nil
+        }
+        workspaceDraft?.resultIsReady = ready
+        return previous
+    }
+
     func offerWorkspaceForCurrentTurn() -> Bool {
         workspaceLock.lock()
         defer {
@@ -193,9 +217,9 @@ extension AISession {
         return true
     }
 
-    /// Switch the session window to this answer, or collapse it when already selected.
+    /// Fill the session window with this answer while preserving the user's visibility and dock position.
     @discardableResult
-    func toggleWorkspacePresentation(turnID: Int, runID: UUID, isSelected: Bool? = nil) -> Bool {
+    func selectWorkspacePresentation(turnID: Int, runID: UUID) -> Bool {
         workspaceLock.lock()
         guard let record = turnRecord(turnID: turnID), record.runID == runID, record.outcome == .answered,
               var content = record.workspacePresentation, content.hasContent,
@@ -204,16 +228,16 @@ extension AISession {
             return false
         }
         if selectedWorkspaceRunID == runID && displayedWorkspace.hasContent {
-            displayedWorkspace.isShown = !(isSelected ?? displayedWorkspace.isShown)
-        } else {
-            if workspaceDraft != nil && workspaceDraft?.detached == nil {
-                workspaceDraft?.detached = displayedWorkspace
-            }
-            content.togglePosition = displayedWorkspace.togglePosition
-            content.isShown = true
-            displayedWorkspace = content
-            selectedWorkspaceRunID = runID
+            workspaceLock.unlock()
+            return true
         }
+        if workspaceDraft != nil && workspaceDraft?.detached == nil {
+            workspaceDraft?.detached = displayedWorkspace
+        }
+        content.togglePosition = displayedWorkspace.togglePosition
+        content.isShown = displayedWorkspace.isShown
+        displayedWorkspace = content
+        selectedWorkspaceRunID = runID
         workspaceLock.unlock()
         workspaceDidChange()
         return true

@@ -3,6 +3,7 @@ import Foundation
 /// 注入工作区页面的脚本。两个命名空间按能力的提供方分开：
 /// - `window.appAgent.workspace`：AppAgent 提供，只管本页（状态、触摸区域、布局事件）；
 /// - `window.hostApp.invoke` / `send`：宿主提供的动作（取信息、打开页面、算路…），宿主决定放行哪些。
+/// - `window.hostApp.requestChanges`：提交草稿供原生确认，独立于页面动作。
 /// 绝不转发到宿主的通用 JS/NA bridge。
 enum AppAgentWorkspaceBridgeScript {
 
@@ -21,29 +22,288 @@ enum AppAgentWorkspaceBridgeScript {
             const documentID = \(document);
             let state = \(initialState);
             let layout = null;
-            let revision = 0;
-            let scheduled = false;
-            let motions = 0;
             let reportedErrors = 0;
-            // 页面一旦自己调用 setTouchRegions 就接管区域，自动模式停止；useAutoTouchRegions 交还。
-            let manual = false;
             function post(body) {
                 window.webkit.messageHandlers.\(messageHandlerName).postMessage(Object.assign({documentID}, body));
+            }
+            \(AppAgentWorkspaceTouchBridge.script)
+            function announceLayout() {
+                if (layout && layout.active) {
+                    window.dispatchEvent(new CustomEvent("appagent:layout", {
+                        detail: window.appAgent.workspace.layout
+                    }));
+                }
+            }
+            function stateBytes(object) {
+                let total = 0;
+                for (const key of Object.keys(object)) {
+                    total += new TextEncoder().encode(key + object[key]).length;
+                }
+                return total;
+            }
+            // value 为 null 表示删掉这个 key；其余必须是字符串，对象请先 JSON.stringify。
+            function setState(key, value) {
+                if (typeof key !== "string" || key.length === 0
+                    || new TextEncoder().encode(key).length > 256) {
+                    throw new TypeError("state key must be a nonempty string up to 256 bytes");
+                }
+                if (value !== null && typeof value !== "string") {
+                    throw new TypeError("state value must be a string or null");
+                }
+                const next = Object.assign({}, state);
+                if (value === null) {
+                    delete next[key];
+                } else {
+                    next[key] = value;
+                }
+                if (stateBytes(next) > \(maximumStateBytes)) {
+                    throw new RangeError("workspace state exceeds 128 KiB");
+                }
+                state = next;
+                // 数据写回与页面是否显示无关；不在桥里积攒另一份业务状态。
+                post({type: "setState", key, value});
+            }
+            function reportError(message) {
+                if (reportedErrors >= 20) {
+                    return;
+                }
+                reportedErrors += 1;
+                post({type: "error", message: String(message).slice(0, 500)});
+            }
+            window.addEventListener("error", event => {
+                reportError(event.message || "script error");
+            });
+            window.addEventListener("unhandledrejection", event => {
+                reportError("unhandled rejection: " + (event.reason && event.reason.message || event.reason));
+            });
+            // 页面调宿主动作，两种：invoke 等宿主返回（同一时间一个，结果由原生回填，12 秒超时）；
+            // send 单向发出，不等结果，返回是否已发出。参数不合法时 invoke 回失败、send 返回 false。
+            function actionPayload(tool, args) {
+                if (typeof tool !== "string" || tool.length === 0) {
+                    return null;
+                }
+                let payload;
+                try {
+                    payload = JSON.parse(JSON.stringify(args === undefined ? {} : args));
+                } catch (error) {
+                    return null;
+                }
+                return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
+            }
+            let invokeSeq = 0;
+            let pendingInvoke = null;
+            const pendingSwitches = new Map();
+            function request(body) {
+                const callID = ++invokeSeq;
+                return new Promise(resolve => {
+                    if (body.type === "switchView" || body.type === "setDisplayState") {
+                        pendingSwitches.set(callID, resolve);
+                    } else {
+                        pendingInvoke = {
+                            callID, resolve
+                        };
+                    }
+                    body.callID = callID;
+                    post(body);
+                });
+            }
+            function reportWorkspaceSheet(position, changedByUser) {
+                if (layout?.active && layout.binding) {
+                    post(Object.assign({
+                        type: "sheetPosition", epoch: layout.epoch, binding: layout.binding,
+                        detent: null, changedByUser
+                    }, position));
+                }
+            }
+            \(AppAgentWorkspaceSheet.script)
+            function setDisplayState(state) {
+                if (state !== "expanded" && state !== "collapsed") {
+                    return Promise.resolve({ok: false, code: "invalid_state"});
+                }
+                return request({type: "setDisplayState", state});
+            }
+            function switchView(target, options) {
+                if (target !== "workspace" && target !== "chatPanel") {
+                    return Promise.resolve({
+                        ok: false, code: "invalid_target"
+                    });
+                }
+                return request({
+                    type: "switchView", target, fullscreen: options?.fullscreen === true
+                });
+            }
+            function invoke(tool, args) {
+                return callHost("invoke", tool, args);
+            }
+            function requestChanges(tool, args) {
+                return callHost("requestChanges", tool, args);
+            }
+            function callHost(type, tool, args) {
+                if (pendingInvoke) {
+                    return Promise.resolve({ok: false, error: "another invoke is running"});
+                }
+                const payload = actionPayload(tool, args);
+                if (!payload) {
+                    return Promise.resolve({ok: false, error: "invoke needs a tool name and a JSON args object"});
+                }
+                return request({
+                    type, tool, args: payload
+                });
+            }
+            function send(tool, args) {
+                const payload = actionPayload(tool, args);
+                if (!payload) {
+                    return false;
+                }
+                post({type: "send", tool, args: payload});
+                return true;
+            }
+            \(AppAgentWorkspaceSlotBridge.script)
+            Object.defineProperty(window, "appAgent", {
+                value: Object.freeze({
+                    ui: Object.freeze({setDisplayState}),
+                    workspace: Object.freeze({
+                        slot,
+                        switchView,
+                        enableSheetSwipe,
+                        get layout() {
+                            return layout && JSON.parse(JSON.stringify(layout));
+                        },
+                        get state() {
+                            return Object.assign({}, state);
+                        },
+                        setState,
+                        setTouchRegions,
+                        useAutoTouchRegions
+                    })
+                }),
+                writable: false,
+                configurable: false
+            });
+            Object.defineProperty(window, "hostApp", {
+                value: Object.freeze({
+                    invoke, send, requestChanges
+                }),
+                writable: false,
+                configurable: false
+            });
+            Object.defineProperty(window, "__appAgentInvokeResult", {
+                value: (callID, result) => {
+                    const finishSwitch = pendingSwitches.get(callID);
+                    if (finishSwitch) {
+                        pendingSwitches.delete(callID);
+                        finishSwitch(result);
+                        return;
+                    }
+                    if (!pendingInvoke || pendingInvoke.callID !== callID) {
+                        return;
+                    }
+                    const resolve = pendingInvoke.resolve;
+                    pendingInvoke = null;
+                    resolve(result);
+                },
+                writable: false,
+                configurable: false
+            });
+            Object.defineProperty(window, "__appAgentWorkspaceLayout", {
+                value: value => {
+                    const geometryChanged = !layout || layout.epoch !== value.epoch
+                        || layout.active !== value.active || layout.hasSlot !== value.hasSlot
+                        || layout.width !== value.width || layout.height !== value.height;
+                    layout = value;
+                    updateSheetLayout(value);
+                    syncTouchMonitoring(geometryChanged);
+                    announceLayout();
+                },
+                writable: false,
+                configurable: false
+            });
+            // 仅在提交独立数值框时应用页面声明的上下限。保留输入中的中间值和表单自己的校验。
+            document.addEventListener("change", event => {
+                const field = event.target;
+                if (!(field instanceof HTMLInputElement) || field.type !== "number" || field.form ||
+                    field.readOnly || field.disabled || field.validity.customError ||
+                    !Number.isFinite(field.valueAsNumber)) {
+                    return;
+                }
+                const minimum = field.validity.rangeUnderflow;
+                const maximum = field.validity.rangeOverflow;
+                if (minimum === maximum) {
+                    return;
+                }
+                const original = field.value;
+                field.value = minimum ? field.min : field.max;
+                if (!Number.isFinite(field.valueAsNumber) || field.validity.rangeOverflow || field.validity.rangeUnderflow) {
+                    field.value = original;
+                    return;
+                }
+                field.dispatchEvent(new Event("input", {
+                    bubbles:true
+                }));
+            }, true);
+
+            // 模型经 set_state 改了状态：整份替换，页面收 appagent:state 事件按新数据刷新，不重新加载。
+            Object.defineProperty(window, "__appAgentWorkspaceState", {
+                value: next => {
+                    state = Object.assign({}, next);
+                    window.dispatchEvent(new CustomEvent("appagent:state", {detail: Object.assign({}, state)}));
+                },
+                writable: false,
+                configurable: false
+            });
+            // A generated full HTML document can supply another viewport meta after the SDK's.
+            // Use one edge-to-edge viewport so CSS pixels and native hit-test coordinates agree.
+            document.addEventListener("DOMContentLoaded", () => {
+                const metas = Array.from(document.querySelectorAll('meta[name="viewport" i]'));
+                if (metas.length > 1) {
+                    const canonical = metas[0].cloneNode();
+                    for (const meta of metas) {
+                        meta.remove();
+                    }
+                    document.head.appendChild(canonical);
+                }
+            });
+            document.addEventListener("DOMContentLoaded", () => {
+                post({type: "ready"});
+            }, {once: true});
+        })();
+        """
+    }
+}
+
+// Workspace 和宿主保存页共用触摸穿透。渲染器提供 layout、post 和 announceLayout。
+public enum AppAgentWorkspaceTouchBridge {
+    public static let script = """
+            let revision = 0;
+            let motions = 0;
+            let manual = false;
+            let touchRegionsRevoked = false;
+            let touchMonitoring = false;
+            let touchMeasureFrame = 0;
+            let viewportLayoutFrame = 0;
+            let scrollTimer = 0;
+            let scrollQuietAt = 0;
+            const scrollQuietPeriod = 120;
+            const draggingSheets = new Set();
+            const settlingSheetAnimations = new Set();
+            function touchViewportShifted() {
+                const viewport = window.visualViewport;
+                return viewport && (viewport.offsetLeft !== 0 || viewport.offsetTop !== 0
+                    || Math.abs(viewport.scale - 1) > 0.01);
             }
             function postRegions(rects, blocks, polygons) {
                 if (!layout || !layout.active || !layout.hasSlot) {
                     return false;
                 }
-                const viewport = window.visualViewport;
-                const shifted = viewport && (viewport.offsetLeft !== 0 || viewport.offsetTop !== 0
-                    || Math.abs(viewport.scale - 1) > 0.01);
-                // 手动模式由页面负责：动画中报的区域照常生效，页面自己决定何时更新。
-                const revoke = shifted || (!manual && motions > 0);
+                const revoke = touchViewportShifted() || (!manual && motions > 0);
+                touchRegionsRevoked = Boolean(revoke || (!rects.length && !polygons?.length));
                 post({
                     type: "setTouchRegions",
                     epoch: layout.epoch,
                     revision: ++revision,
-                    viewport: {width: window.innerWidth, height: window.innerHeight},
+                    viewport: {
+                        width: window.innerWidth, height: window.innerHeight
+                    },
                     mode: manual ? "manual" : "auto",
                     rects: revoke ? [] : rects,
                     polygons: revoke ? [] : (polygons || []),
@@ -51,7 +311,12 @@ enum AppAgentWorkspaceBridgeScript {
                 });
                 return true;
             }
-            // 每项是矩形 [x, y, w, h] 或多边形 {points: [[x, y], ...]}；格式不对的整批由原生拒绝。
+            function revokeTouchRegions() {
+                if (!touchRegionsRevoked) {
+                    postRegions([], []);
+                }
+            }
+            // 每项是矩形 [x, y, w, h] 或多边形 的 points 数组 [[x, y], ...]；格式不对的整批由原生拒绝。
             function setTouchRegions(regions) {
                 manual = true;
                 const rects = [];
@@ -66,10 +331,13 @@ enum AppAgentWorkspaceBridgeScript {
                 return postRegions(rects, [], polygons);
             }
             function useAutoTouchRegions() {
-                manual = false;
-                postRegions([], []);
-                announceLayout();
-                return Boolean(layout && layout.active && layout.hasSlot);
+                if (manual) {
+                    manual = false;
+                    touchRegionsRevoked = false;
+                }
+                revokeTouchRegions();
+                scheduleTouchMeasurement();
+                return touchMonitoring;
             }
             function transparentColor(value) {
                 if (!value || value === "transparent") {
@@ -105,7 +373,8 @@ enum AppAgentWorkspaceBridgeScript {
                 if (style.pointerEvents === "none" || style.visibility !== "visible") {
                     return false;
                 }
-                if (contentTags.test(element.tagName.toUpperCase())) {
+                if ((typeof isWorkspaceSheetTouchTarget === "function" && isWorkspaceSheetTouchTarget(element))
+                    || contentTags.test(element.tagName.toUpperCase())) {
                     return true;
                 }
                 if (!transparentColor(style.backgroundColor) || style.backgroundImage !== "none"
@@ -159,29 +428,40 @@ enum AppAgentWorkspaceBridgeScript {
             // 默认穿透：只把网页的透明处交给底图，画了东西的元素照常可点。
             // 元素太多（超过 3000）时不穿透，宁可插槽视图拖不动也不误把点击送下去。
             function autoReport() {
-                if (manual || !layout || !layout.active || !layout.hasSlot || !document.body) {
+                if (!document.body) {
                     return;
                 }
                 const width = window.innerWidth;
                 const height = window.innerHeight;
                 const blocks = [];
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+                let elementStyle;
+                const filter = {
                     acceptNode(node) {
                         const style = getComputedStyle(node);
                         if (style.display === "none" || parseFloat(style.opacity) === 0) {
                             return NodeFilter.FILTER_REJECT;
                         }
+                        elementStyle = style;
                         return NodeFilter.FILTER_ACCEPT;
                     }
-                });
+                };
                 let count = 0;
-                for (let element = walker.nextNode(); element; element = walker.nextNode()) {
+                const walkers = [document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, filter)];
+                while (walkers.length) {
+                    const element = walkers[walkers.length - 1].nextNode();
+                    if (!element) {
+                        walkers.pop();
+                        continue;
+                    }
+                    if (element.shadowRoot) {
+                        walkers.push(document.createTreeWalker(element.shadowRoot, NodeFilter.SHOW_ELEMENT, filter));
+                    }
                     count += 1;
                     if (count > 3000) {
                         postRegions([], []);
                         return;
                     }
-                    if (!blocksTouch(element, getComputedStyle(element))) {
+                    if (!blocksTouch(element, elementStyle)) {
                         continue;
                     }
                     const box = element.getBoundingClientRect();
@@ -195,261 +475,140 @@ enum AppAgentWorkspaceBridgeScript {
                 }
                 postRegions([[0, 0, width, height]], mergeBlocks(blocks));
             }
-            function announceLayout(measureTouch = true) {
-                if (layout && layout.active) {
-                    window.dispatchEvent(new CustomEvent("appagent:layout", {
-                        detail: window.appAgent.workspace.layout
-                    }));
-                    if (measureTouch) {
-                        autoReport();
-                    }
-                }
+            function canMeasureTouch() {
+                return touchMonitoring && !manual && !motions && !scrollTimer
+                    && !draggingSheets.size && !settlingSheetAnimations.size && !touchViewportShifted();
             }
-            function stateBytes(object) {
-                let total = 0;
-                for (const key of Object.keys(object)) {
-                    total += new TextEncoder().encode(key + object[key]).length;
-                }
-                return total;
-            }
-            // value 为 null 表示删掉这个 key；其余必须是字符串，对象请先 JSON.stringify。
-            function setState(key, value) {
-                if (typeof key !== "string" || key.length === 0
-                    || new TextEncoder().encode(key).length > 256) {
-                    throw new TypeError("state key must be a nonempty string up to 256 bytes");
-                }
-                if (value !== null && typeof value !== "string") {
-                    throw new TypeError("state value must be a string or null");
-                }
-                const next = Object.assign({}, state);
-                if (value === null) {
-                    delete next[key];
-                } else {
-                    next[key] = value;
-                }
-                if (stateBytes(next) > \(maximumStateBytes)) {
-                    throw new RangeError("workspace state exceeds 128 KiB");
-                }
-                state = next;
-                // 数据写回与页面是否显示无关；不在桥里积攒另一份业务状态。
-                post({type: "setState", key, value});
-            }
-            function reportError(message) {
-                if (reportedErrors >= 20) {
+            function scheduleTouchMeasurement() {
+                if (!canMeasureTouch() || touchMeasureFrame) {
                     return;
                 }
-                reportedErrors += 1;
-                post({type: "error", message: String(message).slice(0, 500)});
+                touchMeasureFrame = requestAnimationFrame(() => {
+                    touchMeasureFrame = 0;
+                    if (canMeasureTouch()) {
+                        autoReport();
+                    }
+                });
             }
-            window.addEventListener("error", event => {
-                reportError(event.message || "script error");
-            });
-            window.addEventListener("unhandledrejection", event => {
-                reportError("unhandled rejection: " + (event.reason && event.reason.message || event.reason));
-            });
-            function scheduleLayout() {
-                if (!scheduled) {
-                    scheduled = true;
-                    requestAnimationFrame(() => {
-                        scheduled = false;
+            function touchContentChanged() {
+                if (!touchMonitoring || manual) {
+                    return;
+                }
+                // Sheet height writes during a drag cannot change the native hit policy.
+                for (const sheet of draggingSheets) {
+                    if (!sheet.isConnected) {
+                        draggingSheets.delete(sheet);
+                    }
+                }
+                revokeTouchRegions();
+                scheduleTouchMeasurement();
+            }
+            function setSheetTouchDragging(sheet, dragging) {
+                if (dragging) {
+                    draggingSheets.add(sheet);
+                } else {
+                    draggingSheets.delete(sheet);
+                }
+                touchContentChanged();
+            }
+            function trackSheetTouchAnimation(animation) {
+                // Web Animations do not emit the CSS transition/animation events observed below.
+                settlingSheetAnimations.add(animation);
+                touchContentChanged();
+                const settled = () => {
+                    settlingSheetAnimations.delete(animation);
+                    touchContentChanged();
+                };
+                animation.finished.then(settled, settled);
+            }
+            function scrollSettled() {
+                const remaining = scrollQuietAt - performance.now();
+                if (remaining > 0) {
+                    scrollTimer = setTimeout(scrollSettled, remaining);
+                } else {
+                    scrollTimer = 0;
+                    scheduleTouchMeasurement();
+                }
+            }
+            function deferTouchMeasurementForScroll() {
+                scrollQuietAt = performance.now() + scrollQuietPeriod;
+                if (!scrollTimer) {
+                    scrollTimer = setTimeout(scrollSettled, scrollQuietPeriod);
+                }
+            }
+            function touchScrolled() {
+                if (!manual) {
+                    revokeTouchRegions();
+                    deferTouchMeasurementForScroll();
+                }
+            }
+            function touchViewportChanged() {
+                revokeTouchRegions();
+                if (manual && !viewportLayoutFrame) {
+                    viewportLayoutFrame = requestAnimationFrame(() => {
+                        viewportLayoutFrame = 0;
                         announceLayout();
                     });
+                } else if (!manual) {
+                    deferTouchMeasurementForScroll();
                 }
             }
-            // 视口变了，坐标全部失效：两种模式都撤销，下一帧重新上报。
-            function geometryChanged() {
-                postRegions([], []);
-                scheduleLayout();
+            function touchMotionStarted() {
+                motions += 1;
+                touchContentChanged();
             }
-            // 页面内容变了：自动模式撤销后重新测量；手动模式保留页面报的区域，只发布局事件让页面按需更新。
-            function contentChanged() {
-                if (!manual) {
-                    postRegions([], []);
-                }
-                scheduleLayout();
+            function touchMotionEnded() {
+                motions = Math.max(0, motions - 1);
+                touchContentChanged();
             }
-            // 页面调宿主动作，两种：invoke 等宿主返回（同一时间一个，结果由原生回填，12 秒超时）；
-            // send 单向发出，不等结果，返回是否已发出。参数不合法时 invoke 回失败、send 返回 false。
-            function actionPayload(tool, args) {
-                if (typeof tool !== "string" || tool.length === 0) {
-                    return null;
-                }
-                let payload;
-                try {
-                    payload = JSON.parse(JSON.stringify(args === undefined ? {} : args));
-                } catch (error) {
-                    return null;
-                }
-                return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-            }
-            let invokeSeq = 0;
-            let pendingInvoke = null;
-            const pendingSwitches = new Map();
-            function request(body) {
-                const callID = ++invokeSeq;
-                return new Promise(resolve => {
-                    if (body.type === "switchView" || body.type === "setDisplayState") {
-                        pendingSwitches.set(callID, resolve);
+            const touchContentObserver = new MutationObserver(touchContentChanged);
+            const touchSizeObserver = new ResizeObserver(touchContentChanged);
+            const touchMotionStarts = ["transitionrun", "animationstart"];
+            const touchMotionEnds = ["transitionend", "transitioncancel", "animationend", "animationcancel"];
+            function syncTouchMonitoring(geometryChanged) {
+                const enabled = Boolean(layout?.active && layout.hasSlot);
+                if (enabled !== touchMonitoring) {
+                    touchMonitoring = enabled;
+                    const method = enabled ? "addEventListener" : "removeEventListener";
+                    window[method]("scroll", touchScrolled, true);
+                    window[method]("resize", touchViewportChanged);
+                    window.visualViewport?.[method]("resize", touchViewportChanged);
+                    window.visualViewport?.[method]("scroll", touchViewportChanged);
+                    for (const name of touchMotionStarts) {
+                        document[method](name, touchMotionStarted, true);
+                    }
+                    for (const name of touchMotionEnds) {
+                        document[method](name, touchMotionEnded, true);
+                    }
+                    document[method]("load", touchContentChanged, true);
+                    if (enabled) {
+                        touchContentObserver.observe(document.documentElement, {
+                            subtree: true, childList: true, attributes: true, characterData: true
+                        });
+                        touchSizeObserver.observe(document.documentElement);
                     } else {
-                        pendingInvoke = {
-                            callID, resolve
-                        };
+                        touchContentObserver.disconnect();
+                        touchSizeObserver.disconnect();
+                        cancelAnimationFrame(touchMeasureFrame);
+                        cancelAnimationFrame(viewportLayoutFrame);
+                        clearTimeout(scrollTimer);
+                        touchMeasureFrame = 0;
+                        viewportLayoutFrame = 0;
+                        scrollTimer = 0;
+                        motions = 0;
                     }
-                    body.callID = callID;
-                    post(body);
-                });
-            }
-            \(AppAgentWorkspaceSheet.script)
-            function setDisplayState(state) {
-                if (state !== "expanded" && state !== "collapsed") {
-                    return Promise.resolve({ok: false, code: "invalid_state"});
                 }
-                return request({type: "setDisplayState", state});
-            }
-            function switchView(target) {
-                if (target !== "workspace" && target !== "chatPanel") {
-                    return Promise.resolve({
-                        ok: false, code: "invalid_target"
-                    });
+                if (geometryChanged && enabled) {
+                    touchRegionsRevoked = false;
+                    revokeTouchRegions();
+                    scheduleTouchMeasurement();
                 }
-                return request({
-                    type: "switchView", target
-                });
             }
-            function invoke(tool, args) {
-                if (pendingInvoke) {
-                    return Promise.resolve({ok: false, error: "another invoke is running"});
-                }
-                const payload = actionPayload(tool, args);
-                if (!payload) {
-                    return Promise.resolve({ok: false, error: "invoke needs a tool name and a JSON args object"});
-                }
-                return request({
-                    type: "invoke", tool, args: payload
-                });
-            }
-            function send(tool, args) {
-                const payload = actionPayload(tool, args);
-                if (!payload) {
-                    return false;
-                }
-                post({type: "send", tool, args: payload});
-                return true;
-            }
-            \(AppAgentWorkspaceSlotBridge.script)
-            Object.defineProperty(window, "appAgent", {
-                value: Object.freeze({
-                    ui: Object.freeze({setDisplayState}),
-                    workspace: Object.freeze({
-                        slot,
-                        switchView,
-                        enableSheetSwipe,
-                        get layout() {
-                            return layout && JSON.parse(JSON.stringify(layout));
-                        },
-                        get state() {
-                            return Object.assign({}, state);
-                        },
-                        setState,
-                        setTouchRegions,
-                        useAutoTouchRegions
-                    })
-                }),
-                writable: false,
-                configurable: false
-            });
-            Object.defineProperty(window, "hostApp", {
-                value: Object.freeze({invoke, send}),
-                writable: false,
-                configurable: false
-            });
-            Object.defineProperty(window, "__appAgentInvokeResult", {
-                value: (callID, result) => {
-                    const finishSwitch = pendingSwitches.get(callID);
-                    if (finishSwitch) {
-                        pendingSwitches.delete(callID);
-                        finishSwitch(result);
-                        return;
-                    }
-                    if (!pendingInvoke || pendingInvoke.callID !== callID) {
-                        return;
-                    }
-                    const resolve = pendingInvoke.resolve;
-                    pendingInvoke = null;
-                    resolve(result);
-                },
-                writable: false,
-                configurable: false
-            });
-            Object.defineProperty(window, "__appAgentWorkspaceLayout", {
-                value: value => {
-                    const geometryChanged = !layout || layout.epoch !== value.epoch
-                        || layout.active !== value.active || layout.hasSlot !== value.hasSlot
-                        || layout.width !== value.width || layout.height !== value.height;
-                    layout = value;
-                    updateSheetLayout(value);
-                    if (geometryChanged) {
-                        postRegions([], []);
-                    }
-                    // 遮挡变化仍通知页面；实际引起的 DOM 改动由 observer 更新自动区域。
-                    announceLayout(geometryChanged);
-                },
-                writable: false,
-                configurable: false
-            });
-            // 模型经 set_state 改了状态：整份替换，页面收 appagent:state 事件按新数据刷新，不重新加载。
-            Object.defineProperty(window, "__appAgentWorkspaceState", {
-                value: next => {
-                    state = Object.assign({}, next);
-                    window.dispatchEvent(new CustomEvent("appagent:state", {detail: Object.assign({}, state)}));
-                },
-                writable: false,
-                configurable: false
-            });
-            // A generated full HTML document can supply another viewport meta after the SDK's.
-            // Use one edge-to-edge viewport so CSS pixels and native hit-test coordinates agree.
-            document.addEventListener("DOMContentLoaded", () => {
-                const metas = Array.from(document.querySelectorAll('meta[name="viewport" i]'));
-                if (metas.length > 1) {
-                    const canonical = metas[0].cloneNode();
-                    for (const meta of metas) {
-                        meta.remove();
-                    }
-                    document.head.appendChild(canonical);
-                }
-            });
-            window.addEventListener("resize", geometryChanged);
-            window.addEventListener("scroll", contentChanged, true);
-            if (window.visualViewport) {
-                window.visualViewport.addEventListener("resize", geometryChanged);
-                window.visualViewport.addEventListener("scroll", geometryChanged);
-            }
-            for (const name of ["transitionrun", "animationstart"]) {
-                document.addEventListener(name, () => {
-                    motions += 1;
-                    contentChanged();
-                }, true);
-            }
-            for (const name of ["transitionend", "transitioncancel", "animationend", "animationcancel"]) {
-                document.addEventListener(name, () => {
-                    motions = Math.max(0, motions - 1);
-                    contentChanged();
-                }, true);
-            }
-            document.addEventListener("DOMContentLoaded", () => {
-                const observer = new MutationObserver(contentChanged);
-                observer.observe(document.documentElement, {
-                    subtree: true, childList: true, attributes: true, characterData: true
-                });
-                new ResizeObserver(contentChanged).observe(document.documentElement);
-                post({type: "ready"});
-            }, {once: true});
-        })();
         """
-    }
 }
 
-/// Shared by Workspace and host-owned renderers of saved pages using bridge v4.
+
+/// Shared by Workspace and host-owned renderers of saved pages using the Workspace page bridge.
 public enum AppAgentWorkspaceSlotBridge {
     public static let script = """
     const slotEvents = new EventTarget();

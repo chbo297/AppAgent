@@ -26,11 +26,15 @@ extension AppAgentViewController {
     var uiBinding: SessionUIBinding {
         SessionUIBinding(
             isUIVisible: isUIVisible,
-            isChatPanelExpanded: !isChatPanelCollapsed && !chatPanelContainer.isHidden,
-            isWorkspaceExpanded: !isChatPanelCollapsed && workspace?.isExpanded == true,
+            isChatPanelExpanded: !isChatPanelCollapsed && !isChatPanelYieldingToWorkspace,
+            isWorkspaceExpanded: isWorkspaceExpanded,
             isApplicationActive: isApplicationActive,
             isSceneActive: isSceneActive
         )
+    }
+
+    private var isWorkspaceExpanded: Bool {
+        workspace?.shouldPresent(allowingNewPage: !isChatPanelCollapsed || workspaceFocus == .fullscreen) == true
     }
 
     /// 对话界面整体在显示（含收成小球）。不为读状态而加载视图。
@@ -60,8 +64,11 @@ extension AppAgentViewController {
         session?.clearUIBinding(owner: ObjectIdentifier(self))
     }
 
-    /// 工作区展开 / 收起，或当前会话的工作区内容变了：同步会话的绑定状态并报给宿主。
-    func workspaceExpansionDidChange() {
+    /// 用已有的 UI 快照判等，工作区显隐变化时同步会话与宿主。
+    func reportWorkspaceExpansionIfChanged() {
+        guard lastReportedUIState?.isWorkspaceExpanded != isWorkspaceExpanded else {
+            return
+        }
         notifyUIStateChangeIfNeeded(reason: .workspace)
     }
 
@@ -69,9 +76,23 @@ extension AppAgentViewController {
         reason: AppAgentUIChangeReason,
         animation: AppAgentUIAnimation = .immediate
     ) {
-        // UIKit 可能在移动途中顺带布局根视图。最终遮挡由同一批移动的 idle 回调发布。
-        if reason == .layout, lastReportedUIState != nil, chatPanelCoordinator.dragScrollView.isMovementActive {
+        // 几何跟手保留在 UIKit。根视图布局不能绕过手势的最终遮挡通知。
+        switch reason {
+        case .expandedResizePan, .collapsedMovePan:
             return
+        case .attachmentPanel:
+            guard !attachmentPanelCoordinator.dragScrollView.isMovementActive else {
+                return
+            }
+        case .layout:
+            if lastReportedUIState != nil,
+               chatPanelCoordinator.dragScrollView.isMovementActive
+                || attachmentPanelCoordinator.dragScrollView.isMovementActive
+                || isDraggingExpandedInputBar || isDraggingCollapsedInputBar {
+                return
+            }
+        default:
+            break
         }
         syncSessionUIBinding()
         guard uiDelegate != nil || workspace != nil, isViewLoaded else {
@@ -81,6 +102,10 @@ extension AppAgentViewController {
 
         // 判等只看几何与显隐：reason / animation 是伴随信息，不该把「同一份画面」报第二次。
         if let last = lastReportedUIState, last.hasSameGeometry(as: state) {
+            // 面板本来就在最小档时，焦点变化仍需更新工作区的进度展示。
+            if reason == .workspace {
+                workspace?.chatViewController(self, didChangeUIState: state)
+            }
             return
         }
         lastReportedUIState = state
@@ -104,7 +129,7 @@ extension AppAgentViewController {
             animation: ambientKeyboardAnimation ?? animation,
             isWindowVisible: isUIVisible,
             isInputBarCollapsed: isChatPanelCollapsed,
-            isWorkspaceExpanded: !isChatPanelCollapsed && workspace?.isExpanded == true,
+            isWorkspaceExpanded: isWorkspaceExpanded,
             keyboardHeight: isHidden ? 0 : inputBarBottomAvoidanceHeight,
             areas: isHidden ? [] : currentOccludingAreas()
         )

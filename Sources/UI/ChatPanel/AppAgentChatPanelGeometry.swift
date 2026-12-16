@@ -119,6 +119,15 @@ struct AppAgentChatPanelGeometry: Equatable {
         }
     }
 
+    /// 顶栏即将被输入栏盖住的最后一段距离。相同高度在两个手势方向使用同一进度。
+    func inputBarHandoffProgress(at displayHeight: CGFloat) -> CGFloat {
+        let span = min(halfHeight - peekHeight, AppAgentChatPanelMetrics.navigationBarHeight + 12)
+        guard span > 0.5 else {
+            return displayHeight <= peekHeight + 0.5 ? 1 : 0
+        }
+        return AppAgentGeometry.clamp((peekHeight + span - displayHeight) / span, 0, 1)
+    }
+
     /// 将任意展示高度映射到当前几何中距离最近的业务档位。
     ///
     /// 紧凑窗口中多个业务档位可能对应同一个物理高度；距离相同时优先保留原业务档位，
@@ -321,7 +330,7 @@ struct AppAgentChatPanelContentLayout: Equatable {
         start + (end - start) * AppAgentGeometry.clamp(progress, 0, 1)
     }
 
-    private static func interpolate(from start: CGRect, to end: CGRect, progress: CGFloat) -> CGRect {
+    static func interpolate(from start: CGRect, to end: CGRect, progress: CGFloat) -> CGRect {
         CGRect(
             x: interpolate(from: start.minX, to: end.minX, progress: progress),
             y: interpolate(from: start.minY, to: end.minY, progress: progress),

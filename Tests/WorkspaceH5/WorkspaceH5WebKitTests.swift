@@ -250,15 +250,64 @@ extension H5Tests {
             try require(report.objectValue?["passed"] == .bool(false) && step?["before"] == .number(140)
                         && step?["after"] == .number(140), "\(report)")
         }
-        run("verify/host action cannot pass on an optimistic DOM update") {
-            do {
-                _ = try verify("<button onclick=\"hostApp.send('open',{});this.textContent='Done'\">Go</button>", steps: [
-                    ["action": "tap", "target": "button", "property": "text", "equals": "Done"]
-                ])
-                throw AppAgentWorkspaceH5Error.invalid("Expected a blocked native action")
-            } catch {
-                try require(error.localizedDescription.contains("was not executed"), error.localizedDescription)
-            }
+        run("verify/collection text, unchanged expectation and pre-commit input") {
+            let report = try verify("""
+                <input type=number min=1 max=10 value=5 oninput="document.querySelector('b').textContent=this.value">
+                <b>5</b><b>constant</b>
+                """, steps: [
+                ["action":"type", "target":"input", "value":"25", "property":"valid", "equals":false],
+                ["action":"input", "target":"input", "value":"25"],
+                ["action":"assert", "target":"b", "property":"text", "equals":["10","constant"]],
+                ["action":"input", "target":"input", "value":"7", "observe":"b:last-of-type", "property":"text", "equals":"constant"]
+            ])
+            let steps = report.objectValue?["steps"]?.arrayValue
+            try require(report.objectValue?["passed"] == .bool(true) && steps?.last?.objectValue?["changed"] == .bool(false),
+                        "\(report)")
+        }
+        run("verify/no-op clicks cannot prove an interaction") {
+            let report = try verify("<button>Done</button>", steps: [
+                ["action":"tap", "target":"button", "property":"text", "equals":"Done"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(false), "\(report)")
+        }
+        run("verify/layout initialization is separate from user actions") {
+            let report = try verify("""
+                <script>window.addEventListener("appagent:layout", () => hostApp.send("bootstrap",{}), {
+                    once:true
+                })</script>
+                <button onclick="this.textContent='Ready'">Start</button>
+                """, steps: [
+                ["action": "tap", "target": "button", "property": "text", "equals": "Ready"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true)
+                        && report.objectValue?["skippedNativeDuringLoad"] == .array([.string("send")]), "\(report)")
+        }
+        run("verify/native effects require a device even after an optimistic update") {
+            let report = try verify("<button onclick=\"hostApp.send('open',{});this.textContent='Done'\">Go</button>", steps: [
+                ["action": "tap", "target": "button", "property": "text", "equals": "Done"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(false) && report.objectValue?["requiresDevice"] == .array([.string("send")]),
+                        "\(report)")
+        }
+        run("verify/scroll then commit bounded numeric input and update dependents") {
+            let report = try verify("""
+                <div style="overflow:auto;height:120px"><div style="height:1100px"></div>
+                <input type=number min=5 max=30 value=9 oninput="document.querySelector('output').textContent=this.value">
+                <output>9</output></div>
+                """, steps: [
+                ["action": "scroll", "target": "input", "property": "visible", "equals": true],
+                ["action": "input", "target": "input", "value": "300", "property": "value", "equals": "30"],
+                ["action": "input", "target": "input", "value": "-1", "observe": "output", "property": "text", "equals": "5"],
+                ["action": "assert", "target": "input", "property": "valid", "equals": true]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
+        run("verify/form validation stays with the page") {
+            let report = try verify("<form><input type=number min=1 max=10></form>", steps: [
+                ["action": "input", "target": "input", "value": "30", "property": "valid", "equals": false],
+                ["action": "assert", "target": "input", "property": "value", "equals": "30"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
         }
         run("webkit/real custom-scheme HTML, external JS/CSS/SVG, initial bridge state") {
             let browser = try H5Browser(content: page("""
@@ -580,7 +629,7 @@ extension H5Tests {
         }
         run("sheet/first-write markup respects safe edges, native controls and available height") {
             let browser = try H5Browser(content: page("""
-                <span id="titleChip" data-appagent-top>Route</span>
+                <span id="titleChip" data-appagent-top style="margin-inline:0;right:auto">Route</span>
                 <details id="sheet" data-appagent-sheet><summary><span id="handle">Three stops</span></summary>
                 <div id="rows"><p style="height:1600px">Distances</p></div></details>
                 """, slot: true))
@@ -588,17 +637,25 @@ extension H5Tests {
                 browser.close()
             }
             try browser.load()
+            _ = try browser.evaluate("""
+                window.testLayout = {
+                    epoch: 1, active: true, hasSlot: true, width: innerWidth, height: innerHeight,
+                    insets: {
+                        top: 54, left: 30, right: 18, bottom: 34
+                    },
+                    overlays: [{kind: "inputBar", rect: {
+                        x: 0, y: innerHeight - 100, width: innerWidth, height: 50
+                    }}]
+                };
+                window.__appAgentWorkspaceLayout(testLayout);
+                null
+                """)
+            try browser.waitForJS("titleChip.getBoundingClientRect().left === 86")
             try browser.assertJS("""
                 (() => {
-                    const layout = {
-                        epoch: 1, active: true, hasSlot: true, width: innerWidth, height: innerHeight,
-                        insets: {top: 54, left: 30, right: 18, bottom: 34},
-                        overlays: [{kind: "inputBar", rect: {x: 0, y: innerHeight - 100, width: innerWidth, height: 50}}]
-                    };
-                    window.__appAgentWorkspaceLayout(layout);
                     const bounds = () => sheet.getBoundingClientRect();
                     if (sheet.open || bounds().height !== 48 || bounds().bottom !== innerHeight - 108
-                        || titleChip.getBoundingClientRect().top < 54 + 56 || bounds().left < 30
+                        || titleChip.getBoundingClientRect().top !== 62 || bounds().left < 30
                         || bounds().right > innerWidth - 18) {
                         return false;
                     }
@@ -618,13 +675,128 @@ extension H5Tests {
                         return false;
                     }
                     sheet.querySelector("summary").click();
-                    layout.insets = {top: 0, left: 45, right: 45, bottom: 21};
-                    layout.overlays = [{kind: "ball", rect: {x: 8, y: 160, width: 48, height: 48}}];
-                    window.__appAgentWorkspaceLayout(layout);
+                    testLayout.insets = {
+                        top: 54, left: 30, right: 18, bottom: 21
+                    };
+                    testLayout.overlays = [
+                        {kind: "ball", rect: {
+                            x: 8, y: 160, width: 48, height: 48
+                        }},
+                        {kind: "workspaceToggle", rect: {
+                            x: 240, y: 160, width: 44, height: 44
+                        }}
+                    ];
+                    window.__appAgentWorkspaceLayout(testLayout);
                     return !sheet.open && bounds().bottom === innerHeight - 29
-                        && titleChip.getBoundingClientRect().top === 64 && bounds().left >= 45;
+                        && titleChip.getBoundingClientRect().left === 86 && titleChip.getBoundingClientRect().top === 62;
                 })()
                 """)
+        }
+        run("sheet/first-screen clearance indents only overlapping content and stays fixed during scroll and docking") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                body {
+                    min-height:2000px
+                }
+                #card {
+                    position:absolute;
+                    left:16px;
+                    right:16px;
+                    top:19px;
+                    padding:12px;
+                    background:#fff
+                }
+                #title, #other, #later {
+                    margin:0;
+                    line-height:22px;
+                    font-size:18px
+                }
+                #later {
+                    position:absolute;
+                    top:180px;
+                    left:28px;
+                    right:28px
+                }
+                </style>
+                <section id="card"><h1 id="title" data-appagent-avoid-toggle>四条骑行路线</h1>
+                <p id="other" data-appagent-avoid-toggle>Stops</p></section>
+                <p id="later" data-appagent-avoid-toggle>Below the header</p>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.setLayout = (active, x, y) => window.__appAgentWorkspaceLayout({
+                    epoch:1, active, hasSlot:true, width:innerWidth, height:innerHeight,
+                    overlays:[{kind:"workspaceToggle", rect:{
+                        x, y, width:44, height:44
+                    }}]
+                });
+                window.rectOfText = row => {
+                    const range = document.createRange();
+                    range.selectNodeContents(row);
+                    return range.getBoundingClientRect();
+                };
+                window.before = [card.getBoundingClientRect().top, rectOfText(title).top,
+                    rectOfText(other).top, rectOfText(other).left];
+                setLayout(false, 6, 6);
+                null
+                """)
+            try browser.assertJS("getComputedStyle(title).paddingLeft === '0px'")
+            _ = try browser.evaluate("setLayout(true, 6, 6); null")
+            try browser.waitForJS("getComputedStyle(title).paddingLeft === '28px'")
+            try browser.assertJS("""
+                card.getBoundingClientRect().top === before[0] && card.getBoundingClientRect().left === 16
+                && rectOfText(title).top === before[1] && rectOfText(title).left === 56
+                && rectOfText(other).top === before[2] && rectOfText(other).left === before[3]
+                && rectOfText(later).left === 28
+                """)
+            _ = try browser.evaluate("""
+                window.scrollTo(0, 153);
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    window.didScroll = true;
+                }));
+                null
+                """)
+            try browser.waitForJS("window.didScroll === true")
+            try browser.assertJS("""
+                window.scrollY === 153 && rectOfText(later).top < 50
+                && rectOfText(later).left === 28 && rectOfText(title).left === 56
+                """)
+            _ = try browser.evaluate("""
+                setLayout(true, innerWidth - 50, 28);
+                window.dispatchEvent(new Event("resize"));
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    window.didDock = true;
+                }));
+                null
+                """)
+            try browser.waitForJS("window.didDock === true")
+            try browser.assertJS("""
+                rectOfText(later).left === 28 && rectOfText(title).left === 56
+                && rectOfText(other).left === before[3] && card.getBoundingClientRect().left === 16
+                """)
+        }
+        run("sheet/a wide first-screen floating label clears the corner below when needed") {
+            let browser = try H5Browser(content: page("""
+                <div id="wideLabel" data-appagent-top style="width:auto">Heading</div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({
+                    epoch:1, active:true, hasSlot:true, width:innerWidth, height:innerHeight,
+                    insets:{
+                        top:20, left:10, right:12, bottom:0
+                    }, overlays:[]
+                });
+                null
+                """)
+            try browser.waitForJS("wideLabel.getBoundingClientRect().top === 76")
+            try browser.assertJS("wideLabel.getBoundingClientRect().left === 18")
         }
         run("bridge/auto passthrough: transparent areas reach the slot view, painted elements keep touches") {
             let browser = try H5Browser(content: page("""
@@ -865,6 +1037,88 @@ extension H5Tests {
                 && window.resourceLoaded === true
             """)
         }
+        run("bridge/data review restores draft on layout change and submits only the chosen item") {
+            let browser = try H5Browser(content: page("""
+                <section id="list"></section><button id="submit">Apply</button>
+                <script>
+                const workspace = appAgent.workspace;
+                addEventListener('appagent:layout', async () => {
+                  const {
+                      result
+                  } = await hostApp.invoke('collection', {
+                      source:workspace.state.source
+                  });
+                  for (const item of result.items) {
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.value = item.id;
+                    box.checked = item.id === workspace.state.selected;
+                    list.append(box);
+                  }
+                  submit.onclick = () => hostApp.requestChanges('collection', {
+                    version: result.version, selection: [...list.querySelectorAll(':checked')].map(box => box.value)
+                  }).then(r => window.saved = r.ok);
+                }, {
+                    once:true
+                });
+                </script>
+                """), state: ["source": "snapshot", "selected": "b"])
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout(hasSlot: false)
+            try browser.wait("read collection") {
+                browser.messages(ofType: "invoke").count == 1
+            }
+            guard let read = browser.messages(ofType: "invoke").first, let id = read["callID"] as? Int,
+                  (read["args"] as? [String: String])?["source"] == "snapshot" else {
+                throw H5TestFailure(description: "missing source")
+            }
+            _ = try browser.evaluate("""
+                window.__appAgentInvokeResult(\(id),{ok:true,result:{version:'v',items:[{id:'a'},{id:'b'}]}})
+                """)
+            try browser.waitForJS("list.children.length === 2 && list.children[1].checked")
+            _ = try browser.evaluate("list.style.display='grid'; list.children[0].click(); list.children[1].click()")
+            try require(browser.messages(ofType: "requestChanges").isEmpty)
+            _ = try browser.evaluate("submit.click()")
+            try browser.wait("submit draft") {
+                browser.messages(ofType: "requestChanges").count == 1
+            }
+            guard let change = browser.messages(ofType: "requestChanges").first, let commit = change["callID"] as? Int,
+                  let args = change["args"] as? [String: Any], args["version"] as? String == "v",
+                  args["selection"] as? [String] == ["a"] else {
+                throw H5TestFailure(description: "incorrect selection")
+            }
+            _ = try browser.evaluate("window.__appAgentInvokeResult(\(commit),{ok:true})")
+            try browser.waitForJS("window.saved === true")
+        }
+
+        run("bridge/change request is separate from invoke and cancellation keeps the draft") {
+            let before = browser.messages(ofType: "invoke").count
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceState({
+                    draft: 'p1'
+                });
+                window.hostApp.requestChanges('collection', {
+                    items:[appAgent.workspace.state.draft]
+                })
+                  .then(reply => window.changeResult = reply);
+                null
+                """)
+            try browser.wait("change request") {
+                !browser.messages(ofType: "requestChanges").isEmpty
+            }
+            guard let call = browser.messages(ofType: "requestChanges").last,
+                  let id = call["callID"] as? Int, call["tool"] as? String == "collection",
+                  let args = call["args"] as? [String: Any], args["items"] as? [String] == ["p1"] else {
+                throw H5TestFailure(description: "invalid change request")
+            }
+            try require(browser.messages(ofType: "invoke").count == before)
+            _ = try browser.evaluate("window.__appAgentInvokeResult(\(id),{ok:false,error:'cancelled'})")
+            try browser.waitForJS("changeResult.error === 'cancelled' && appAgent.workspace.state.draft === 'p1'")
+        }
+
         run("bridge/invoke posts one call at a time and resolves only on its own callID") {
             let count = browser.messages(ofType: "invoke").count
             _ = try browser.evaluate("""
@@ -964,40 +1218,222 @@ extension H5Tests {
             window.dispatchEvent(new Event('scroll'));
             null
             """)
-            try browser.waitForJS("window.layoutEvents.length > 0")
+            try browser.assertJS("window.layoutEvents.length === 1")
             try require(browser.messages(ofType: "setTouchRegions").count == count,
                         "overlay and content changes must not revoke page-owned regions")
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[50, 60, 70, 80]]) === true")
             try require(browser.messages(ofType: "setTouchRegions").last?["rects"] as? [[Int]] == [[50, 60, 70, 80]])
         }
-        run("bridge/DOM mutation requests a fresh layout event on animation frame") {
-            _ = try browser.evaluate("""
-            window.layoutEvents.length = 0;
-            window.frameProbe = false;
-            requestAnimationFrame(() => {
-                window.frameProbe = true;
-                document.getElementById("fixture").setAttribute("data-test", "changed");
-            });
-            null
-            """)
-            do {
-                try browser.waitForJS("window.layoutEvents.length > 0")
-            } catch {
-                let diagnostic = try? browser.evaluate("""
-                JSON.stringify({
-                    visibility: document.visibilityState,
-                    frameFired: window.frameProbe,
-                    events: window.layoutEvents.length
-                })
-                """)
-                throw H5TestFailure(description: "\(error); browser=\(String(describing: diagnostic)); "
-                    + "windowVisible=\(browser.window.isVisible), occlusion=\(browser.window.occlusionState.rawValue)")
+        run("bridge/scroll and DOM changes measure touch once when quiet, without layout events") {
+            let browser = try H5Browser(content: page("""
+                <div id="probe" style="position:absolute;top:10px;left:10px">Hi</div>
+                <div style="height:1400px"></div>
+                """, slot: true))
+            defer {
+                browser.close()
             }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("initial map regions") {
+                (browser.messages(ofType: "setTouchRegions").last?["rects"] as? [Any])?.isEmpty == false
+            }
+            browser.messages.removeAll()
+            _ = try browser.evaluate("""
+                window.layoutCount = 0;
+                window.addEventListener("appagent:layout", () => {
+                    window.layoutCount++;
+                });
+                window.scrollTo(0, 70);
+                for (let i = 0; i < 8; i++) {
+                    window.dispatchEvent(new Event("scroll"));
+                    probe.style.left = (40 + i) + "px";
+                }
+                null
+                """)
+            try browser.wait("one touch revoke and one rescan") {
+                browser.messages(ofType: "setTouchRegions").count >= 2
+            }
+            try require(browser.messages(ofType: "setTouchRegions").map {
+                ($0["rects"] as? [Any])?.isEmpty
+            } == [true, false])
+            try browser.assertJS("window.scrollY === 70 && window.layoutCount === 0")
+
+            browser.messages.removeAll()
+            _ = try browser.evaluate("""
+                probe.style.position = "fixed";
+                probe.style.left = "105px";
+                null
+                """)
+            try browser.wait("updated touch region for moved DOM content") {
+                let blocks = browser.messages(ofType: "setTouchRegions").last?["blocks"] as? [[Double]]
+                return blocks?.contains(where: {
+                    $0.first == 105
+                }) == true
+            }
+            try require(browser.messages(ofType: "setTouchRegions").count == 2)
+            try browser.assertJS("window.layoutCount === 0")
+        }
+        run("bridge/sheet drag suspends automatic passthrough until release") {
+            let browser = try H5Browser(content: page("""
+                <details id="sheet" data-appagent-sheet><summary id="grip">Routes</summary>
+                <div style="height:500px">Stops</div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("initial map regions") {
+                (browser.messages(ofType: "setTouchRegions").last?["rects"] as? [Any])?.isEmpty == false
+            }
+            browser.messages.removeAll()
+            _ = try browser.evaluate("""
+                window.layoutCount = 0;
+                window.addEventListener("appagent:layout", () => {
+                    window.layoutCount++;
+                });
+                window.dragSheet = (type, y) => {
+                    const event = new Event(type, {
+                        bubbles:true, cancelable:true
+                    });
+                    const point = {
+                        identifier:1, clientX:50, clientY:y
+                    };
+                    event.touches = type === "touchend" ? [] : [point];
+                    event.changedTouches = [point];
+                    grip.dispatchEvent(event);
+                };
+                dragSheet("touchstart", 180);
+                dragSheet("touchmove", 130);
+                requestAnimationFrame(() => {
+                    dragSheet("touchmove", 100);
+                    requestAnimationFrame(() => {
+                        dragSheet("touchmove", 75);
+                        requestAnimationFrame(() => {
+                            window.dragged = true;
+                        });
+                    });
+                });
+                null
+                """)
+            try browser.waitForJS("window.dragged === true && sheet.hasAttribute('data-appagent-sheet-dragging')")
+            try require(browser.messages(ofType: "setTouchRegions").map {
+                ($0["rects"] as? [Any])?.isEmpty
+            } == [true])
+            _ = try browser.evaluate("dragSheet('touchend', 50); null")
+            try browser.wait("new touch regions after release") {
+                browser.messages(ofType: "setTouchRegions").count >= 2
+            }
+            try require(browser.messages(ofType: "setTouchRegions").map {
+                ($0["rects"] as? [Any])?.isEmpty
+            } == [true, false])
+            try browser.assertJS("sheet.open && window.layoutCount === 0")
+        }
+        run("bridge/settled viewport sheet publishes its final touch geometry") {
+            let browser = try H5Browser(content: page("""
+                <details id="sheet" data-appagent-sheet="attached" data-appagent-sheet-layout="viewport"
+                    data-appagent-sheet-size="medium"><summary>Routes</summary><ul><li>One route</li></ul></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({epoch:7, active:true, hasSlot:true, width:400, height:800,
+                    insets:{
+                        top:30, right:0, bottom:34, left:0
+                    }});
+                null
+                """)
+            try browser.wait("initial map regions") {
+                (browser.messages(ofType: "setTouchRegions").last?["rects"] as? [Any])?.isEmpty == false
+            }
+            browser.messages.removeAll()
             try browser.assertJS("""
-            window.layoutEvents.at(-1).epoch === 7
-                && window.layoutEvents.at(-1).active === true
-                && document.getElementById("fixture").getAttribute("data-test") === "changed"
-            """)
+                (() => {
+                    const original = window.matchMedia.bind(window);
+                    window.matchMedia = query => query === "(prefers-reduced-motion: reduce)"
+                        ? {
+                            matches:false
+                        } : original(query);
+                    sheet.querySelector("summary").click();
+                    const animation = sheet.getAnimations()[0];
+                    if (!animation) {
+                        return false;
+                    }
+                    animation.finished.then(() => {
+                        window.sheetFinished = true;
+                    });
+                    return true;
+                })()
+                """)
+            try browser.waitForJS("window.sheetFinished === true")
+            guard let top = try browser.evaluate("sheet.getBoundingClientRect().top") as? Double else {
+                throw H5TestFailure(description: "sheet top is unavailable")
+            }
+            try browser.wait("a touch snapshot that contains the settled sheet header") {
+                let blocks = browser.messages(ofType: "setTouchRegions").last?["blocks"] as? [[Double]] ?? []
+                return blocks.contains { rect in
+                    rect[0] <= 370 && rect[0] + rect[2] > 370 && rect[1] <= top + 2 && rect[1] + rect[3] > top + 2
+                }
+            }
+            try require(browser.messages(ofType: "setTouchRegions").filter {
+                ($0["rects"] as? [Any])?.isEmpty == false
+            }.count == 1, "publish one usable snapshot after animation")
+        }
+        run("bridge/transparent built-in sheet header owns its complete touch area") {
+            let browser = try H5Browser(content: page("""
+                <style>details[data-appagent-sheet] {
+                    background: transparent;
+                    box-shadow: none;
+                }</style>
+                <details id="sheet" data-appagent-sheet open><summary><span>Routes</span></summary><div>One route</div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("automatic touch regions") {
+                (browser.messages(ofType: "setTouchRegions").last?["rects"] as? [Any])?.isEmpty == false
+            }
+            guard let top = try browser.evaluate("sheet.querySelector('summary').getBoundingClientRect().top") as? Double,
+                  let blocks = browser.messages(ofType: "setTouchRegions").last?["blocks"] as? [[Double]] else {
+                throw H5TestFailure(description: "summary touch geometry is unavailable")
+            }
+            try require(blocks.contains { rect in
+                rect[0] <= 360 && rect[0] + rect[2] > 360 && rect[1] <= top + 2 && rect[1] + rect[3] > top + 2
+            }, "transparent part of the header must receive its initial touch")
+        }
+        run("bridge/pure H5 scroll and DOM changes skip the touch bridge") {
+            let browser = try H5Browser(content: page("<p id='text'>Only H5</p>"))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout(hasSlot: false)
+            _ = try browser.evaluate("""
+                window.layoutCount = 0;
+                window.scanCount = 0;
+                window.addEventListener("appagent:layout", () => {
+                    window.layoutCount++;
+                });
+                const original = document.createTreeWalker;
+                document.createTreeWalker = (...args) => {
+                    window.scanCount++;
+                    return original.apply(document, args);
+                };
+                text.textContent = "Updated";
+                window.dispatchEvent(new Event("scroll"));
+                window.dispatchEvent(new Event("resize"));
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    window.painted = true;
+                }));
+                null
+                """)
+            try browser.waitForJS("window.painted === true")
+            try browser.assertJS("window.layoutCount === 0 && window.scanCount === 0")
+            try require(browser.messages(ofType: "setTouchRegions").isEmpty)
         }
         run("bridge/animation: manual regions honored, automatic mode suppressed until end") {
             for (start, end) in [("animationstart", "animationend"), ("transitionrun", "transitioncancel")] {
@@ -1068,8 +1504,9 @@ extension H5Tests {
             try browser.layout(epoch: 9, hasSlot: false)
             try browser.assertJS("window.appAgent.workspace.setTouchRegions([[1, 2, 3, 4]]) === false")
             try browser.layout(epoch: 10)
-            let latest = browser.messages(ofType: "setTouchRegions").last
-            try require(latest?["epoch"] as? Int == 10)
+            try browser.wait("reset of the new epoch") {
+                browser.messages(ofType: "setTouchRegions").last?["epoch"] as? Int == 10
+            }
             try browser.assertJS("""
             window.layoutEvents.at(-1).epoch === 10
                 && window.layoutEvents.at(-1).width === 400

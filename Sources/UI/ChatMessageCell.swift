@@ -22,7 +22,7 @@ public final class ChatMessageCell: UITableViewCell {
     var onBrowseWorkspace: (() -> Void)?
     let browseButton = UIButton(type: .custom)
     private let browseRow = UIView()
-    private let browseGlyph = AppAgentPageToggleGlyph()
+    private let browseGlyph = AppAgentPageToggleGlyph(drawsOutline: false)
     private let rootStack = UIStackView()
     private let activityView = AppAgentActivityView()
     /// 用户随提问发出的图片 / 文件，排在用户气泡上方、右对齐。
@@ -118,7 +118,7 @@ public final class ChatMessageCell: UITableViewCell {
         browseGlyph.translatesAutoresizingMaskIntoConstraints = false
         browseButton.addSubview(browseGlyph)
         browseButton.translatesAutoresizingMaskIntoConstraints = false
-        browseButton.accessibilityLabel = "查看展示"
+        browseButton.accessibilityLabel = "填充到工作区"
         browseButton.addAction(UIAction { [weak self] _ in
             self?.onBrowseWorkspace?()
         }, for: .touchUpInside)
@@ -181,8 +181,8 @@ public final class ChatMessageCell: UITableViewCell {
     func setWorkspaceButton(enabled: Bool, selected: Bool) {
         browseButton.isEnabled = enabled
         browseButton.isSelected = selected
-        browseButton.accessibilityValue = selected ? "正在展示" : "未展示"
-        browseGlyph.setExpanded(selected)
+        browseButton.accessibilityValue = selected ? "当前工作区内容" : "未选中"
+        browseGlyph.setActive(selected)
         browseGlyph.alpha = enabled ? 1 : 0.45
     }
 

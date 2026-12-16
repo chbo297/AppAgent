@@ -44,7 +44,7 @@ class AppAgentViewController: UIViewController {
     }
 
     var canShowDecisionCard: Bool {
-        allowsUIUpdates && !chatPanelContainer.isHidden && (uiOwner == nil || !inputBar.isCollapsed)
+        allowsUIUpdates && !isChatPanelYieldingToWorkspace && (uiOwner == nil || !inputBar.isCollapsed)
     }
 
     /// App 处于 active。界面层四个绑定状态之一（见 `uiBinding`），由这里统一观察，工作区不再另记一份。
@@ -244,8 +244,20 @@ class AppAgentViewController: UIViewController {
         }
     }
 
-    /// AgentUI 装配的工作区；会话切换、展示状态、面板隐藏直接送过去。
+    /// AgentUI 装配的工作区；会话切换及展示状态变更由这里送过去。
     weak var workspace: AgentWorkspaceUI?
+
+    /// 工作区浏览方式只属于当前界面，会话继续保存返回对话时的档位。
+    enum WorkspaceFocus {
+        case peek
+        case fullscreen
+    }
+
+    var workspaceFocus: WorkspaceFocus?
+
+    var isChatPanelYieldingToWorkspace: Bool {
+        workspaceFocus != nil
+    }
 
     /// 上一次报出去的展示状态，用来判等去重。
     var lastReportedUIState: AppAgentUIState?
@@ -274,7 +286,7 @@ class AppAgentViewController: UIViewController {
             onSessionSelected?(selected)
             return
         }
-        chatPanelContainer.isHidden = false
+        workspaceFocus = nil
         let old = currentSessionId
         detachStreamConsumer()
         if allowsUIUpdates {
@@ -404,7 +416,10 @@ class AppAgentViewController: UIViewController {
     var expandedResizeWouldCollapseAtZeroVelocity: Bool?
     var collapsedMoveTracking: AppAgentCollapsedInputBarMoveTracking?
     /// 长按小球呼出的快捷操作；只在那次长按期间存在。
-    var quickActionsView: AppAgentQuickActionsView?
+    let quickActionsPresentation = AppAgentQuickActionsPresentation()
+    var quickActionsView: AppAgentQuickActionsView? {
+        quickActionsPresentation.menu
+    }
     var storedExpandedInputBarWidth: CGFloat?
     var storedCollapsedInputBarPlacement: CGPoint?
     var expandedResizeStableWidth: CGFloat?
@@ -424,7 +439,7 @@ class AppAgentViewController: UIViewController {
     public var startsInputBarCollapsed = false
 
     /// 宿主底部预留高度（pt）：宿主在屏幕底部有自己的控件（如 tab 栏、工具条）会盖住这一段，
-    /// 要求展开态输入栏让出这段高度。
+    /// 展开态输入栏与未保存拖拽位置的小球让出这段高度。
     ///
     /// 值来自 `uiDelegate.appAgentHostReservedBottomHeight()`：设置 delegate 时取一次，
     /// 之后宿主页面切换导致底部遮挡变化时调用 `invalidateHostReservedBottomHeight()` 重新取。
@@ -464,15 +479,18 @@ class AppAgentViewController: UIViewController {
     /// 用户点了 `navigationAccessory` 按钮。SDK 不改按钮状态，由宿主切换页面后再更新 `navigationAccessory`。
     public var onNavigationAccessoryTapped: (() -> Void)?
 
-    var workspaceAccessory: AppAgentNavigationAccessory? {
-        didSet {
-            chatPanelView.listView.refreshWorkspaceButtons()
-            chatPanelView.navigationBar.workspaceAccessory = workspaceAccessory
-            if workspaceAccessory?.isActive != oldValue?.isActive {
-                relayoutForHostReservedBottomChange()
-            }
+    private(set) var workspaceAccessory: AppAgentNavigationAccessory?
+
+    func setWorkspaceAccessory(_ accessory: AppAgentNavigationAccessory?,
+                               layoutDuration: TimeInterval = AppAgentViewController.hostReservedBottomChangeDuration) {
+        let previousLift = effectiveHostReservedBottomHeight
+        workspaceAccessory = accessory
+        chatPanelView.listView.refreshWorkspaceButtons()
+        if effectiveHostReservedBottomHeight != previousLift {
+            relayoutForHostReservedBottomChange(duration: layoutDuration)
         }
     }
+
     var onWorkspaceTapped: (() -> Void)?
 
     /// App 配置的快捷入口，数组顺序按离手指从近到远排列，均位于 AppAgent 设置之前。
