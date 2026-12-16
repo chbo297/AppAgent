@@ -108,6 +108,12 @@ public final class LLMExecutor: @unchecked Sendable {
 
     /// Run the LLM execution loop for one request. 两种请求只在「怎么落进历史」上不同，其余完全一致。
     public func run(_ request: Request) -> AsyncStream<AIAgentEvent> {
+        run(request, resultReference: nil)
+    }
+
+    func run(
+        _ request: Request, resultReference: AIAgentResultReference?
+    ) -> AsyncStream<AIAgentEvent> {
         let (outputStream, outputContinuation) = AsyncStream<AIAgentEvent>.makePair()
         let runID = UUID()
 
@@ -182,11 +188,23 @@ public final class LLMExecutor: @unchecked Sendable {
             let turnID: Int
             let selectedName: String?
             let isPlainRequest: Bool
+            var scopedReference: ResultReferenceScope?
+            var referenceError: (any Error)?
             switch request {
             case .user(let text, let attachments, let skillName):
                 selectedName = skillName
-                isPlainRequest = attachments.isEmpty && skillName == nil && session.decisionParent == nil
-                turnID = session.addUserMessage(text, attachments: attachments)
+                isPlainRequest = attachments.isEmpty && skillName == nil && session.decisionParent == nil && resultReference == nil
+                if let reference = resultReference {
+                    do {
+                        try reference.validate(in: session.id)
+                        scopedReference = ResultReferenceScope(
+                            session: ObjectIdentifier(session), runID: runID, reference: reference
+                        )
+                    } catch {
+                        referenceError = error
+                    }
+                }
+                turnID = session.addUserMessage(text, attachments: attachments, resultReference: scopedReference?.reference)
                 Logger.info("LLMExecutor", "run: sessionId=\(session.id), text=\"\(text.prefix(100))\(text.count > 100 ? "..." : "")\", attachments=\(attachments.count), messageCount=\(session.messages.count)")
             case .app(let text, let trigger):
                 selectedName = nil
@@ -195,6 +213,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 Logger.info("LLMExecutor", "run(app): sessionId=\(session.id), trigger=\(trigger ?? "-"), chars=\(text.count), messageCount=\(session.messages.count)")
             }
             journal.openTurn(turnID: turnID)
+            if let referenceError {
+                journal.failed(referenceError)
+                return
+            }
             await background.checkpoint()
             guard !Task.isCancelled else { journal.failed(AIAgentError.cancelled); return }
 
@@ -241,6 +263,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     }
                     await TurnSkillSelection.$current.withValue(selection) {
                         await AIAgentTurnRecord.$executingRunID.withValue(runID) {
+                            await ResultReferenceScope.$current.withValue(scopedReference) {
                             await BackgroundActivity.$current.withValue(background) {
                                 await self.runLoop(
                                     runID: runID,
@@ -256,6 +279,7 @@ public final class LLMExecutor: @unchecked Sendable {
                                     continuation: outputContinuation
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -543,10 +567,13 @@ public final class LLMExecutor: @unchecked Sendable {
         guard !Task.isCancelled else { return false }
         let provider = model.provider
         let timeout = min(max(provider.requestTimeout, 1), 20)
+        let probeMessages = provider.modelSpec(for: model.modelId)?.allowsImageInput == false
+            ? SimpleContextCompressor.retainingRecentImages(messages, keep: 0, allowsImages: false)
+            : messages
         do {
             return try await Self.withTimeout(timeout) {
                 let stream = ModelRequestLogContext.$origin.withValue("fallback_probe") {
-                    provider.streamCompletion(messages: messages, system: system, tools: tools, modelId: model.modelId)
+                    provider.streamCompletion(messages: probeMessages, system: system, tools: tools, modelId: model.modelId)
                 }
                 for try await event in stream {
                     try Task.checkCancellation()
@@ -901,7 +928,8 @@ public final class LLMExecutor: @unchecked Sendable {
                 currentTurnID: turnID,
                 allowsImages: state.provider.modelSpec(for: state.modelId)?.allowsImageInput ?? true,
                 resumedImageID: Self.resumedImageID(in: state.currentMessages, session: session, turnID: turnID),
-                sourceMessages: state.currentMessages
+                sourceMessages: state.currentMessages,
+                defersHistoricalScreenshots: session.executionPolicy.defersHistoricalScreenshots
             )
             if let compressor = self.compressor,
                let contextWindow = state.provider.modelSpec(for: state.modelId)?.contextWindow,
@@ -1702,6 +1730,7 @@ public final class LLMExecutor: @unchecked Sendable {
             toolCallId: result.toolCallId,
             content: result.content + Self.toolGuideSuffix(name: call.name, guide: guide),
             sourceAttachmentID: result.sourceAttachmentID,
+            sourceScreenshotID: result.sourceScreenshotID,
             images: result.images,
             file: result.file,
             isError: result.isError
@@ -1917,7 +1946,7 @@ public final class LLMExecutor: @unchecked Sendable {
             // 预算只管文本；图片走多模态通道，截断它只会得到一张坏图。
             let payload = Self.clampToolOutput(result.stringValue, maxBytes: budget, toolName: call.name)
             let attachments = result.images.compactMap { image -> AIAgentMessage.ImageAttachment? in
-                guard image.sourceAttachmentID == nil else {
+                guard image.sourceAttachmentID == nil, image.sourceScreenshotID == nil else {
                     return nil
                 }
                 return AIAgentMessage.ImageAttachment(data: image.data, mediaType: image.mediaType)
@@ -1931,6 +1960,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 toolCallId: call.id,
                 content: payload,
                 sourceAttachmentID: result.images.first?.sourceAttachmentID,
+                sourceScreenshotID: result.images.first?.sourceScreenshotID,
                 images: attachments,
                 file: result.chatFile,
                 isError: isError
@@ -2260,7 +2290,49 @@ public final class LLMExecutor: @unchecked Sendable {
             )
         }
 
-        return SimpleContextCompressor.compactingEarlierSkillLoads(messages, currentTurnID: turnID)
+        var projected = SimpleContextCompressor.compactingEarlierSkillLoads(messages, currentTurnID: turnID)
+        for index in projected.indices where projected[index].resultReference != nil {
+            projected[index] = projected[index].projectingResultReference(for: turnID)
+        }
+        if session.executionPolicy.defersHistoricalScreenshots,
+           let index = projected.lastIndex(where: {
+               $0.turnID == turnID && $0.isGenuineUserInput
+           }),
+           let request = rawMessages.last(where: {
+               $0.id == projected[index].id
+           }),
+           let capture = SessionScreenshots.explicitlySelected(
+               in: request.text, before: turnID, history: SessionScreenshots(rawMessages)
+           ),
+           let tool = await availableTools(session: session).first(where: {
+               $0 is SessionTool
+           }),
+           session.requiredPermission(for: tool, arguments: capture.readArguments) == nil {
+            do {
+                try await ToolExecutionAccess.requireAllowed(tool, arguments: capture.readArguments, session: session)
+                if tool.enabled {
+                    let image = capture.image
+                    let attachment = AIAgentMessage.Attachment(
+                        id: capture.id, kind: .image, name: "Historical screenshot",
+                        mediaType: image.mediaType,
+                        byteCount: image.base64.utf8.count / 4 * 3 - image.base64.suffix(2).filter {
+                            $0 == "="
+                        }.count,
+                        image: image
+                    )
+                    let message = projected[index]
+                    projected[index] = SimpleContextCompressor.replacingContent(
+                        of: message, with: [
+                            .text("[User selected historical screenshot \(capture.id), captured_at_unix=\(capture.date.timeIntervalSince1970).]"),
+                            .attachment(attachment)
+                        ] + message.content
+                    )
+                }
+            } catch {
+                // A denied read remains a reference and can never supply image bytes.
+            }
+        }
+        return projected
     }
 
     /// Facts precede a new request; tool continuations retain call/result adjacency.

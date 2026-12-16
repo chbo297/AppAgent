@@ -56,6 +56,7 @@ enum SessionHistoryMerge {
                                 toolCallId: remappedCallID(result.toolCallId, turn: turn),
                                 content: result.content,
                                 sourceAttachmentID: result.sourceAttachmentID,
+                                sourceScreenshotID: result.sourceScreenshotID,
                                 images: result.images,
                                 file: try result.file?.copy(to: sessionID),
                                 isError: result.isError

@@ -310,6 +310,51 @@ final class LLMStreamFailureTests: XCTestCase {
         } ?? false)
     }
 
+    func testTextOnlyFallbackOmitsHistoricalToolImagesFromProbeAndReply() async throws {
+        let central = ModelProviderCentral()
+        let primary = PartialFailureProvider(failures: 1)
+        let fallback = PartialFailureProvider(name: "text", failures: 0, inputModalities: ["text"])
+        await central.register(name: "p", provider: primary)
+        await central.register(name: "q", provider: fallback)
+        let agent = makeAgent(central: central, policy: ModelPolicy(primary: "p/m", fallbacks: ["q/m"]))
+        let session = await agent.createSession(title: "截图回退")
+        let capture = AIAgentMessage.ImageAttachment(base64: "AQID", mediaType: "image/png")
+        session.updateMessages([
+            .user("看一下页面", turnID: 1),
+            .init(role: .assistant, content: [
+                .toolUse(.init(id: "capture", name: "screenshot", arguments: [:]))
+            ], turnID: 1),
+            .init(role: .user, content: [
+                .toolResult(.init(toolCallId: "capture", content: "截图已保存", images: [capture]))
+            ], turnID: 1),
+            .init(role: .assistant, content: [.text("完成")], turnID: 1)
+        ])
+        let upload = AIAgentMessage.Attachment.image(jpegData: Data([1, 2, 3]))
+        let executor = LLMExecutor(session: session, retryPolicy: RetryPolicy(maxRetries: 0))
+        for await _ in executor.run("接着看", attachments: [upload]) {
+        }
+
+        func toolResult(in messages: [AIAgentMessage]) -> AIAgentMessage.ToolCallResult? {
+            messages.flatMap(\.content).compactMap { part -> AIAgentMessage.ToolCallResult? in
+                guard case .toolResult(let result) = part, result.toolCallId == "capture" else {
+                    return nil
+                }
+                return result
+            }.first
+        }
+
+        XCTAssertEqual(try XCTUnwrap(toolResult(in: XCTUnwrap(primary.requests.first))).images, [capture])
+        XCTAssertEqual(fallback.requests.count, 2)
+        for request in fallback.requests {
+            let result = try XCTUnwrap(toolResult(in: request))
+            XCTAssertTrue(result.images.isEmpty)
+            XCTAssertTrue(result.content.contains("当前模型不支持图片"))
+            XCTAssertTrue(request.flatMap(\.attachments).isEmpty)
+        }
+        XCTAssertEqual(try XCTUnwrap(toolResult(in: session.messages)).images, [capture])
+        XCTAssertEqual(session.turnRecord(turnID: 2)?.outcome, .answered)
+    }
+
     func testSSEErrorsPreserveProtocolDetailsAndRetryOnlyKnownTransientFailures() throws {
         let cases: [(APIProtocol, String, String?, String?, FailoverReason, Bool)] = [
             (.anthropicMessages, #"{"type":"error","error":{"type":"overloaded_error","message":"原始错误"}}"#,
@@ -810,7 +855,7 @@ private final class PartialFailureProvider: ModelProvider, @unchecked Sendable {
         failureLines == nil ? .anthropicMessages : .openaiResponses
     }
     let customHeaders: [String: String] = [:]
-    let models = [ModelSpec(id: "m")]
+    let models: [ModelSpec]
     let requestTimeout: TimeInterval = 5
     let failures: Int
     let finishReason: ProviderStreamEvent.StopReason?
@@ -822,12 +867,14 @@ private final class PartialFailureProvider: ModelProvider, @unchecked Sendable {
         name: String = "partial-failure",
         failures: Int,
         finishReason: ProviderStreamEvent.StopReason? = .endTurn,
-        failureLines: [String]? = nil
+        failureLines: [String]? = nil,
+        inputModalities: [String]? = nil
     ) {
         self.name = name
         self.failures = failures
         self.finishReason = finishReason
         self.failureLines = failureLines
+        self.models = [ModelSpec(id: "m", inputModalities: inputModalities)]
     }
 
     func streamCompletion(

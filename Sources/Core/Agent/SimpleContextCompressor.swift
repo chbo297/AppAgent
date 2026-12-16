@@ -222,6 +222,9 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
                     AIAgentMessage.ToolCallResult(
                         toolCallId: result.toolCallId,
                         content: text,
+                        sourceAttachmentID: result.sourceAttachmentID,
+                        sourceScreenshotID: result.sourceScreenshotID,
+                        file: result.file,
                         isError: result.isError
                     )
                 )
@@ -237,7 +240,7 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
 
     private static let textModelImageNotice = "图片已保存在本会话。当前模型不支持图片输入，请切换到支持图片的模型查看。"
 
-    /// 只保留最近 `keep` 个带图的工具结果的图片，更早的换成占位文字。
+    /// 支持图片时只保留最近 `keep` 个带图的工具结果。纯文本模型只收到图片说明。
     /// 较早轮次的用户附图在请求中只带可重读的 ID；本轮请求重读的图片从原始会话消息解析。
     ///
     /// 不等压缩阈值：真机一次「看图画马」留了 7 张截图，请求体 4.7MB，单轮从 ~15s 涨到 ~75s，
@@ -249,8 +252,19 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
         currentTurnID: Int? = nil,
         allowsImages: Bool = true,
         resumedImageID: String? = nil,
-        sourceMessages: [AIAgentMessage]? = nil
+        sourceMessages: [AIAgentMessage]? = nil,
+        defersHistoricalScreenshots: Bool = false
     ) -> [AIAgentMessage] {
+        let history = sourceMessages ?? messages
+        var screenshotIndex: SessionScreenshots?
+        func screenshots() -> SessionScreenshots {
+            if let screenshotIndex {
+                return screenshotIndex
+            }
+            let index = SessionScreenshots(history)
+            screenshotIndex = index
+            return index
+        }
         var remaining = max(0, keep)
         var result = messages
         for index in messages.indices.reversed() {
@@ -259,7 +273,7 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
             let dropsUserImages = currentTurnID.map { turnID in
                 message.role == .user && message.turnID != turnID
             } ?? false
-            let content = message.content.map { part -> AIAgentMessage.Content in
+            let content = message.content.enumerated().map { index, part -> AIAgentMessage.Content in
                 if case .attachment(let attachment) = part, attachment.image != nil,
                    !allowsImages || (dropsUserImages && attachment.id != resumedImageID) {
                     modified = true
@@ -270,37 +284,68 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
                         "[Session image \"\(attachment.name)\", attachment_id=\(attachment.id). \(guidance)]"
                     )
                 }
-                if case .toolResult(let read) = part, let id = read.sourceAttachmentID {
+                if case .toolResult(let read) = part,
+                   read.sourceAttachmentID != nil || read.sourceScreenshotID != nil {
                     guard currentTurnID != nil, message.turnID == currentTurnID else {
                         guard !read.images.isEmpty else {
                             return part
                         }
                         modified = true
-                        return .toolResult(.init(toolCallId: read.toolCallId, content: read.content, sourceAttachmentID: id))
+                        return .toolResult(.init(
+                            toolCallId: read.toolCallId, content: read.content,
+                            sourceAttachmentID: read.sourceAttachmentID, sourceScreenshotID: read.sourceScreenshotID,
+                            file: read.file, isError: read.isError
+                        ))
                     }
                     modified = true
                     if !allowsImages {
                         return .toolResult(.init(toolCallId: read.toolCallId, content: Self.textModelImageNotice, isError: true))
                     }
-                    guard let image = (sourceMessages ?? messages).userImage(id: id)?.image else {
+                    let image = read.sourceScreenshotID.flatMap {
+                        screenshots().byID[$0]?.image
+                    }
+                        ?? read.sourceAttachmentID.flatMap {
+                            history.userImage(id: $0)?.image
+                        }
+                    guard let image else {
                         return .toolResult(.init(toolCallId: read.toolCallId, content: "Saved image unavailable.", isError: true))
                     }
-                    return .toolResult(.init(toolCallId: read.toolCallId, content: read.content, sourceAttachmentID: id, images: [image]))
+                    return .toolResult(.init(
+                        toolCallId: read.toolCallId, content: read.content,
+                        sourceAttachmentID: read.sourceAttachmentID, sourceScreenshotID: read.sourceScreenshotID,
+                        images: [image], file: read.file, isError: read.isError
+                    ))
                 }
                 guard case .toolResult(let toolResult) = part, !toolResult.images.isEmpty else {
                     return part
                 }
-                if remaining > 0 {
+                if defersHistoricalScreenshots, let currentTurnID,
+                   let capture = screenshots().byID[SessionScreenshots.id(messageID: message.id, index: index)] {
+                    if message.turnID == currentTurnID, allowsImages {
+                        return part
+                    }
+                    modified = true
+                    let guidance = allowsImages ? "Use session op=read_image to see it." : Self.textModelImageNotice
+                    let reference = "[Historical screenshot screenshot_id=\(capture.id), captured_at_unix=\(capture.date.timeIntervalSince1970). \(guidance)]"
+                    return .toolResult(.init(
+                        toolCallId: toolResult.toolCallId, content: reference, file: toolResult.file,
+                        isError: toolResult.isError
+                    ))
+                }
+                if allowsImages, remaining > 0 {
                     remaining -= 1
                     return part
                 }
                 modified = true
+                let notice = allowsImages
+                    ? "\(toolResult.images.count) image(s) omitted to save context; a later capture is kept. "
+                        + "Capture again only if the screen changed since"
+                    : Self.textModelImageNotice
                 return .toolResult(
                     AIAgentMessage.ToolCallResult(
                         toolCallId: toolResult.toolCallId,
-                        content: toolResult.content
-                            + " [\(toolResult.images.count) image(s) omitted to save context; a later capture is kept. "
-                            + "Capture again only if the screen changed since]",
+                        content: toolResult.content + " [\(notice)]",
+                        file: toolResult.file,
                         isError: toolResult.isError
                     )
                 )
@@ -337,7 +382,7 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
         }
     }
 
-    private static func replacingContent(
+    static func replacingContent(
         of message: AIAgentMessage,
         with content: [AIAgentMessage.Content]
     ) -> AIAgentMessage {
@@ -352,7 +397,8 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
             displayPolicy: message.displayPolicy,
             trigger: message.trigger,
             eventId: message.eventId,
-            causedByToolCallId: message.causedByToolCallId
+            causedByToolCallId: message.causedByToolCallId,
+            resultReference: message.resultReference
         )
     }
 

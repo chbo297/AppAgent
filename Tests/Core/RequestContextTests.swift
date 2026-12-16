@@ -2,6 +2,74 @@ import XCTest
 @testable import AppAgent
 
 final class RequestContextTests: XCTestCase {
+    func testResultReferenceScopesProviderAndToolToTheRequestAndPersistsVerbatimInput() async throws {
+        let provider = ContextModel()
+        let models = ModelProviderCentral()
+        await models.register(name: provider.name, provider: provider)
+        let tool = ResultReferenceProbeTool()
+        let tools = ToolCentral()
+        await tools.register(tool)
+        let agent = AIAgent(
+            id: "result-reference", profile: .init(autoPersist: false, registerBuiltInTools: false),
+            toolCentral: tools, providerCentral: models, modelPolicy: .init(primary: "context-model/m"),
+            memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage()
+        )
+        let session = await agent.createSession()
+        let reference = AIAgentResultReference(
+            sessionID: session.id, listID: "demo.places", version: UUID(), itemKey: "east@1",
+            expiresAt: Date().addingTimeInterval(120), ordinal: 2
+        )
+
+        for await _ in session.sendMessage("第二个", resultReference: reference) {
+        }
+        let toolReference = await tool.reference
+        XCTAssertEqual(toolReference, reference)
+        XCTAssertNil(session.activeResultReference, "A reader outside the executing task must not inherit a selection.")
+        XCTAssertEqual(provider.requests.count, 2)
+        for request in provider.requests {
+            let input = try XCTUnwrap(request.last(where: \.isGenuineUserInput))
+            XCTAssertEqual(input.resultReference, reference)
+            XCTAssertTrue(input.text.contains("\"itemKey\":\"east@1\""))
+            XCTAssertEqual(input.text.components(separatedBy: "[App-provided result reference").count, 2)
+        }
+        let input = try XCTUnwrap(session.messages.first(where: \.isGenuineUserInput))
+        XCTAssertEqual(input.text, "第二个")
+        let restored = try JSONDecoder().decode(AIAgentMessage.self, from: JSONEncoder().encode(input))
+        XCTAssertEqual(restored.resultReference, reference)
+        XCTAssertEqual(restored.text, "第二个")
+        let legacy = try JSONDecoder().decode(
+            AIAgentMessage.self, from: JSONEncoder().encode(AIAgentMessage.user("旧消息"))
+        )
+        XCTAssertNil(legacy.resultReference)
+
+        for await _ in session.sendMessage("新的问题") {
+        }
+        let ordinary = try XCTUnwrap(provider.requests.last)
+        XCTAssertFalse(ordinary.contains {
+            $0.resultReference != nil || $0.text.contains("east@1")
+        })
+
+        let other = await agent.createSession()
+        let expired = AIAgentResultReference(
+            sessionID: session.id, listID: reference.listID, version: reference.version,
+            itemKey: reference.itemKey, expiresAt: .distantPast, ordinal: 2
+        )
+        for (target, value, expected) in [
+            (other, reference, AIAgentResultReferenceError.wrongSession),
+            (session, expired, AIAgentResultReferenceError.expired)
+        ] {
+            var terminalErrors: [AIAgentResultReferenceError] = []
+            for await event in target.sendMessage("第二个", resultReference: value) {
+                if case .error(let error) = event, let typed = error as? AIAgentResultReferenceError {
+                    terminalErrors.append(typed)
+                }
+            }
+            XCTAssertEqual(terminalErrors, [expected])
+            XCTAssertNil(target.messages.last(where: \.isGenuineUserInput)?.resultReference)
+        }
+        XCTAssertEqual(provider.requests.count, 3, "Invalid references must stop before inference.")
+    }
+
     func testSkillSelectionReachesFirstRequestAndExpiresWithTurn() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
@@ -805,6 +873,18 @@ final class RequestContextTests: XCTestCase {
         }.count, 2)
         let blocks = messages.last?["content"] as? [[String: Any]]
         XCTAssertNotNil(blocks?.last?["cache_control"])
+    }
+}
+
+private actor ResultReferenceProbeTool: ToolProtocol {
+    let name = "change_context"
+    let description = "Capture the typed reference visible to this tool."
+    let parameters = Tool.Schema(properties: [:])
+    private(set) var reference: AIAgentResultReference?
+
+    func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+        reference = session.activeResultReference
+        return .text("Probe done")
     }
 }
 

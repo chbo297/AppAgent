@@ -51,6 +51,7 @@ public struct AIAgentMessage: Sendable, Codable {
     public let trigger: String?
     public let eventId: String?
     public let causedByToolCallId: String?
+    public let resultReference: AIAgentResultReference?
 
     /// 这条消息属于哪一轮「用户提问 → agent 答复」。
     ///
@@ -72,7 +73,8 @@ public struct AIAgentMessage: Sendable, Codable {
         displayPolicy: AIAgentMessageDisplayPolicy? = nil,
         trigger: String? = nil,
         eventId: String? = nil,
-        causedByToolCallId: String? = nil
+        causedByToolCallId: String? = nil,
+        resultReference: AIAgentResultReference? = nil
     ) {
         self.id = id
         self.role = role
@@ -89,6 +91,7 @@ public struct AIAgentMessage: Sendable, Codable {
         self.trigger = trigger
         self.eventId = eventId
         self.causedByToolCallId = causedByToolCallId
+        self.resultReference = resultReference
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -103,6 +106,7 @@ public struct AIAgentMessage: Sendable, Codable {
         case trigger
         case eventId
         case causedByToolCallId
+        case resultReference
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +137,9 @@ public struct AIAgentMessage: Sendable, Codable {
             causedByToolCallId: try container.decodeIfPresent(
                 String.self,
                 forKey: .causedByToolCallId
+            ),
+            resultReference: try? container.decodeIfPresent(
+                AIAgentResultReference.self, forKey: .resultReference
             )
         )
     }
@@ -150,6 +157,7 @@ public struct AIAgentMessage: Sendable, Codable {
         try container.encodeIfPresent(trigger, forKey: .trigger)
         try container.encodeIfPresent(eventId, forKey: .eventId)
         try container.encodeIfPresent(causedByToolCallId, forKey: .causedByToolCallId)
+        try container.encodeIfPresent(resultReference, forKey: .resultReference)
     }
 
     // MARK: - Convenience initializers
@@ -159,7 +167,8 @@ public struct AIAgentMessage: Sendable, Codable {
     public static func user(
         _ text: String,
         attachments: [Attachment] = [],
-        turnID: Int? = nil
+        turnID: Int? = nil,
+        resultReference: AIAgentResultReference? = nil
     ) -> AIAgentMessage {
         var content: [Content] = attachments.map { attachment in
             Content.attachment(attachment)
@@ -173,7 +182,27 @@ public struct AIAgentMessage: Sendable, Codable {
             turnID: turnID,
             messageType: .user,
             source: .user,
-            displayPolicy: .normal
+            displayPolicy: .normal,
+            resultReference: resultReference
+        )
+    }
+
+    /// The original message stays verbatim in history. Only the active request
+    /// exposes a reference to model providers, including on retry or fallback.
+    func projectingResultReference(for currentTurnID: Int) -> AIAgentMessage {
+        guard let resultReference else {
+            return self
+        }
+        let current = isGenuineUserInput && turnID == currentTurnID
+        var projectedContent = content
+        if current, let text = resultReference.providerText {
+            projectedContent.append(.text(text))
+        }
+        return AIAgentMessage(
+            id: id, role: role, content: projectedContent, createdAt: createdAt, turnID: turnID,
+            messageType: messageType, source: source, displayPolicy: displayPolicy, trigger: trigger,
+            eventId: eventId, causedByToolCallId: causedByToolCallId,
+            resultReference: current ? resultReference : nil
         )
     }
 
@@ -533,6 +562,8 @@ extension AIAgentMessage {
         public let content: String
         /// A reread stores its source ID. The executor resolves it for the requesting turn.
         public let sourceAttachmentID: String?
+        /// Points to a screenshot result in the same session. A reread stores no image bytes.
+        public let sourceScreenshotID: String?
         /// 工具随结果附带的图片（截图等）。走 provider 的多模态通道，不占文本预算。
         public let images: [ImageAttachment]
         public let file: ChatFile?
@@ -543,6 +574,7 @@ extension AIAgentMessage {
             toolCallId: String,
             content: String,
             sourceAttachmentID: String? = nil,
+            sourceScreenshotID: String? = nil,
             images: [ImageAttachment] = [],
             file: ChatFile? = nil,
             isError: Bool = false
@@ -550,6 +582,7 @@ extension AIAgentMessage {
             self.toolCallId = toolCallId
             self.content = content
             self.sourceAttachmentID = sourceAttachmentID
+            self.sourceScreenshotID = sourceScreenshotID
             self.images = images
             self.file = file
             self.isError = isError
@@ -560,6 +593,7 @@ extension AIAgentMessage {
             self.toolCallId = try container.decode(String.self, forKey: .toolCallId)
             self.content = try container.decode(String.self, forKey: .content)
             self.sourceAttachmentID = try container.decodeIfPresent(String.self, forKey: .sourceAttachmentID)
+            self.sourceScreenshotID = try container.decodeIfPresent(String.self, forKey: .sourceScreenshotID)
             self.images = try container.decodeIfPresent(
                 [ImageAttachment].self,
                 forKey: .images

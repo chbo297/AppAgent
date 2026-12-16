@@ -418,9 +418,21 @@ public final class AISession: @unchecked Sendable {
     public func sendMessage(
         _ text: String,
         attachments: [AIAgentMessage.Attachment] = [],
-        skillName: String? = nil
+        skillName: String? = nil,
+        resultReference: AIAgentResultReference? = nil
     ) -> AsyncStream<AIAgentEvent> {
-        startRun(.user(text, attachments: attachments, skillName: skillName))
+        startRun(.user(text, attachments: attachments, skillName: skillName), resultReference: resultReference)
+    }
+
+    /// Available inside a tool executing this turn. The host must recheck object
+    /// validity and permissions at execution, even when a reference is present.
+    public var activeResultReference: AIAgentResultReference? {
+        guard let scope = ResultReferenceScope.current, scope.session == ObjectIdentifier(self),
+              scope.runID == executor.activeRunID, !Task.isCancelled,
+              Date() < scope.reference.expiresAt else {
+                  return nil
+              }
+        return scope.reference
     }
 
     /// App 代替用户发起一轮：`text` 作为这一轮的请求发给模型，面板不显示用户气泡，只显示 agent 的回复。
@@ -434,11 +446,14 @@ public final class AISession: @unchecked Sendable {
         startRun(.app(text, trigger: trigger))
     }
 
-    private func startRun(_ request: LLMExecutor.Request) -> AsyncStream<AIAgentEvent> {
+    private func startRun(
+        _ request: LLMExecutor.Request,
+        resultReference: AIAgentResultReference? = nil
+    ) -> AsyncStream<AIAgentEvent> {
         if let agent = agentMask?.agent {
             if let stream = agent.sessionManager.startRunIfAdmitted(for: self, {
                 lifecycle.start {
-                    executor.run(request)
+                    executor.run(request, resultReference: resultReference)
                 }
             }) {
                 return stream
@@ -449,7 +464,7 @@ public final class AISession: @unchecked Sendable {
             return AsyncStream { $0.finish() }
         }
         return lifecycle.start {
-            executor.run(request)
+            executor.run(request, resultReference: resultReference)
         }
     }
 
@@ -459,6 +474,14 @@ public final class AISession: @unchecked Sendable {
     public func addUserMessage(
         _ text: String,
         attachments: [AIAgentMessage.Attachment] = []
+    ) -> Int {
+        addUserMessage(text, attachments: attachments, resultReference: nil)
+    }
+
+    func addUserMessage(
+        _ text: String,
+        attachments: [AIAgentMessage.Attachment],
+        resultReference: AIAgentResultReference?
     ) -> Int {
         // 取号必须是一次临界区：`+= 1` 是读-改-写两次加锁，旧 run 还没排干时两条提问
         // 可能拿到同一个号，展示层就会把两轮并成一轮。
@@ -471,7 +494,7 @@ public final class AISession: @unchecked Sendable {
             let first = !history.contains { message in
                 message.isGenuineUserInput
             }
-            history.append(.user(text, attachments: attachments, turnID: turnID))
+            history.append(.user(text, attachments: attachments, turnID: turnID, resultReference: resultReference))
             return first
         }
         updatedAt = Date()

@@ -12,7 +12,6 @@ import Foundation
 /// `Tool` is a caseless enum used purely as a namespace. The protocol for
 /// tool conformance is `ToolProtocol`.
 public enum Tool {
-
     public enum Completion: Sendable {
         case continueWithModel
         case confirmed(reply: String)
@@ -97,8 +96,9 @@ public enum Tool {
         /// 给纯文本通道的说明：尺寸、来源。模型即使看不到图也知道发生了什么。
         public let caption: String
 
-        /// For a reread, the session already owns these bytes in the original user message.
+        /// For a reread, the session already owns these bytes in the original message.
         var sourceAttachmentID: String?
+        var sourceScreenshotID: String?
 
         /// Local evidence for completion handlers. Never parsed from model-visible text.
         public let receipt: JSONValue?
@@ -136,7 +136,7 @@ public enum Tool {
             case .file(let file):
                 return "Attached to this reply: \(file.name) (\(file.byteCount) bytes)."
             case .image(let image):
-                if image.sourceAttachmentID != nil {
+                if image.sourceAttachmentID != nil || image.sourceScreenshotID != nil {
                     return image.caption
                 }
                 return "\(image.caption) [\(image.mediaType), \(image.data.count) bytes attached]"

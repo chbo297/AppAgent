@@ -16,10 +16,8 @@ public struct SessionTool: SessionUIBoundTool {
 
     public let name = "session"
     public let description = """
-        Discover, search, and manage AppAgent sessions. Use op='search' to find \
-        previous conversation content, op='list' to browse sessions, and the other \
-        operations to read, create, switch, rename, archive, restore, or merge sessions.
-        Use op='read_image' to revisit an upload in this conversation. Omit attachment_id to list images.
+        Use op='search' for past content, 'list' to browse sessions, and 'read' for a session's messages.
+        Use op='read_image' to list images in this conversation or reread one by attachment_id (upload) or screenshot_id (historical screen). For the current screen, capture again.
         Use op='models' for the current session's model, protocol and sanitized base/request URLs. \
         URLs omit credentials, query and fragment; unsafe or unknown URLs are null. \
         Request URLs describe the current configuration, not a past request or redirect. \
@@ -37,7 +35,8 @@ public struct SessionTool: SessionUIBoundTool {
                 ],
                 defaultValue: .string("list")
             ),
-            "attachment_id": .string(description: "Image ID returned by read_image or shown in chat history."),
+            "attachment_id": .string(description: "Uploaded image ID returned by read_image."),
+            "screenshot_id": .string(description: "Historical screenshot ID returned by read_image or shown in a tool result."),
             "query": .string(description: "Search text for op='search'."),
             "session_id": .string(description: "Target session ID."),
             "title": .string(description: "Session title for create or rename."),
@@ -127,9 +126,24 @@ private extension SessionTool {
 
     func readImage(arguments: [String: JSONValue], session: AISession) throws -> Tool.Output {
         if let target = arguments["session_id"], target.stringValue != session.id {
-            return .error("read_image only reads uploads in the current session.")
+            return .error("read_image only reads images in the current session.")
         }
         let messages = session.messages
+        if let requested = arguments["screenshot_id"] {
+            guard arguments["attachment_id"] == nil, let id = requested.stringValue, !id.isEmpty else {
+                return .error("Provide one nonempty screenshot_id or attachment_id.")
+            }
+            guard let capture = SessionScreenshots(messages).byID[id],
+                  let data = Data(base64Encoded: capture.image.base64), !data.isEmpty else {
+                return .error("Screenshot unavailable in this session. Omit IDs to list saved images.")
+            }
+            var output = Tool.ImageOutput(
+                data: data, mediaType: capture.image.mediaType,
+                caption: "Historical screenshot \(id), captured at Unix time \(capture.date.timeIntervalSince1970). It shows the screen at that time."
+            )
+            output.sourceScreenshotID = id
+            return .image(output)
+        }
         if let requested = arguments["attachment_id"] {
             guard let id = requested.stringValue, !id.isEmpty else {
                 return .error("attachment_id must be a nonempty string.")
@@ -170,6 +184,23 @@ private extension SessionTool {
                     } ?? .null
                 ]))
             }
+        }
+        for capture in SessionScreenshots(messages).ordered {
+            if images.count == limit {
+                return .json(.object(["images": .array(images), "next_offset": .number(Double(index))]))
+            }
+            index += 1
+            guard index > offset else {
+                continue
+            }
+            images.append(.object([
+                "screenshot_id": .string(capture.id),
+                "name": .string("Historical screenshot"),
+                "turn": capture.turnID.map {
+                    .number(Double($0))
+                } ?? .null,
+                "captured_at_unix": .number(capture.date.timeIntervalSince1970)
+            ]))
         }
         return .json(.object(["images": .array(images), "next_offset": .null]))
     }

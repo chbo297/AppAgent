@@ -11,6 +11,14 @@
 
 状态由提供方维护，Context 只接入来源；来源 Provider 不随每次状态更新替换。工具实际清单与授权仍由注册表/权限机制决定，文本描述不授予能力。
 
+## 工具规则与首次调用
+
+固定身份、宿主事实和权限边界放在各自的 Profile。跨工具选择由 `AIAgentProfile.toolPrompts` 按模型侧工具名声明，宿主工具使用带命名空间的名称。执行器复用本轮实际提供的有序清单，宿主同名规则覆盖默认规则。未提供的工具不注入相应规则，不额外查注册表或调用模型。授权始终由执行时的权限机制决定。
+
+- `description` 说明用途、适用时机及首次调用前必须知道的行为。参数取值、默认值和约束由 `parameters` 声明。
+- `usageGuide` 只放结果判读和后续操作。第一次调用成功或失败时随结果附带，压缩后可重新提供。首次调用的必要条件不能藏在手册里。
+- 已有技能提供领域流程。常规能力不为阅读说明额外发起一次调用。
+
 ## 请求布局与角色
 
 App Agent 按用途标记 `SystemPrompt.Kind`。宿主只提供定义、规则和事实来源，字段和消息角色由协议映射器选择。缓存标记只指定断点，不决定内容的用途。
@@ -32,6 +40,8 @@ App Agent 按用途标记 `SystemPrompt.Kind`。宿主只提供定义、规则�
 
 消息上下文使用 `context_state/context_change` 的 JSON 区域，agent/session/runtime 分域；同标签不同来源不相互覆盖。变化域替换该域旧列表，空域明确删除旧事实。不改写用户原消息。首帧在新用户/app 请求前，工具续行更新在完整工具结果之后。
 
+宿主通过 `sendMessage(_:attachments:skillName:resultReference:)` 绑定的结果引用随用户消息落盘。模型只在所属轮次收到一段带来源的短 JSON，包括重试和工具续行。后续轮次和合并后的会话无活动引用。执行中的工具通过 `session.activeResultReference` 读取本轮的结构化值。历史里的引用用于还原用户当时点了什么，不自动成为新轮的选中项。
+
 ## 成功提交、历史与缓存
 
 每次模型请求读取动态 providers，变化时附独立上下文消息；完整合法响应后才推进基线并保留 provider-only 消息前缀。失败不提交；新 run、换模型与压缩后发全量。HostStateReporter 沿用字段 changed/removed 及 prepare/commit/discard 协议。
@@ -45,6 +55,8 @@ App Agent 按用途标记 `SystemPrompt.Kind`。宿主只提供定义、规则�
 成功观察在等待工具或续写前增量写入所属轮次的历史，停止/替换不撤销已提交记录；迟到提交只补充仍有原消息身份锚点的轮次，不覆盖新轮或复活已清空历史。普通 Context 的成功帧独立提交；HostState 帧仍要求来源提交成功，来源变化拒绝旧宿主帧时不连带丢弃普通事实，下一请求重发新来源全量。
 
 Anthropic 显式缓存覆盖 tools → system → messages 的前缀，SDK 为固定 system、tools 与增长消息保留断点，总数最多四个。任一前段变化会影响其后缓存；工具按需加载可能改变 tools，这时允许缓存失效，不为缓存删能力。缓存存在最低长度、TTL与模型限制，标记存在不等于实际命中。
+
+按需组加载后，从固定前缀移除该组摘要，所有可用组都加载后一起移除 `load_tools`。工具清单和组说明取自同一次会话解析。注册或会话策略变化可让入口重新出现。
 
 OpenAI 兼容端点默认不发送新模型专属字段。每模型端点配置 `AppAgentModelRef.supportsExplicitPromptCaching` 默认为 false，标准装配和 EndpointProviderFactory 将显式配置透传到 ModelSpec；只有明确开启时，Responses 才使用 developer 内容块的 prompt_cache_breakpoint 与 prompt_cache_options。未声明能力的模型保留隐式缓存行为；不按模型名猜能力。
 
