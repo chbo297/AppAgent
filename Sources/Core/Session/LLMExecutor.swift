@@ -807,6 +807,9 @@ public final class LLMExecutor: @unchecked Sendable {
 
         // 每次请求都占用会话的总预算。传输重试沿用当前展示轮次，独立记录尝试次数。
         var preparation: Tool.PreviousResult?
+
+        // An empty retry consumes the request budget without advancing the tool sequence.
+        var emptyRetries = 0
         var round = 0
         var retryingTransport = false
         while state.iteration < maxIterations {
@@ -1132,6 +1135,9 @@ public final class LLMExecutor: @unchecked Sendable {
                     }
                 } else if classified.retryable && state.retryCount < retryLimit
                             && (!classified.isTransportFailure || state.iteration < maxIterations) {
+                    if assistantText.isEmpty && toolCalls.isEmpty && discardedToolNames.isEmpty {
+                        emptyRetries += 1
+                    }
                     state.retryCount += 1
                     let delay = classified.retryDelay ?? retryPolicy.delay(for: state.retryCount - 1)
                     Logger.info("LLMExecutor", "retrying in \(String(format: "%.1f", delay))s (attempt \(state.retryCount)/\(retryLimit))")
@@ -1381,6 +1387,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     role: .user, content: toolResultParts, turnID: turnID
                 )
                 state.currentMessages.append(toolResultMessage)
+                let step = state.iteration - emptyRetries
                 let previous = preparation
                 preparation = nil
                 var completion: Tool.Completion?
@@ -1388,12 +1395,12 @@ public final class LLMExecutor: @unchecked Sendable {
                     let arguments = Self.executableArguments(call.arguments)
                     let flag = call.arguments[Tool.completionKey]
                     if flag == .bool(true) {
-                        if state.iteration == 1 {
+                        if step == 1 {
                             completion = tool.directCompletion?(arguments, output)
-                        } else if state.iteration == 2, let previous, previous.origin == tool.origin {
+                        } else if step == 2, let previous, previous.origin == tool.origin {
                             completion = tool.completionAfterResult?(previous, arguments, output)
                         }
-                    } else if state.iteration == 1, flag == nil || flag == .bool(false),
+                    } else if step == 1, flag == nil || flag == .bool(false),
                               case .json(let receipt) = output {
                         preparation = Tool.PreviousResult(origin: tool.origin, localName: tool.localName,
                                                           arguments: arguments, receipt: receipt)

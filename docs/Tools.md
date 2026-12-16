@@ -190,6 +190,10 @@ The executor records the tool result beside its call and normally returns it to 
 
 ### Confirmed actions
 
+Prefer structured receipts and observed host state. Distinguish submission, arrival at a destination, and completion of the action. A screenshot is useful when requested or for a specific unresolved visual question. A display receipt alone cannot establish visual quality.
+
+An automatic retry after an empty response consumes the normal request budget but preserves the position in a single or paired tool sequence. A discarded partial reply or tool call does not qualify for this exception.
+
 A tool opts in by providing a synchronous `directCompletion` handler. Providers use `modelParameters` to expose the optional SDK field `_completesTask` only for these tools. The model sets it to true when the action alone covers the entire request, without further work or explanation. The SDK strips this metadata before execution, authorization and replay.
 
 The executor considers only an intact first-round single call from a plain user request with no preceding answer text. The handler checks the executed arguments and actual receipt without additional I/O. Return `.confirmed(reply:)` only for a verified outcome, otherwise `.continueWithModel`. Missing or invalid metadata, failed calls and empty replies continue normally. App triggers, delegated sessions, attachments and explicit skills are excluded. Authorization, history and final delivery retain their usual paths.

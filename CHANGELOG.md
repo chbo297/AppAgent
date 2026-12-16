@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- Tool confirmation survives automatic retries with no reply or tool calls. Built-in guidance prefers host receipts to routine screenshots.
 
 - Hosts can optionally defer the hotfix tool to a named tool group.
 - Tools can verify single actions and two-step results locally before replying, with explicit model opt-in and automatic fallback.

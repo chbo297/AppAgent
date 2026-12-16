@@ -462,8 +462,8 @@ extension AppAgentWorkspaceTool {
           View display button. Use switch_view target workspace trigger button to attach existing content you
           want to present again. To switch the foreground UI immediately, use trigger now. This shows the whole workspace
           and temporarily hides the conversation panel. Target chatPanel with trigger now restores the previous chat detent.
-        - The workspace sits above the App's windows and below the chat panel. To check it, call screenshot with
-          target workspace once after show (it includes the slot view); target app never shows the workspace.
+        - The workspace sits above the App's windows and below the chat panel. Use action receipts for confirmation.
+          For requested visual checks, screenshot target workspace includes the slot. Target app excludes it.
           For key local behavior, verify in an isolated WebKit copy of the visible H5 page with its current files,
           state and layout. Each step needs action (tap/input/dragUp/dragDown), target (unique CSS selector),
           optional observe selector, property (text/value/checked/open/visible/height/aria-selected/aria-expanded),
@@ -511,7 +511,7 @@ extension AppAgentWorkspaceTool {
           data-appagent-sheet-size="medium" and --appagent-sheet-mid-height. Use [open] and
           [data-appagent-sheet-size="large"] to vary content by position. Leave the outer height to the sheet.
         - CSS backdrop filters sample web content. Over a native slot, use a translucent tint to reveal
-          the underlying view and check the composite with a workspace screenshot.
+          the underlying view. A workspace screenshot includes the native slot when visual inspection is needed.
         - With no native slot shown, use a scrollable full-screen page. For a visible slot, follow its design guide.
         - CSS env(safe-area-inset-*) and appAgent.workspace.layout.insets describe the
           system edges. Input bar, ball and chat panel are movable overlays, not bottom padding. Choose which

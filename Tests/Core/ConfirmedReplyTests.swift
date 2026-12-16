@@ -94,8 +94,37 @@ final class ConfirmedReplyTests: XCTestCase {
         }
     }
 
-    private func prepare(_ variant: Variant) async throws -> (AIAgent, AISession, ReplyProvider) {
-        let provider = ReplyProvider(variant)
+    func testEmptyRetriesPreserveSingleAndPairedReceiptsWithoutReplayingTools() async throws {
+        for (variant, failure, partial, expectedCalls, answer) in [
+            (Variant.single, 1, false, 2, "Opened."),
+            (.pair, 1, false, 3, "Displayed."),
+            (.pair, 2, false, 3, "Displayed."),
+            (.single, 1, true, 3, "Summary."),
+            (.pair, 2, true, 4, "Summary."),
+            (.mismatch, 2, false, 4, "Summary.")
+        ] {
+            let (agent, session, provider) = try await prepare(variant, failure: failure, partial: partial)
+            defer {
+                _ = agent
+            }
+            let executor = LLMExecutor(session: session, retryPolicy: RetryPolicy(baseDelay: 0, jitterFactor: 0))
+            for await _ in executor.run("Show the panel") {
+            }
+            XCTAssertEqual(provider.calls, expectedCalls, "\(variant), failure \(failure)")
+            XCTAssertEqual(session.messages.last?.text, answer)
+            let results = session.messages.flatMap(\.content).compactMap { item -> String? in
+                guard case .toolResult(let result) = item else {
+                    return nil
+                }
+                return result.toolCallId
+            }
+            XCTAssertEqual(results.count, variant == .single ? 1 : 2)
+            XCTAssertEqual(Set(results).count, results.count)
+        }
+    }
+
+    private func prepare(_ variant: Variant, failure: Int? = nil, partial: Bool = false) async throws -> (AIAgent, AISession, ReplyProvider) {
+        let provider = ReplyProvider(variant, failure: failure, partial: partial)
         let providers = ModelProviderCentral()
         await providers.register(name: "p", provider: provider)
         let tools = ToolCentral()
@@ -189,7 +218,12 @@ private final class ReplyProvider: ModelProvider, @unchecked Sendable {
     let variant: Variant
     @Locked private(set) var calls = 0
 
-    init(_ variant: Variant) {
+    let failure: Int?
+    let partial: Bool
+
+    init(_ variant: Variant, failure: Int?, partial: Bool) {
+        self.failure = failure
+        self.partial = partial
         self.variant = variant
     }
 
@@ -197,11 +231,19 @@ private final class ReplyProvider: ModelProvider, @unchecked Sendable {
         messages: [AIAgentMessage], system: [ContentOrCacheControl<SystemPrompt>],
         tools: [ContentOrCacheControl<any ToolProtocol>], modelId: String
     ) -> AsyncThrowingStream<ProviderStreamEvent, Error> {
-        let round = $calls.mutate { count in
+        let attempt = $calls.mutate { count in
             count += 1
             return count
         }
+        let round = attempt - (attempt > (failure ?? Int.max) ? 1 : 0)
         return AsyncThrowingStream { continuation in
+            if attempt == failure {
+                if partial {
+                    continuation.yield(.textDelta("Incomplete."))
+                }
+                continuation.finish(throwing: URLError(.timedOut))
+                return
+            }
             let twoSteps: [Variant] = [.pair, .otherHost, .unsuccessful, .mismatch, .unmarked, .parallel,
                                        .partial, .legacy, .declined, .notJSON]
             if twoSteps.contains(variant), round <= 2 {

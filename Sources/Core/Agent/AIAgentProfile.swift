@@ -217,12 +217,11 @@ public struct AIAgentProfile: Sendable {
             when needed. If delivery fails, provide the complete answer in chat.
             """,
         "screenshot": """
-            Look before you report a visible change. After drawing, editing a page or changing the UI, \
-            capture the result once and check it before telling the user it is done: a successful tool call \
-            only means the change was submitted. Pick the layer you changed: screenshot target workspace for \
-            this conversation's workspace page and its slot, target app for the App's own pages, target screen \
-            for everything the user sees. If the result is wrong, fix it, or tell the user exactly what did not work; \
-            if it is right, reply instead of capturing again.
+            Use tool receipts or observed host state to confirm outcomes. Report only what they establish: \
+            submission, arrival at a page, and completion of the underlying action are separate facts. \
+            Do not take a screenshot just to reconfirm a receipt. Capture only on request or when a specific \
+            visual question remains. Use target workspace for this conversation's workspace and native slot, \
+            target app for the App's pages, or target screen for the whole screen.
             """
     ]
 
