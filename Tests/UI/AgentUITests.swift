@@ -37,11 +37,13 @@ final class AgentUITests: XCTestCase {
     }
 
     private func makeAgent(
-        storage: any SessionStorage = InMemorySessionStorage(), gate: (any ToolExecutionGate)? = nil
+        storage: any SessionStorage = InMemorySessionStorage(), gate: (any ToolExecutionGate)? = nil,
+        permissions: (any ToolPermissionPolicy)? = nil
     ) -> AIAgent {
         AIAgent(
             id: UUID().uuidString,
-            profile: .init(autoPersist: false, toolExecutionGate: gate, registerBuiltInTools: false),
+            profile: .init(autoPersist: false, toolExecutionGate: gate, toolPermissionPolicy: permissions,
+                           registerBuiltInTools: false),
             toolCentral: ToolCentral(),
             providerCentral: ModelProviderCentral(),
             memoryStorage: InMemoryMemoryStorage(),
@@ -100,6 +102,133 @@ final class AgentUITests: XCTestCase {
         }
     }
 
+    func testInactiveChatRebuildsFromLatestSessionOnActivation() async throws {
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        let window = AgentUITestWindow()
+        let ui = AgentUI(agent: agent, session: session, window: window, displayState: .expanded)
+        ui.viewController.decisionCardController = AppAgentDecisionCardController()
+        ui.show()
+        defer { dispose(ui) }
+        await drainTasks()
+        let vc = ui.viewController
+        window.sceneActivationState = .background
+        for text in ["first", "latest"] {
+            session.updateMessages([.assistant(text, turnID: 1)])
+            session.uiState.notifyChange(SessionUIState.runEndedKey)
+            await drainTasks()
+            XCTAssertTrue(vc.chatMessages.isEmpty)
+        }
+        window.sceneActivationState = .foregroundActive
+        XCTAssertEqual(vc.chatMessages.map(\.text), ["latest"])
+        let id = vc.chatMessages.first?.id
+        window.sceneActivationState = .foregroundActive
+        XCTAssertEqual(vc.chatMessages.first?.id, id)
+    }
+
+    func testIndependentHostActionsQueueAcrossSceneWaitAndCanCancel() async throws {
+        let agent = makeAgent()
+        agent.profile.toolTimeout = 0.3
+        let probe = HostUIProbe()
+        try await agent.toolCentral.registerHost(HostToolSet(namespace: "product", displayName: "Product",
+                                                            summary: "Actions", tools: [probe]))
+        let session = try await agent.prepareInitialSession()
+        let target = AgentUITestWindow()
+        let ui = AgentUI(agent: agent, session: session, window: target, displayState: .collapsed)
+        ui.show()
+        defer { dispose(ui) }
+        target.sceneActivationState = .background
+        func submit(_ value: String) -> Task<String?, Never> {
+            let action = ChatAction(toolName: "product_show", arguments: ["value": .string(value)],
+                                    presentation: .init(title: value))
+            return Task { await LLMExecutor.performChatAction(action, session: session) }
+        }
+        let first = submit("first")
+        defer { first.cancel() }
+        guard await eventually("First request must prepare", until: { !probe.prepared.wrappedValue.isEmpty }) else { return }
+        let middle = submit("cancel")
+        defer { middle.cancel() }
+        for _ in 0..<200 {
+            if await session.uiSubmissions.pendingWaiters == 1 { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let last = submit("last")
+        defer { last.cancel() }
+        for _ in 0..<200 {
+            if await session.uiSubmissions.pendingWaiters == 2 { break }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let pending = await session.uiSubmissions.pendingWaiters
+        XCTAssertEqual(pending, 2)
+        middle.cancel()
+        let failure = await middle.value
+        XCTAssertNotNil(failure)
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertTrue(probe.submitted.isEmpty)
+        target.sceneActivationState = .foregroundActive
+        let results = await [first.value, last.value]
+        XCTAssertEqual(results, [nil, nil])
+        XCTAssertEqual(probe.submitted, ["first", "last"])
+    }
+
+    func testHostToolWaitDoesNotUseWorkTimeoutAndBatchKeepsOriginalBinding() async throws {
+        for rebind in [false, true] {
+            let probe = HostUIProbe()
+            let tools = ToolCentral()
+            try await tools.registerHost(HostToolSet(namespace: "product", displayName: "Product",
+                                                     summary: "Actions", tools: [probe]))
+            let agent = AIAgent(id: UUID().uuidString,
+                                profile: .init(toolTimeout: 0.25, autoPersist: false, registerBuiltInTools: false),
+                                toolCentral: tools, providerCentral: ModelProviderCentral(),
+                                memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage())
+            let session = await agent.sessionManager.createSession(provider: HostUIProvider(), modelId: "test")
+            let second = await agent.createSession(title: "B")
+            let window = AgentUITestWindow()
+            let ui = AgentUI(agent: agent, session: session, window: window, displayState: .collapsed)
+            ui.viewController.decisionCardController = AppAgentDecisionCardController()
+            ui.show()
+            defer { session.cancel(); dispose(ui) }
+            window.sceneActivationState = .background
+            let released = expectation(description: "Release the assertion while waiting for UI")
+            let ends = Locked(wrappedValue: 0)
+            BackgroundActivity.installExpiring { _, _ in
+                {
+                    if ends.mutate({ $0 += 1; return $0 }) == 1 { released.fulfill() }
+                }
+            }
+            defer { BackgroundActivity.install(nil) }
+            let events = session.sendMessage("two actions")
+            await fulfillment(of: [released], timeout: 8)
+            XCTAssertTrue(session.isRunning)
+            try await Task.sleep(nanoseconds: 350_000_000)
+            XCTAssertEqual(probe.prepared.wrappedValue, ["first"])
+            XCTAssertTrue(probe.submitted.isEmpty)
+            if rebind {
+                try ui.setSession(second)
+                try ui.setSession(session)
+            }
+            window.sceneActivationState = .foregroundActive
+            let finished = expectation(description: "Batch must terminate")
+            let consumer = Task {
+                var count = 0
+                for await event in events {
+                    if case .completed = event { count += 1 }
+                    if case .error(let error) = event { XCTFail("\(error)") }
+                }
+                finished.fulfill()
+                return count
+            }
+            defer { consumer.cancel() }
+            await fulfillment(of: [finished], timeout: 8)
+            guard !session.isRunning else { return }
+            let terminals = await consumer.value
+            XCTAssertEqual(terminals, 1)
+            XCTAssertEqual(probe.submitted, rebind ? [] : ["first", "second"])
+            XCTAssertEqual(probe.prepared.wrappedValue, rebind ? ["first"] : ["first", "second"])
+            XCTAssertTrue(probe.scenes.allSatisfy { $0 == window.sceneIdentifier })
+        }
+    }
+
     func testOpenEntryCanNavigateAfterChangingPagesAndCollapsingTheSameSession() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Host navigation requires an active application")
@@ -132,6 +261,198 @@ final class AgentUITests: XCTestCase {
         XCTAssertEqual(receipt["submitted"], .bool(true))
         XCTAssertEqual(provider.visiblePage, "profile")
         XCTAssertEqual(provider.navigationCount, 1)
+    }
+
+    func testOpenEntryWaitsForItsSceneEvenWhenAnotherSceneIsActive() async throws {
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        for startsInactive in [true, false] {
+            let target = AgentUITestWindow()
+            let other = AgentUITestWindow()
+            if startsInactive { target.sceneActivationState = .foregroundInactive }
+            let ui = AgentUI(agent: agent, session: first, window: target, displayState: .collapsed)
+            ui.viewController.decisionCardController = AppAgentDecisionCardController()
+            ui.show()
+            defer { dispose(ui) }
+
+            let provider = SuspendedEntryProvider()
+            let tool = AppOpenEntryTool(provider: provider)
+            let opening = Task { try await tool.execute(arguments: ["entryKey": .string("profile")], session: first) }
+            defer {
+                opening.cancel()
+                provider.resumePreparation()
+            }
+            guard await eventually("Preparation must start for the bound session during inactivity", until: {
+                provider.isPreparing
+            }) else { return }
+
+            target.sceneActivationState = .background
+            provider.resumePreparation()
+            guard await eventually("Preparation should finish while the scene is in the background", until: {
+                provider.preparedCount == 1
+            }) else { return }
+
+            XCTAssertTrue(ui.workspace.hasHostUIBinding(sessionId: first.id))
+            XCTAssertFalse(ui.workspace.canAffectHostUI(sessionId: first.id))
+            XCTAssertFalse(ui.workspace.hasVisibleSessionContent(session: first))
+            XCTAssertEqual(first.uiBinding?.isSceneActive, false)
+            XCTAssertTrue(second.messages.isEmpty)
+
+            other.sceneActivationState = .foregroundActive
+            await drainTasks()
+            XCTAssertEqual(other.sceneActivationState, .foregroundActive)
+            XCTAssertTrue(provider.submittedScenes.isEmpty)
+
+            target.sceneActivationState = .foregroundActive
+            guard await eventually("Only the target scene should release the command", until: {
+                provider.navigationCount == 1
+            }) else { return }
+            guard case .json(let receipt) = try await opening.value else {
+                return XCTFail("Expected submission receipt")
+            }
+            XCTAssertEqual(receipt["submitted"], .bool(true))
+            XCTAssertEqual(receipt["completion"], .string("unconfirmed"))
+            XCTAssertEqual(provider.preparedCount, 1)
+            XCTAssertEqual(provider.submittedScenes, [target.sceneIdentifier])
+            XCTAssertTrue(ui.workspace.canAffectHostUI(sessionId: first.id))
+        }
+    }
+
+    func testAppActionWaitsForSceneAndDiscardsCancelledOrReboundUpdates() async throws {
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let second = await agent.createSession(title: "B")
+        let target = AgentUITestWindow()
+        let ui = AgentUI(agent: agent, session: first, window: target, displayState: .collapsed)
+        ui.viewController.decisionCardController = AppAgentDecisionCardController()
+        ui.show()
+        defer { dispose(ui) }
+
+        for outcome in ["submit", "cancel", "rebind", "hide"] {
+            target.sceneActivationState = .foregroundInactive
+            try first.updateH5State(["action": nil])
+            let provider = ActionPreparationProbe()
+            let tool = AppActionTool(provider: provider)
+            let task = Task { try await tool.execute(arguments: ["action": .string("show")], session: first) }
+            // Keep failure paths bounded even if a lifecycle notification is missing.
+            let finished = Locked<Bool>(wrappedValue: false)
+            let completion = Task {
+                let result = await task.result
+                finished.wrappedValue = true
+                return result
+            }
+            defer { task.cancel() }
+            guard await eventually("Data preparation must finish in A while the scene waits", until: {
+                first.workspace.h5.state["action"] == "show"
+            }) else { return }
+            await drainTasks()
+            XCTAssertEqual(provider.displayCount, 0)
+            XCTAssertNil(second.workspace.h5.state["action"])
+
+            switch outcome {
+            case "cancel":
+                task.cancel()
+            case "rebind":
+                try ui.setSession(second)
+                try ui.setSession(first)
+            case "hide":
+                ui.hide()
+                XCTAssertFalse(ui.workspace.hasHostUIBinding(sessionId: first.id))
+                ui.show()
+            default:
+                target.sceneActivationState = .foregroundActive
+            }
+            guard await eventually("The pending action should settle", until: { finished.wrappedValue }) else { return }
+            let result = await completion.value
+            switch outcome {
+            case "submit":
+                XCTAssertEqual(try result.get().stringValue, "displayed")
+                XCTAssertEqual(provider.submittedScenes, [target.sceneIdentifier])
+            case "cancel":
+                XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+            default:
+                XCTAssertTrue(try result.get().stringValue.contains("not_foreground"))
+            }
+            target.sceneActivationState = .foregroundActive
+            await drainTasks()
+            XCTAssertEqual(provider.preparationCount, 1)
+            XCTAssertEqual(provider.displayCount, outcome == "submit" ? 1 : 0)
+        }
+    }
+
+    func testOpenEntryRechecksHostPolicyAfterWaitingForScene() async throws {
+        let gate = RuntimeActionGate()
+        let agent = makeAgent(gate: gate)
+        let session = try await agent.prepareInitialSession()
+        let target = AgentUITestWindow()
+        target.sceneActivationState = .foregroundInactive
+        let ui = AgentUI(agent: agent, session: session, window: target, displayState: .collapsed)
+        ui.show()
+        defer { dispose(ui) }
+
+        // A host preflight can admit the binding even while its scene is inactive.
+        gate.preflight = { ui.workspace.hasHostUIBinding(sessionId: session.id) }
+        defer { gate.preflight = nil }
+        let provider = SuspendedEntryProvider()
+        let tool = AppOpenEntryTool(provider: provider)
+        let opening = Task { try await tool.execute(arguments: ["entryKey": .string("profile")], session: session) }
+        defer {
+            opening.cancel()
+            provider.resumePreparation()
+        }
+        guard await eventually("Allowed preflight should reach preparation", until: { provider.isPreparing }) else { return }
+        provider.resumePreparation()
+        guard await eventually("Entry should finish preparation before scene activation", until: {
+            provider.preparedCount == 1
+        }) else { return }
+        gate.rejectionReason = "Host policy changed during scene inactivity."
+        target.sceneActivationState = .foregroundActive
+        do {
+            _ = try await opening.value
+            XCTFail("The final authorization must reject the prepared action")
+        } catch let rejection as ToolExecutionAccess.Rejection {
+            XCTAssertEqual(rejection.reason, gate.rejectionReason)
+        }
+        XCTAssertTrue(provider.submittedScenes.isEmpty)
+    }
+
+    func testReopeningEntryChecksRevokedPermissionBeforeSubmitting() async throws {
+        let gate = RuntimeActionGate()
+        let agent = makeAgent(gate: gate, permissions: EntryPermissionPolicy())
+        let provider = SuspendedEntryProvider()
+        try await agent.toolCentral.registerHost(.init(
+            namespace: "product", displayName: "Product", summary: "Product entries",
+            tools: [AppOpenEntryTool(provider: provider)]
+        ))
+        let session = try await agent.prepareInitialSession()
+        session.setPermissionGrant(.session, for: EntryPermissionPolicy.permission)
+        defer { session.setPermissionGrant(.ask, for: EntryPermissionPolicy.permission) }
+
+        let target = AgentUITestWindow()
+        target.sceneActivationState = .foregroundInactive
+        let ui = AgentUI(agent: agent, session: session, window: target, displayState: .collapsed)
+        ui.show()
+        defer { dispose(ui) }
+
+        gate.preflight = { ui.workspace.hasHostUIBinding(sessionId: session.id) }
+        gate.expectedOrigin = .host(namespace: "product")
+        defer { gate.preflight = nil }
+        let action = ChatAction(toolName: "product_open_entry", arguments: ["entryKey": .string("profile")],
+                                presentation: .init(title: "Open profile"))
+        let reopening = Task { await LLMExecutor.performChatAction(action, session: session) }
+        defer {
+            reopening.cancel()
+            provider.resumePreparation()
+        }
+        guard await eventually("The namespaced action must reach preparation", until: { provider.isPreparing }) else { return }
+        provider.resumePreparation()
+        session.setPermissionGrant(.ask, for: EntryPermissionPolicy.permission)
+        target.sceneActivationState = .foregroundActive
+        let result = await reopening.value
+        XCTAssertTrue(result?.contains("has been revoked") == true, result ?? "missing error")
+        XCTAssertTrue(provider.submittedScenes.isEmpty)
+        XCTAssertEqual(provider.preparedCount, 1)
     }
 
     func testAppActionLeavesBackgroundDataIntactAndDiscardsTheOldUIUpdate() async throws {
@@ -569,7 +890,7 @@ final class AgentUITests: XCTestCase {
             }
             XCTAssertEqual(report["onScreen"], .bool(false))
             XCTAssertEqual(target.workspace.h5.files["index.html"], "<main>\(target.id)</main>")
-            XCTAssertFalse(ui.workspace.canAffectHostUI(session: target))
+            XCTAssertFalse(ui.workspace.hasVisibleSessionContent(session: target))
         }
         await drainTasks()
         XCTAssertNil(outcome, "Collapse must not settle or deny the user's pending decision")
@@ -683,6 +1004,56 @@ final class AgentUITests: XCTestCase {
     }
 }
 
+private final class HostUIProbe: SessionUIBoundTool {
+    let name = "show"
+    let description = "Show a value"
+    let parameters = Tool.Schema(properties: [:], required: [])
+    let prepared = Locked(wrappedValue: [String]())
+    @MainActor private(set) var submitted: [String] = []
+    @MainActor private(set) var scenes: [String?] = []
+
+    func usesSessionUI(arguments: [String: JSONValue]) -> Bool { true }
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? { .init(title: name) }
+
+    func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+        let value = arguments["value"]?.stringValue ?? ""
+        prepared.mutate { $0.append(value) }
+        let success = try await commitUI(for: session) { scene in
+            self.scenes.append(scene)
+            self.submitted.append(value)
+            return true
+        }
+        return success == true ? .text(value) : .error("binding invalidated")
+    }
+}
+
+private struct HostUIProvider: ModelProvider {
+    let name = "test"
+    let baseURL = ""
+    let apiKey = ""
+    let apiProtocol: APIProtocol = .anthropicMessages
+    let customHeaders: [String: String] = [:]
+    let models = [ModelSpec(id: "test")]
+    let requestTimeout: TimeInterval = 5
+
+    func streamCompletion(messages: [AIAgentMessage], system: [ContentOrCacheControl<SystemPrompt>],
+                          tools: [ContentOrCacheControl<any ToolProtocol>], modelId: String)
+        -> AsyncThrowingStream<ProviderStreamEvent, Error> {
+        AsyncThrowingStream { stream in
+            if messages.last?.isGenuineUserInput == true {
+                for value in ["first", "second"] {
+                    stream.yield(.toolCall(.init(id: value, name: "product_show", arguments: ["value": .string(value)])))
+                }
+                stream.yield(.done(stopReason: .toolUse))
+            } else {
+                stream.yield(.textDelta("done"))
+                stream.yield(.done(stopReason: .endTurn))
+            }
+            stream.finish()
+        }
+    }
+}
+
 private final class AgentUITestSelectionStore: SessionSelectionStore, @unchecked Sendable {
     private let selections = Locked<[String: String]>(wrappedValue: [:])
 
@@ -701,20 +1072,33 @@ private final class AgentUITestSelectionStore: SessionSelectionStore, @unchecked
 private final class SuspendedEntryProvider: AppEntryOpeningProvider {
     static let result = "A's latest result"
     var visiblePage = "initial"
-    private(set) var navigationCount = 0
+    var navigationCount: Int { submittedScenes.count }
+    private(set) var preparedCount = 0
+    private(set) var submittedScenes: [String?] = []
     private var preparation: CheckedContinuation<Void, Never>?
     var isPreparing: Bool { preparation != nil }
 
     func availableEntries() async -> [AppEntry] { [] }
 
+    nonisolated func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation? {
+        .init(title: entryKey)
+    }
+
     func prepareEntry(
         entryKey: String, parameters: [String: JSONValue], session: AISession
     ) async throws -> AppEntryNavigation {
+        try await prepareEntry(entryKey: entryKey, parameters: parameters, session: session, sceneIdentifier: nil)
+    }
+
+    func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppEntryNavigation {
         await withCheckedContinuation { preparation = $0 }
         session.updateMessages(session.messages + [.assistant(Self.result, turnID: session.currentTurnID)])
+        preparedCount += 1
         return {
             self.visiblePage = entryKey
-            self.navigationCount += 1
+            self.submittedScenes.append(sceneIdentifier)
         }
     }
 
@@ -730,13 +1114,22 @@ private final class ActionPreparationProbe: AppActionProvider {
     var shouldWait = false
     private var preparation: CheckedContinuation<Void, Never>?
     var isPreparing: Bool { preparation != nil }
-    private(set) var displayCount = 0
+    var displayCount: Int { submittedScenes.count }
+    private(set) var preparationCount = 0
+    private(set) var submittedScenes: [String?] = []
 
     func availableActions() async -> [AppAction] { [] }
 
     func prepareAction(
         action: String, parameters: [String: JSONValue], session: AISession
     ) async throws -> AppActionExecution {
+        try await prepareAction(action: action, parameters: parameters, session: session, sceneIdentifier: nil)
+    }
+
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppActionExecution {
+        preparationCount += 1
         if action == "show", shouldWait {
             await withCheckedContinuation { preparation = $0 }
         }
@@ -745,7 +1138,7 @@ private final class ActionPreparationProbe: AppActionProvider {
             return .completed(.text("saved"))
         }
         return .updateUI {
-            self.displayCount += 1
+            self.submittedScenes.append(sceneIdentifier)
             return .text("displayed")
         }
     }
@@ -757,9 +1150,23 @@ private final class ActionPreparationProbe: AppActionProvider {
     }
 }
 
+private struct EntryPermissionPolicy: ToolPermissionPolicy {
+    static let permission = AppAgentPermission(id: UUID().uuidString, title: "Open entry", summary: "Entry tests")
+    var permissions: [AppAgentPermission] { [Self.permission] }
+
+    func requiredPermission(
+        for tool: any ToolProtocol, arguments: [String: JSONValue], session: AISession
+    ) -> AppAgentPermission? {
+        tool.localName == "open_entry" ? Self.permission : nil
+    }
+}
+
 @MainActor
 private final class RuntimeActionGate: ToolExecutionGate {
+    var expectedOrigin: ToolOrigin?
     var shouldWait = false
+    var rejectionReason: String?
+    var preflight: (() -> Bool)?
     private var continuation: CheckedContinuation<Void, Never>?
     var isWaiting: Bool { continuation != nil }
 
@@ -767,7 +1174,9 @@ private final class RuntimeActionGate: ToolExecutionGate {
         if shouldWait {
             await withCheckedContinuation { continuation = $0 }
         }
-        return nil
+        if let expectedOrigin, tool.origin != expectedOrigin { return "Wrong tool origin." }
+        if preflight?() == false { return "The host preflight rejected this binding." }
+        return rejectionReason
     }
 
     func resume() {

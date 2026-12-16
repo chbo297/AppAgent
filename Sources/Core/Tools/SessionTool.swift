@@ -9,7 +9,11 @@ import Foundation
 ///
 /// The model sees one session capability. Internally the read/search and lifecycle
 /// implementations remain separate so persistence and UI mutation rules stay local.
-public struct SessionTool: ToolProtocol {
+public struct SessionTool: SessionUIBoundTool {
+    public func usesSessionUI(arguments: [String: JSONValue]) -> Bool {
+        arguments["op"]?.stringValue == "switch"
+    }
+
     public let name = "session"
     public let description = """
         Discover, search, and manage AppAgent sessions. Use op='search' to find \

@@ -121,7 +121,7 @@ public final class AgentWorkspaceUI: NSObject {
         }
         AppAgentWorkspaceTool.verifyInteractions = { session, steps in
             guard let ui = AgentWorkspaceUI.active, session.isEditingDisplayedWorkspace,
-                  ui.canAffectHostUI(session: session), ui.isShowing(pageId: session.id),
+                  ui.hasVisibleSessionContent(session: session), ui.isShowing(pageId: session.id),
                   let page = ui.page, page.isBound(to: session), let layout = page.workspaceLayoutPayload() else {
                 throw AppAgentWorkspaceH5Error.invalid("Verification needs this session’s visible H5 layout. Use workspace(op: switch_view, target: workspace, trigger: now), then retry verify.")
             }
@@ -241,25 +241,38 @@ public final class AgentWorkspaceUI: NSObject {
         return session.displayedWorkspace.isShown && hasDisplayableContent(session.displayedWorkspace)
     }
 
-    /// 同步门禁：该会话是当前会话且在前台（`SessionUIBinding.isForeground`）——对话面板展开，
-    /// 或正在专注浏览工作区。检查与界面写入须在同一 MainActor 执行段内，中间不能 await。
-    /// 不看工作区开关，宿主改界面的工具也用它。
+    /// Host preflight for an action that may wait for its scene. Includes the floating ball
+    /// and a temporarily inactive scene. Authorization and the final UI commit are separate.
+    public func hasHostUIBinding(sessionId: String) -> Bool {
+        operationBinding(sessionId: sessionId) != nil
+    }
+
+    /// Synchronous readiness for host callers committing UI in the same main-actor segment.
     public func canAffectHostUI(sessionId: String) -> Bool {
+        operationBinding(sessionId: sessionId)?.isCurrent == true
+    }
+
+    private func operationBinding(sessionId: String) -> SessionUIOperationBinding? {
+        guard Self.active === self, let session = currentSession(), session.id == sessionId,
+              chatViewController?.uiOwner?.workspace === self else { return nil }
+        return SessionUIOperationBinding.capture(session)
+    }
+
+    private func hasVisibleSessionContent(sessionId: String) -> Bool {
         guard UIApplication.shared.applicationState == .active, let binding = presentationBinding(sessionId: sessionId) else {
             return false
         }
         return binding.isChatPanelVisible || (binding.isWorkspaceVisible && isWorkspaceOnScreen)
     }
 
-    /// SDK 文档桥使用实例归属，不让同 id 的旧 agent 页面获得新会话的 UI 权限。
-    func canAffectHostUI(session: AISession) -> Bool {
-        currentSession() === session && canAffectHostUI(sessionId: session.id)
+    func hasVisibleSessionContent(session: AISession) -> Bool {
+        currentSession() === session && hasVisibleSessionContent(sessionId: session.id)
     }
 
     /// 某会话正在前台显示的这个插槽的视图；拿到即表示可以改界面。宿主的工具经这里拿到自己放进去的视图。
     public func slotView(named name: String, forSession sessionId: String) -> (any AppAgentWorkspaceSlotView)? {
         guard let session = currentSession(), session.isEditingDisplayedWorkspace, isEnabled, extensionsAreEnabled,
-              canAffectHostUI(sessionId: sessionId), isShowing(pageId: sessionId),
+              hasVisibleSessionContent(sessionId: sessionId), isShowing(pageId: sessionId),
               let container, let page,
               page.isBound(to: currentSession()),
               page.slotName == name else {
@@ -272,7 +285,7 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 当前显示页面的运行情况（触摸分配、加载失败、脚本报错）；该会话的页面不在前台时为 nil。
     func liveReport(sessionId: String) -> JSONValue? {
-        guard canAffectHostUI(sessionId: sessionId), isShowing(pageId: sessionId),
+        guard hasVisibleSessionContent(sessionId: sessionId), isShowing(pageId: sessionId),
               let page, page.isBound(to: currentSession()) else {
             return nil
         }
@@ -286,7 +299,7 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 诊断还必须匹配 Session 实例，避免不同 agent 恰巧使用同一个 id 时串数据。
     func liveReport(session: AISession) -> JSONValue? {
-        guard canAffectHostUI(session: session) else {
+        guard hasVisibleSessionContent(session: session) else {
             return nil
         }
         return liveReport(sessionId: session.id)
@@ -378,7 +391,7 @@ public final class AgentWorkspaceUI: NSObject {
     }
 
     /// App active 状态变了（对话界面统一观察后转过来）：失活暂停交互，恢复时对齐会话的最新数据。
-    func applicationActivityDidChange() {
+    func activityDidChange() {
         render()
     }
 
@@ -416,7 +429,7 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 让界面和数据对齐：显示当前会话的工作区（如果它要显示）。
     @discardableResult
-    private func render(requestedBy request: ForegroundSessionBinding? = nil) -> Bool {
+    private func render(requestedBy request: SessionUIOperationBinding? = nil) -> Bool {
         guard !isTornDown, !isRendering else {
             return false
         }
@@ -444,7 +457,7 @@ public final class AgentWorkspaceUI: NSObject {
             }
             return false
         }
-        guard binding.isApplicationActive, UIApplication.shared.applicationState == .active else {
+        guard binding.isReadyForUI, UIApplication.shared.applicationState == .active else {
             if let mounted = container?.currentChild, mounted.isBound(to: session) {
                 mounted.suspendInteraction()
             } else {
@@ -465,7 +478,7 @@ public final class AgentWorkspaceUI: NSObject {
         chatViewController?.workspaceExpansionDidChange()
     }
 
-    private func show(session: AISession, requestedBy request: ForegroundSessionBinding?) -> Bool {
+    private func show(session: AISession, requestedBy request: SessionUIOperationBinding?) -> Bool {
         let container = makeContainerIfNeeded()
         let page = makePageIfNeeded()
         guard container.attach(to: chatViewController) else {
@@ -494,7 +507,7 @@ public final class AgentWorkspaceUI: NSObject {
         return true
     }
 
-    func showForBrowsing(_ binding: ForegroundSessionBinding) throws {
+    func showForBrowsing(_ binding: SessionUIOperationBinding) throws {
         let session = binding.session
         guard isEnabled else {
             throw AppAgentViewSwitchError.unavailable
@@ -612,17 +625,21 @@ public final class AgentWorkspaceUI: NSObject {
     /// 宿主受理了会打开页面的动作，给原生页面让出工作区和对话界面。
     @discardableResult
     public func revealHostInterface(for session: AISession) -> Bool {
-        guard canAffectHostUI(session: session), let controller = chatViewController else {
+        guard hasVisibleSessionContent(session: session), let controller = chatViewController,
+              let binding = SessionUIOperationBinding.capture(session), binding.isCurrent, !Task.isCancelled else {
             Logger.info("HostUIHandoff", "handoff skipped outside requesting foreground session")
             return false
         }
         session.setWorkspaceVisibilityPreference(false)
         AIAgentTurnRecord.$executingRunID.withValue(nil) {
-            collapseFromPage()
+            _ = try? session.updateWorkspace { $0.isShown = false }
         }
-        controller.viewIfLoaded?.endEditing(true)
-        controller.applySessionChatPanel(.collapsed, animated: false)
         session.setChatPanel(.collapsed)
+        render(requestedBy: binding)
+        guard binding.isCurrent, !Task.isCancelled else { return false }
+        controller.viewIfLoaded?.endEditing(true)
+        guard binding.isCurrent, !Task.isCancelled else { return false }
+        controller.applySessionChatPanel(.collapsed, animated: false)
         Logger.info("HostUIHandoff", "workspace hidden and chat collapsed")
         return true
     }
@@ -655,7 +672,7 @@ public final class AgentWorkspaceUI: NSObject {
 
     func togglePresentation(for message: ChatMessage) {
         let state = buttonState(for: message)
-        guard state.enabled, let session = currentSession(), canAffectHostUI(session: session),
+        guard state.enabled, let session = currentSession(), hasVisibleSessionContent(session: session),
               let turnID = message.turnID, let runID = message.workspaceRunID,
               session.toggleWorkspacePresentation(turnID: turnID, runID: runID, isSelected: state.selected) else {
             return

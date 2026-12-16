@@ -75,8 +75,9 @@ final class HostToolsTests: XCTestCase {
     }
 
     private func makeEntryTool(provider: QueuedEntryProvider) -> AppOpenEntryTool {
-        let id = UUID()
-        return AppOpenEntryTool(provider: provider, foregroundBindingID: { _ in id })
+        AppOpenEntryTool(provider: provider, captureBinding: { session in
+            SessionUIOperationBinding(session: session) { .ready }
+        })
     }
 
     @MainActor

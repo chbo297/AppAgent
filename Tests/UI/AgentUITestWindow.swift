@@ -7,6 +7,15 @@ import UIKit
 @MainActor
 final class AgentUITestWindow: AgentUIWindow {
     var isHidden = true
+    let sceneIdentifier: String? = UUID().uuidString
+    var sceneActivationState: UIScene.ActivationState = .foregroundActive {
+        didSet {
+            let name = sceneActivationState == .foregroundActive
+                ? UIScene.didActivateNotification : UIScene.willDeactivateNotification
+            NotificationCenter.default.post(name: name, object: sceneActivitySource)
+        }
+    }
+    let sceneActivitySource: AnyObject? = NSObject()
     var rootViewController: UIViewController? {
         didSet {
             rootViewController?.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)

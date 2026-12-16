@@ -9,7 +9,7 @@ import Foundation
 ///
 /// Thin wrapper over `AppActionProvider`. The agent can trigger pre-registered
 /// operations like "add_to_cart", "toggle_favorite", "submit_order", etc.
-public struct AppActionTool: ToolProtocol {
+public struct AppActionTool: ToolProtocol, SessionUIBoundTool {
     public let name = "app_action"
     public let description = """
         Execute a business action within the app. \
@@ -39,6 +39,10 @@ public struct AppActionTool: ToolProtocol {
         self.provider = provider
     }
 
+    public func usesSessionUI(arguments: [String: JSONValue]) -> Bool {
+        arguments["action"]?.stringValue?.isEmpty == false
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         // No action → list available actions
         guard let actionName = arguments["action"]?.stringValue, !actionName.isEmpty else {
@@ -60,19 +64,19 @@ public struct AppActionTool: ToolProtocol {
         }
 
         try Task.checkCancellation()
-        let binding = ForegroundSessionBinding(session: session)
+        let binding = await SessionUIOperationBinding.originating(for: self, session: session)
+        try await ToolExecutionAccess.authorizePreparation(self, arguments: arguments, session: session)
         let params = arguments["parameters"]?.objectValue ?? [:]
-        switch try await provider.prepareAction(action: actionName, parameters: params, session: session) {
+        let execution = try await provider.prepareAction(
+            action: actionName, parameters: params, session: session, sceneIdentifier: binding?.sceneIdentifier
+        )
+        try Task.checkCancellation()
+        switch execution {
         case .completed(let output):
             return output
         case .updateUI(let update):
-            return try await MainActor.run {
-                try Task.checkCancellation()
-                guard binding?.isCurrent == true else {
-                    return .error("not_foreground: UI step skipped. Data work may already have completed. Do not retry automatically.")
-                }
-                return try update()
-            }
+            return try await binding?.commit(self, arguments: arguments, perform: update)
+                ?? .error("not_foreground: UI step skipped. Data work may already have completed. Do not retry automatically.")
         }
     }
 }

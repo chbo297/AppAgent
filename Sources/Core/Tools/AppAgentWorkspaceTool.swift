@@ -47,7 +47,7 @@ public enum AppAgentViewSwitchError: String, Error, Sendable {
     case unavailable
 }
 
-public struct AppAgentWorkspaceTool: ToolProtocol {
+public struct AppAgentWorkspaceTool: ToolProtocol, SessionUIBoundTool {
     public let name = "workspace"
     public let description: String
     public let usageGuide: String?
@@ -192,14 +192,19 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
         }
     }
 
+    public func usesSessionUI(arguments: [String: JSONValue]) -> Bool {
+        guard arguments["trigger"]?.stringValue == "now", let op = arguments["op"]?.stringValue else { return false }
+        return ["switch_view", "write", "show"].contains(op)
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let op = arguments["op"]?.stringValue ?? ""
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
         }
         let revealLayout = (op == "write" || op == "show") && arguments["trigger"]?.stringValue == "now"
-        let binding = revealLayout || (op == "switch_view" && arguments["trigger"]?.stringValue == "now")
-            ? ForegroundSessionBinding(session: session) : nil
+        let binding = usesSessionUI(arguments: arguments)
+            ? await SessionUIOperationBinding.originating(for: self, session: session) : nil
         if op == "verify" {
             guard let steps = arguments["steps"]?.arrayValue, (1...8).contains(steps.count),
                   let data = try? JSONEncoder().encode(steps), data.count <= 8192 else {
@@ -228,7 +233,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                 }
                 return .text("View display button attached to this reply")
             case "now":
-                if let error = await switchForegroundView(target, binding: binding) {
+                if let error = try await switchForegroundView(target, binding: binding, arguments: arguments) {
                     return .error(error)
                 }
                 if target == .workspace {
@@ -263,7 +268,7 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                 }
                 if revealLayout {
                     // 写入成功与前台切换是两个结果；后台会话保留已提交的文件。
-                    previewError = await switchForegroundView(.workspace, binding: binding)
+                    previewError = try await switchForegroundView(.workspace, binding: binding, arguments: arguments)
                 }
                 // 文件和状态提交即完成。WebView 在通知后异步加载，此刻的诊断可能属于上一个文档。
                 if op != "show" && op != "hide" {
@@ -272,6 +277,8 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                     return .json(Self.overview(revealLayout ? session.workspace : updated, onScreen: onScreen,
                                                chatExpanded: binding?.isChatPanelExpanded, deliversPresentation: deliversPresentation, previewError: previewError))
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 return .error(error.localizedDescription)
             }
@@ -284,17 +291,20 @@ public struct AppAgentWorkspaceTool: ToolProtocol {
                                    previewError: previewError, live: live))
     }
 
-    @MainActor
     private func switchForegroundView(
-        _ target: AppAgentViewTarget, binding: ForegroundSessionBinding?
-    ) -> String? {
+        _ target: AppAgentViewTarget, binding: SessionUIOperationBinding?, arguments: [String: JSONValue]
+    ) async throws -> String? {
         do {
             try Task.checkCancellation()
-            guard let binding, binding.isCurrent, let switchView = Self.switchView else {
-                return AppAgentViewSwitchError.notForeground.rawValue
+            guard let binding else { return AppAgentViewSwitchError.notForeground.rawValue }
+            let switched = try await binding.commit(self, arguments: arguments) {
+                guard let switchView = Self.switchView else { return false }
+                try switchView(target, binding.session)
+                return true
             }
-            try switchView(target, binding.session)
-            return nil
+            return switched == true ? nil : AppAgentViewSwitchError.notForeground.rawValue
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as AppAgentViewSwitchError {
             return error.rawValue
         } catch {

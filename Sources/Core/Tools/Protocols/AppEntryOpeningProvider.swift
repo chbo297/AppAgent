@@ -33,9 +33,22 @@ public protocol AppEntryOpeningProvider: Sendable {
     func prepareEntry(
         entryKey: String, parameters: [String: JSONValue], session: AISession
     ) async throws -> AppEntryNavigation
+
+    /// Multi-scene hosts should capture this scene as the navigation target. The SDK waits
+    /// for that same scene to become active before invoking the returned closure. A nil
+    /// identifier means the request has no scene target.
+    func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppEntryNavigation
 }
 
 extension AppEntryOpeningProvider {
+    public func prepareEntry(
+        entryKey: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppEntryNavigation {
+        try await prepareEntry(entryKey: entryKey, parameters: parameters, session: session)
+    }
+
     public func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation? {
         nil
     }

@@ -28,12 +28,32 @@ class AppAgentViewController: UIViewController {
         return uiOwner.isVisible && AgentUI.foreground === uiOwner
     }
 
+    // Never cache the session's contents here. One dirty bit is enough to rebuild
+    // the bound conversation after a burst of inactive updates.
+    private var needsSessionRefresh = false
+
+    var canRenderSession: Bool {
+        guard uiOwner != nil else { return allowsUIUpdates }
+        return allowsUIUpdates && isApplicationActive && isSceneActive
+    }
+
+    func deferSessionRefreshIfNeeded() -> Bool {
+        if canRenderSession { return false }
+        needsSessionRefresh = true
+        return true
+    }
+
     var canShowDecisionCard: Bool {
         allowsUIUpdates && !chatPanelContainer.isHidden && (uiOwner == nil || !inputBar.isCollapsed)
     }
 
     /// App 处于 active。界面层四个绑定状态之一（见 `uiBinding`），由这里统一观察，工作区不再另记一份。
     private(set) var isApplicationActive = UIApplication.shared.applicationState == .active
+    private var sceneIsDeactivating = false
+
+    var isSceneActive: Bool {
+        !sceneIsDeactivating && (uiOwner.map { $0.window.sceneActivationState == .foregroundActive } ?? true)
+    }
 
     override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
         super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
@@ -53,16 +73,59 @@ class AppAgentViewController: UIViewController {
                            name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
+    func observeSceneActivity(of window: any AgentUIWindow) {
+        guard let scene = window.sceneActivitySource else { return }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(sceneWillDeactivate),
+                           name: UIScene.willDeactivateNotification, object: scene)
+        center.addObserver(self, selector: #selector(sceneDidActivate),
+                           name: UIScene.didActivateNotification, object: scene)
+        center.addObserver(self, selector: #selector(sceneDidDisconnect),
+                           name: UIScene.didDisconnectNotification, object: scene)
+    }
+
+    @objc private func sceneWillDeactivate() {
+        sceneIsDeactivating = true
+        activityDidChange()
+    }
+
+    @objc private func sceneDidActivate() {
+        sceneIsDeactivating = false
+        activityDidChange()
+    }
+
+    @objc private func sceneDidDisconnect() {
+        sceneIsDeactivating = true
+        releaseSessionUIBinding(currentSession)
+        workspace?.activityDidChange()
+    }
+
     @objc private func applicationWillResignActive() {
         isApplicationActive = false
-        syncSessionUIBinding()
-        workspace?.applicationActivityDidChange()
+        activityDidChange()
     }
 
     @objc private func applicationDidBecomeActive() {
         isApplicationActive = true
+        activityDidChange()
+    }
+
+    private func activityDidChange() {
         syncSessionUIBinding()
-        workspace?.applicationActivityDidChange()
+        // UIKit can post an activity notification even if the last snapshot already matches.
+        currentSession?.notifyUIBindingChange()
+        workspace?.activityDidChange()
+        guard canRenderSession, let session = currentSession else { return }
+        if needsSessionRefresh {
+            needsSessionRefresh = false
+            applySessionChatPanel(session.chatPanel, animated: false)
+            reloadFromSession(reason: .runningUpdate)
+            refreshInputBarRunState()
+            if session.uiState.pendingDecision == nil && !chatPanelView.decisionCard.isHidden {
+                dismissDecisionCard()
+            }
+        }
+        if chatPanelView.decisionCard.isHidden { showPendingDecisionCard(for: session.id) }
     }
 
     // MARK: - Public API
@@ -545,8 +608,17 @@ class AppAgentViewController: UIViewController {
                   agent?.sessionManager.isActive(selected) == true else {
                 return false
             }
+            if ToolExecutionAccess.uiInvocation != nil, Thread.isMainThread {
+                return MainActor.assumeIsolated {
+                    guard validity.wrappedValue, let self, self.canRenderSession,
+                          self.agent?.session(id: sessionId) === selected else { return false }
+                    self.switchSession(to: sessionId)
+                    return self.currentSession === selected
+                }
+            }
             Task { @MainActor [weak self] in
-                guard validity.wrappedValue, let self, self.allowsUIUpdates else {
+                guard validity.wrappedValue, let self, self.canRenderSession,
+                      self.agent?.session(id: sessionId) === selected else {
                     return
                 }
                 self.switchSession(to: sessionId)

@@ -22,14 +22,14 @@ extension AppAgentViewController {
         currentUIState(reason: .layout, animation: .immediate)
     }
 
-    /// 当前会话此刻和这套界面的绑定状态，按实况现算。四个状态的唯一来源：界面显示、对话面板展开、
-    /// 工作区展开、App active。`syncSessionUIBinding()` 把它写进绑定的会话（`AISession.uiBinding`）。
+    /// 当前会话此刻和这套界面的绑定状态，按实况现算界面显隐、对话面板与工作区展开、App 和窗口场景的活动状态。`syncSessionUIBinding()` 把它写进绑定的会话（`AISession.uiBinding`）。
     var uiBinding: SessionUIBinding {
         SessionUIBinding(
             isUIVisible: isUIVisible,
             isChatPanelExpanded: !isChatPanelCollapsed && !chatPanelContainer.isHidden,
             isWorkspaceExpanded: !isChatPanelCollapsed && workspace?.isExpanded == true,
-            isApplicationActive: isApplicationActive
+            isApplicationActive: isApplicationActive,
+            isSceneActive: isSceneActive
         )
     }
 

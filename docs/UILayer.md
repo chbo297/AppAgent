@@ -91,6 +91,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **过程区归属「当前 turn 的 assistant 气泡」，不是最后一行**：本轮还没吐正文时列表末尾是刚插入的用户气泡，写上去过程区就挂到蓝色气泡上了。`applyActivity` 同时匹配 `.assistant` 与当前 `turnRecord.turnID`，终局已记录时拒绝迟到的实时事件；列表侧是按 id 定位的 `updateActivity(_:expanded:messageID:)`，`ChatMessageCell.configure` 也要判 `role == .assistant` 才显示过程区。**流式正文也更新 assistant 气泡**（`handleUIStateChange("streamingText")` + `updateMessage(text:status:messageID:)`），两条路径别再一个按行一个按角色。
 - **展开态记在 turnID 上**：`ChatMessage.id` 每次组装都是新 UUID，所以「用户点开了哪一轮」存在 VC 的 `expandedActivityTurnIDs`，再通过 `assemble(expandedTurnIDs:)` 生效；列表点击用 `listView.onActivityToggled` 回传。换会话时清空。
 - **每轮结束的重建不许把人拽回底部**：`listView.setMessages(_:forceScrollToBottom:)` 默认只在「本来就贴着底」时滚；只有换会话 / 首次装载 / 灌样例对话传 `true`。
+- **失活时合并会话刷新**。Session 继续写入消息、过程和面板档位，VC 暂停运行通知、延时过程刷新和流收尾引起的展示更新。恢复时从当前会话快照刷新一次，保留阅读位置。决策请求仍归原会话。
 - **流消费 Task 必须认会话**：`sendMessage` 先 `currentStreamTask?.cancel()`，Task 内每个事件前 `guard !Task.isCancelled, currentSessionId == boundSessionId`，流断掉后的补收尾也过同一道闸——否则切走再切回来时旧 Task 会把上一个会话的时间线写到新列表上。
 - **工具失败只看 `ToolCallResult.isError`**，不嗅 `Error:` 前缀：那串文案是给模型看的，工具正常返回的正文（比如读出来的日志）也可能这么开头。
 - **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，运行中标题显示模型轮数与当前动作。等待模型时用本次请求的起始时间按秒更新，已结束的标题不显示耗时和轮数。

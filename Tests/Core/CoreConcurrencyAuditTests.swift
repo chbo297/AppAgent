@@ -24,6 +24,48 @@ final class CoreConcurrencyAuditTests: XCTestCase {
         XCTAssertEqual(wrapped.causedByToolCallId, original.causedByToolCallId)
     }
 
+    @MainActor
+    func testExpiredBackgroundGrantPausesUntilForegroundAndIgnoresOldExpiry() async {
+        let wake = Notification.Name(UUID().uuidString)
+        let background = Locked(wrappedValue: true)
+        let expire = Locked<(@Sendable () -> Void)?>(wrappedValue: nil)
+        let ends = Locked(wrappedValue: 0)
+        BackgroundActivity.installExpiring { _, unavailable in
+            expire.wrappedValue = unavailable
+            return { ends.mutate { $0 += 1 } }
+        }
+        defer { BackgroundActivity.install(nil) }
+        let pauses = Locked(wrappedValue: 0)
+        let run = BackgroundActivity.Run { pauses.mutate { $0 += 1 } }
+        defer { run.release() }
+        await run.waitIfNeeded(while: { background.wrappedValue }, wakeOn: wake)
+        XCTAssertTrue(run.hasGrant)
+        let first = expire.wrappedValue
+        first?()
+        let pending = Task {
+            await run.waitIfNeeded(while: { background.wrappedValue }, wakeOn: wake)
+        }
+        for _ in 0..<100 where pauses.wrappedValue == 0 { await Task.yield() }
+        XCTAssertEqual(ends.wrappedValue, 1)
+        XCTAssertFalse(run.hasGrant)
+        background.wrappedValue = false
+        NotificationCenter.default.post(name: wake, object: nil)
+        await pending.value
+        first?()
+        XCTAssertTrue(run.hasGrant)
+        background.wrappedValue = true
+        expire.wrappedValue?()
+        let cancelled = Task {
+            await run.waitIfNeeded(while: { background.wrappedValue }, wakeOn: wake)
+        }
+        for _ in 0..<100 where pauses.wrappedValue == 1 { await Task.yield() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(pauses.wrappedValue, 2)
+        XCTAssertEqual(ends.wrappedValue, 2)
+        XCTAssertFalse(run.hasGrant)
+    }
+
     func testSupersededBeforePreparationReportsCancellation() async {
         let firstEntered = expectation(description: "First run has not prepared")
         let firstGate = DispatchSemaphore(value: 0)

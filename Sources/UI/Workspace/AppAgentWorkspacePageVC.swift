@@ -818,7 +818,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let session else {
             return false
         }
-        return isBound(to: session) && workspace?.isEnabled == true && workspace?.canAffectHostUI(session: session) == true
+        return isBound(to: session) && workspace?.isEnabled == true && workspace?.hasVisibleSessionContent(session: session) == true
     }
 
     private var boundDescriptor: AppAgentWorkspaceSlot? {

@@ -158,6 +158,9 @@ public final class AISession: @unchecked Sendable {
     @Locked
     var uiBindingRecord: SessionUIBindingRecord? = nil
 
+    // Independent tools share a FIFO only while committing UI to this session.
+    let uiSubmissions = ConcurrencyLimiter(limit: 1)
+
     /// 界面数据（面板档位、工作区）已有一次合并保存在排队。只在内存里，见 `AISession+Workspace`。
     @Locked
     var interfaceSavePending = false

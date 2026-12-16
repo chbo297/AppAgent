@@ -182,6 +182,7 @@ public final class AgentUI {
         self.workspace = AgentWorkspaceUI(chatViewController: controller)
         controller.isManagedByAgentUI = true
         controller.uiOwner = self
+        controller.observeSceneActivity(of: window)
         controller.startsInputBarCollapsed = displayState == .collapsed
         controller.agent = agent
         window.configureForAgentUI()
@@ -217,7 +218,7 @@ public final class AgentUI {
 
     /// 切换当前会话的查看目标；原对话档位由会话继续持有。
     public func switchView(to target: AppAgentViewTarget, for session: AISession, animated: Bool = true) throws {
-        guard Self.foreground === self, let binding = ForegroundSessionBinding(session: session), binding.isCurrent,
+        guard Self.foreground === self, let binding = SessionUIOperationBinding.capture(session), binding.isCurrent,
               !Task.isCancelled else {
             throw AppAgentViewSwitchError.notForeground
         }

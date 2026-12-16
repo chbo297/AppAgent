@@ -23,7 +23,8 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// Shared budget for model requests, tool follow-ups, retries, and fallbacks.
     public var maxIterations: Int
 
-    /// Maximum duration of one tool execution. Tools waiting on the user
+    /// Maximum execution time, excluding SDK waits for scene activation or foreground.
+    /// Tools waiting on the user
     /// (`ToolProtocol.waitsForUser`) are exempt.
     public var toolTimeout: TimeInterval
 

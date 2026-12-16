@@ -135,9 +135,9 @@ func appAgentUIStateDidChange(_ state: AppAgentUIState) {
 
 All rects are in host **window** coordinates. State is de-duplicated by geometry, so the same picture is never reported twice. `ui.state` gives the same snapshot on demand.
 
-The visibility flags report window visibility, the ball state and effective workspace visibility. The workspace is off screen when the agent is collapsed. The bound session carries the same states plus app activity as
-`session.uiBinding: SessionUIBinding?` (nil = not bound); `isForeground` is true when either the chat panel or the workspace is
-actually visible. See [Workspace](Workspace.md) «会话与界面的状态».
+The visibility flags report window visibility, the ball state and effective workspace visibility. The workspace is off screen when the agent is collapsed. The bound session exposes app and window scene activity through
+`session.uiBinding: SessionUIBinding?` (nil = unbound). `isForeground` reports whether the chat panel or workspace is actually visible.
+Host preflight can check `ui.workspace.hasHostUIBinding(sessionId:)` while the scene is inactive. A host committing UI directly can check `canAffectHostUI(sessionId:)` in the same main-actor segment. For tools with asynchronous preparation use [SessionUIBoundTool](ToolSafety.md) to retain the original binding through submission.
 
 ## Interface orientation
 

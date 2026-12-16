@@ -9,7 +9,7 @@ import Foundation
 ///
 /// Thin wrapper over `AppEntryOpeningProvider` — the host app provides the actual
 /// entry catalog and opening logic.
-public struct AppOpenEntryTool: ToolProtocol {
+public struct AppOpenEntryTool: ToolProtocol, SessionUIBoundTool {
     public let name = "open_entry"
     public let description = """
         Open a product entry within the app. An entry may open one page or start a \
@@ -32,15 +32,17 @@ public struct AppOpenEntryTool: ToolProtocol {
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
     private let provider: any AppEntryOpeningProvider
-    private let foregroundBindingID: @MainActor @Sendable (AISession) -> UUID?
+    private let bindingOverride: (@MainActor @Sendable (AISession) -> SessionUIOperationBinding?)?
 
     public init(provider: any AppEntryOpeningProvider) {
-        self.init(provider: provider, foregroundBindingID: ForegroundSessionBinding.currentID)
+        self.provider = provider
+        self.bindingOverride = nil
     }
 
-    init(provider: any AppEntryOpeningProvider, foregroundBindingID: @escaping @MainActor @Sendable (AISession) -> UUID?) {
+    init(provider: any AppEntryOpeningProvider,
+         captureBinding: @escaping @MainActor @Sendable (AISession) -> SessionUIOperationBinding?) {
         self.provider = provider
-        self.foregroundBindingID = foregroundBindingID
+        self.bindingOverride = captureBinding
     }
 
     public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
@@ -55,6 +57,10 @@ public struct AppOpenEntryTool: ToolProtocol {
             return nil
         }
         return arguments
+    }
+
+    public func usesSessionUI(arguments: [String: JSONValue]) -> Bool {
+        arguments["entryKey"]?.stringValue?.isEmpty == false
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
@@ -86,36 +92,44 @@ public struct AppOpenEntryTool: ToolProtocol {
         }
 
         try Task.checkCancellation()
-        let bindingID = await MainActor.run { foregroundBindingID(session) }
-        try Task.checkCancellation()
+        let binding: SessionUIOperationBinding?
+        if let bindingOverride {
+            binding = await bindingOverride(session)
+        } else {
+            binding = await SessionUIOperationBinding.originating(for: self, session: session)
+        }
+        try await ToolExecutionAccess.authorizePreparation(self, arguments: arguments, session: session)
         let params = arguments["parameters"]?.objectValue ?? [:]
-        let navigate = try await provider.prepareEntry(entryKey: entryKey, parameters: params, session: session)
-        return try await MainActor.run {
-            try Task.checkCancellation()
-            guard let bindingID, foregroundBindingID(session) == bindingID else {
-                return .json(.object([
-                    "success": .bool(false),
-                    "submitted": .bool(false),
-                    "completion": .string("skipped"),
-                    "code": .string("not_foreground"),
-                    "entry_key": .string(entryKey),
-                    "message": .string("Navigation skipped because the requesting session no longer has the foreground binding for this request. No jump was queued.")
-                ]))
-            }
+        let navigate = try await provider.prepareEntry(
+            entryKey: entryKey, parameters: params, session: session, sceneIdentifier: binding?.sceneIdentifier
+        )
+        try Task.checkCancellation()
+        let submitted = try await binding?.commit(self, arguments: arguments) {
             try navigate()
             #if canImport(UIKit)
-            if !Task.isCancelled, foregroundBindingID(session) == bindingID {
+            if !Task.isCancelled, binding?.isCurrent == true {
                 _ = AgentUI.foreground?.workspace.revealHostInterface(for: session)
             }
             #endif
+            return true
+        } ?? false
+        if !submitted {
             return .json(.object([
-                "success": .bool(true),
-                "submitted": .bool(true),
-                "completion": .string("unconfirmed"),
+                "success": .bool(false),
+                "submitted": .bool(false),
+                "completion": .string("skipped"),
+                "code": .string("not_foreground"),
                 "entry_key": .string(entryKey),
-                "message": .string("Product entry request submitted for '\(entryKey)'; presentation and flow completion are unconfirmed.")
+                "message": .string("Navigation skipped because the requesting session lost or did not have an eligible UI binding. No jump was queued.")
             ]))
         }
+        return .json(.object([
+            "success": .bool(true),
+            "submitted": .bool(true),
+            "completion": .string("unconfirmed"),
+            "entry_key": .string(entryKey),
+            "message": .string("Product entry request submitted for '\(entryKey)'; presentation and flow completion are unconfirmed.")
+        ]))
     }
 
 }

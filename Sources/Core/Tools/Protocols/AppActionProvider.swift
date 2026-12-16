@@ -27,6 +27,20 @@ public protocol AppActionProvider: Sendable {
     func prepareAction(
         action: String, parameters: [String: JSONValue], session: AISession
     ) async throws -> AppActionExecution
+
+    /// Multi-scene hosts should capture this scene as the target of any returned UI closure.
+    /// The identifier may be nil for data-only requests with no bound scene.
+    func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppActionExecution
+}
+
+extension AppActionProvider {
+    public func prepareAction(
+        action: String, parameters: [String: JSONValue], session: AISession, sceneIdentifier: String?
+    ) async throws -> AppActionExecution {
+        try await prepareAction(action: action, parameters: parameters, session: session)
+    }
 }
 
 /// Describes an executable action within the host app.

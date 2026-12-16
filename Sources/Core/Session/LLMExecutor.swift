@@ -130,10 +130,11 @@ public final class LLMExecutor: @unchecked Sendable {
                 return
             }
 
-            // 整轮都在后台执行断言的保护下跑：切到后台再回来这种常见操作不该把这一轮打断。
-            // 这条 defer 注册得最早，所以 LIFO 下它最后执行 —— 断言在收尾全部做完之后才释放。
-            let endBackgroundAssertion = BackgroundActivity.begin("AppAgent run")
-            defer { endBackgroundAssertion() }
+            let background = BackgroundActivity.Run { [weak self] in
+                guard let self, let session = self.session, self.isActiveRun(runID) else { return }
+                self.persistTurnState(session: session, force: true)
+            }
+            defer { background.release() }
 
             // 这一轮所有状态写入的唯一出口。依赖用闭包注入，journal 不认识 executor。
             let journal = TurnJournal(
@@ -186,6 +187,8 @@ public final class LLMExecutor: @unchecked Sendable {
                 Logger.info("LLMExecutor", "run(app): sessionId=\(session.id), trigger=\(trigger ?? "-"), chars=\(text.count), messageCount=\(session.messages.count)")
             }
             journal.openTurn(turnID: turnID)
+            await background.checkpoint()
+            guard !Task.isCancelled else { journal.failed(AIAgentError.cancelled); return }
 
             let hasHostContextHistory = session.messages.contains { message in
                 message.messageType == .hostState || message.messageType == .hostStateChange
@@ -230,18 +233,20 @@ public final class LLMExecutor: @unchecked Sendable {
                     }
                     await TurnSkillSelection.$current.withValue(selection) {
                         await AIAgentTurnRecord.$executingRunID.withValue(runID) {
-                            await self.runLoop(
-                                runID: runID,
-                                turnID: turnID,
-                                initialMessages: session.messages,
-                                model: model,
-                                modelSelectionGeneration: modelSelection.generation,
-                                maxIterations: maxIter,
-                                session: session,
-                                agent: agent,
-                                journal: journal,
-                                continuation: outputContinuation
-                            )
+                            await BackgroundActivity.$current.withValue(background) {
+                                await self.runLoop(
+                                    runID: runID,
+                                    turnID: turnID,
+                                    initialMessages: session.messages,
+                                    model: model,
+                                    modelSelectionGeneration: modelSelection.generation,
+                                    maxIterations: maxIter,
+                                    session: session,
+                                    agent: agent,
+                                    journal: journal,
+                                    continuation: outputContinuation
+                                )
+                            }
                         }
                     }
                 }
@@ -531,6 +536,8 @@ public final class LLMExecutor: @unchecked Sendable {
         guard !Task.isCancelled else {
             return false
         }
+        await BackgroundActivity.current?.checkpoint()
+        guard !Task.isCancelled else { return false }
         let provider = model.provider
         let timeout = min(max(provider.requestTimeout, 1), 20)
         do {
@@ -797,7 +804,7 @@ public final class LLMExecutor: @unchecked Sendable {
         var round = 0
         var retryingTransport = false
         while state.iteration < maxIterations {
-            // Check cancellation
+            await BackgroundActivity.current?.checkpoint()
             guard !Task.isCancelled else {
                 let error = AIAgentError.cancelled
                 Logger.info("LLMExecutor", "cancelled at iteration \(state.iteration)")
@@ -929,6 +936,7 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             state.forceFullHostStateNextRequest = false
 
+            await BackgroundActivity.current?.checkpoint()
             // Host reads may also finish after cancellation or run replacement.
             guard self.isActiveRun(runID), !Task.isCancelled else {
                 await discardPreparedHostContext(preparedHostContext)
@@ -1003,7 +1011,7 @@ public final class LLMExecutor: @unchecked Sendable {
 
             do {
                 for try await event in stream {
-                    try Task.checkCancellation()
+                    try await BackgroundActivity.checkpoint()
                     switch event {
                     case .textDelta(let delta):
                         assistantText += delta
@@ -1476,11 +1484,14 @@ public final class LLMExecutor: @unchecked Sendable {
 
         if !executableCalls.isEmpty {
             let toolTimeout = session.executionPolicy.toolTimeoutNanoseconds
+            // Freeze the original owner for the whole batch, including calls not yet started.
+            let uiCalls = Set(executableCalls.filter { Self.usesUI($0, session: session) }.map(\.id))
+            let binding = uiCalls.isEmpty ? nil : await SessionUIOperationBinding.capture(session)
             var concurrentCalls: [AIAgentMessage.ToolCall] = []
             var serialCalls: [AIAgentMessage.ToolCall] = []
             for call in executableCalls {
                 let level = session.tool(named: call.name)?.safetyLevel(for: call.arguments) ?? .safe
-                if level == .safe { concurrentCalls.append(call) } else { serialCalls.append(call) }
+                if level == .safe && !uiCalls.contains(call.id) { concurrentCalls.append(call) } else { serialCalls.append(call) }
             }
             if !serialCalls.isEmpty {
                 Logger.info("LLMExecutor",
@@ -1518,12 +1529,16 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
             }
 
+            var priorUIFailed = false
             for call in serialCalls {
+                let usesUI = uiCalls.contains(call.id)
                 let result = await Self.executeSingleTool(
-                    call: call,
-                    session: session,
-                    toolTimeout: toolTimeout
+                    call: call, session: session, toolTimeout: toolTimeout,
+                    uiPlan: usesUI ? UIPlan(binding: binding, blocked: priorUIFailed) : nil
                 )
+                if usesUI, case .toolResult(let outcome) = result.1, outcome.isError {
+                    priorUIFailed = true
+                }
                 executionResults[result.0] = (result.1, result.2)
                 if let event = result.2 {
                     recordToolEvent(event, journal: journal)
@@ -1577,9 +1592,9 @@ public final class LLMExecutor: @unchecked Sendable {
     private static func executeSingleTool(
         call: AIAgentMessage.ToolCall,
         session: AISession,
-        toolTimeout: UInt64
+        toolTimeout: UInt64, uiPlan: UIPlan? = nil
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
-        let outcome = await runSingleTool(call: call, session: session, toolTimeout: toolTimeout)
+        let outcome = await runSingleTool(call: call, session: session, toolTimeout: toolTimeout, uiPlan: uiPlan)
         guard let guide = session.tool(named: call.name)?.usageGuide,
               case .toolResult(let result) = outcome.1,
               session.claimToolGuide(call.name) else {
@@ -1603,31 +1618,49 @@ public final class LLMExecutor: @unchecked Sendable {
     /// A user tap uses the same permission, preflight and timeout path as the
     /// original call. It does not append model messages or open a new turn.
     static func performChatAction(_ action: ChatAction, session: AISession) async -> String? {
+        let call = AIAgentMessage.ToolCall(id: UUID().uuidString, name: action.toolName,
+                                           arguments: action.arguments)
+        let binding = await SessionUIOperationBinding.capture(session)
         let offered = await session.executor.availableTools(session: session)
+        let plan = usesUI(call, session: session) ? UIPlan(binding: binding, blocked: false) : nil
         guard offered.contains(where: { tool in
             tool.name == action.toolName
         }), action.isAvailable(in: session) else {
             return "此入口已不可用"
         }
-        let call = AIAgentMessage.ToolCall(id: UUID().uuidString, name: action.toolName,
-                                           arguments: action.arguments)
         let (_, content, _) = await runSingleTool(call: call, session: session,
-                                                  toolTimeout: session.executionPolicy.toolTimeoutNanoseconds)
+                                                  toolTimeout: session.executionPolicy.toolTimeoutNanoseconds, uiPlan: plan)
         if case .toolResult(let result) = content, result.isError {
             return result.content
         }
         return nil
     }
 
+    private struct UIPlan: Sendable {
+        let binding: SessionUIOperationBinding?
+        let blocked: Bool
+    }
+
+    private static func usesUI(_ call: AIAgentMessage.ToolCall, session: AISession) -> Bool {
+        guard let tool = session.tool(named: call.name) else { return false }
+        let base = (tool as? HostTool)?.base ?? tool
+        return (base as? any SessionUIBoundTool)?.usesSessionUI(arguments: executableArguments(call.arguments)) == true
+    }
+
     private static func runSingleTool(
         call: AIAgentMessage.ToolCall,
         session: AISession,
-        toolTimeout: UInt64
+        toolTimeout: UInt64, uiPlan: UIPlan?
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
         let argsDescription = describeArgumentsForLog(call.arguments)
         Logger.info("LLMExecutor", "toolExec: name=\(call.name), id=\(call.id), args={\(argsDescription)}")
 
         do {
+            await BackgroundActivity.current?.checkpoint()
+            try Task.checkCancellation()
+            if uiPlan?.blocked == true {
+                throw ToolExecutionAccess.Rejection(reason: "An earlier UI step failed. Recheck the current page before continuing.")
+            }
             guard let tool = session.tool(named: call.name) else {
                 Logger.warning("LLMExecutor", "toolNotFound: name=\(call.name), id=\(call.id)")
                 let err = AIAgentError.toolNotFound(call.name)
@@ -1668,7 +1701,6 @@ public final class LLMExecutor: @unchecked Sendable {
             // 提示。它不属于工具的入参，执行前剥掉（循环检测那边也用同一份）。
             let toolArguments = Self.executableArguments(call.arguments)
             let justification = call.arguments["_why"]?.stringValue
-
             // 静态判定就能确定失败的调用，在弹授权卡之前拒掉。放在授权之前而不是执行之前是
             // 关键：否则用户会为一个不可能成功的操作点「允许」（真机实测一次 4.9 秒），
             // 而且会逐渐养成盲签的习惯。
@@ -1693,10 +1725,11 @@ public final class LLMExecutor: @unchecked Sendable {
             // 宿主登记的权限（如「修改 App 运行时」）。已授权直接放行，否则弹权限卡；
             // 权限卡已经覆盖了这次调用，下面的安全级别卡不再重复问。
             var coveredByPermission = false
+            var oneTimePermissionID: String?
             if let permission = session.requiredPermission(for: tool, arguments: toolArguments) {
-                if let rejection = await session.authorizePermission(
-                    permission, tool: call.name, detail: justification
-                ) {
+                let authorization = await session.permissionAuthorization(permission, tool: call.name, detail: justification)
+                if case .oneTime = authorization { oneTimePermissionID = permission.id }
+                if case .denied(let rejection) = authorization {
                     let err = AIAgentError.toolExecutionDenied(call.name)
                     let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
                         toolCallId: call.id, content: "Error: \(rejection)", isError: true
@@ -1761,13 +1794,23 @@ public final class LLMExecutor: @unchecked Sendable {
             // 授权通过后、执行前再验一次。等用户作答的工具（clarify、权限/选择卡片）
             // 不套超时：一直等到作答、跳过或会话被取消。
             let startTime = CFAbsoluteTimeGetCurrent()
-            let result: Tool.Output
-            if tool.waitsForUser {
-                try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
-                try requireEnabled(tool)
-                result = try await tool.execute(arguments: toolArguments, session: session)
-            } else {
-                result = try await Self.executeToolWithTimeout(
+            let invocation = uiPlan.map {
+                ToolExecutionAccess.UIInvocation(
+                    tool: tool, session: session, arguments: toolArguments, binding: $0.binding,
+                    oneTimePermissionID: oneTimePermissionID
+                )
+            }
+            defer { invocation?.active.wrappedValue = false }
+            await BackgroundActivity.current?.checkpoint()
+            try Task.checkCancellation()
+            let result = try await ToolExecutionAccess.$uiInvocation.withValue(invocation) {
+                if tool.waitsForUser {
+                    try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
+                    try await BackgroundActivity.checkpoint()
+                    try requireEnabled(tool)
+                    return try await tool.execute(arguments: toolArguments, session: session)
+                }
+                return try await Self.executeToolWithTimeout(
                     tool, arguments: toolArguments, session: session, timeout: toolTimeout
                 )
             }
@@ -1817,14 +1860,18 @@ public final class LLMExecutor: @unchecked Sendable {
         timeout: UInt64
     ) async throws -> Tool.Output {
         let race = ToolTimeoutRace()
+        let clock = ToolTimeoutClock(limit: timeout)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let work = Task {
                     do {
                         // Recheck immediately before execution.
                         try await ToolExecutionAccess.requireAllowed(tool, arguments: arguments, session: session)
-                        try requireEnabled(tool)
-                        let output = try await tool.execute(arguments: arguments, session: session)
+                        let output = try await ToolTimeoutClock.$current.withValue(clock) {
+                            try await BackgroundActivity.checkpoint()
+                            try requireEnabled(tool)
+                            return try await tool.execute(arguments: arguments, session: session)
+                        }
                         race.win {
                             continuation.resume(returning: output)
                         }
@@ -1836,7 +1883,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
                 let watchdog = Task {
                     do {
-                        try await Task.sleep(nanoseconds: timeout)
+                        try await clock.waitForTimeout()
                     } catch {
                         // 整个 run 被取消：立刻收尾，不拖到超时点。
                         race.win {

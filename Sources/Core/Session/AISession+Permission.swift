@@ -63,34 +63,47 @@ extension AISession {
         )
     }
 
-    /// 已授权直接放行；否则弹权限卡。返回 nil 表示可以执行，否则是给模型的拒绝原因。
+    enum PermissionAuthorization {
+        case oneTime, granted, denied(String)
+    }
+
     func authorizePermission(
         _ permission: AppAgentPermission, tool: String, detail: String?
     ) async -> String? {
+        if case .denied(let reason) = await permissionAuthorization(permission, tool: tool, detail: detail) {
+            return reason
+        }
+        return nil
+    }
+
+    /// 保留单次授权与可撤销授权的区别，供延迟提交的界面操作复核。
+    func permissionAuthorization(
+        _ permission: AppAgentPermission, tool: String, detail: String?
+    ) async -> PermissionAuthorization {
         if permissionGrant(for: permission) != .ask {
-            return nil
+            return .granted
         }
         // 委派任务只能用父会话已有的授权，不能借子任务的目标再申请新权限。
         if decisionParent != nil {
-            return "委派任务不能申请新的「\(permission.title)」权限。请回到主会话，由用户授权后再执行。"
+            return .denied("委派任务不能申请新的「\(permission.title)」权限。请回到主会话，由用户授权后再执行。")
         }
         let outcome = await requestDecision(.permission(permission, tool: tool, detail: detail))
         switch outcome {
         case .allowOnce:
             Logger.info("AISession", "permissionAllowedOnce: \(permission.id), tool=\(tool)")
-            return nil
+            return .oneTime
         case .allowForSession:
             setPermissionGrant(.session, for: permission)
-            Logger.info("AISession", "permissionAllowedForSession: \(permission.id)")
-            return nil
+            Logger.info("AISession", "permissionAllowedForSession: \(permission.id), tool=\(tool)")
+            return .granted
         case .allowAlways:
             setPermissionGrant(.always, for: permission)
-            Logger.info("AISession", "permissionAllowedAlways: \(permission.id)")
-            return nil
+            Logger.info("AISession", "permissionAllowedAlways: \(permission.id), tool=\(tool)")
+            return .granted
         case .deny, .answer, .confirmedReminder:
             Logger.info("AISession", "permissionDenied: \(permission.id), tool=\(tool)")
-            return "用户没有授予「\(permission.title)」权限，\(tool) 未执行。不要换别的工具绕过；"
-                + "如确有需要，向用户说明原因后再请求。"
+            return .denied("用户没有授予「\(permission.title)」权限，\(tool) 未执行。不要换别的工具绕过；"
+                + "如确有需要，向用户说明原因后再请求。")
         }
     }
 

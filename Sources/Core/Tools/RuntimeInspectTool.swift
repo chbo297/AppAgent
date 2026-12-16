@@ -11,7 +11,7 @@
 
 import Foundation
 
-public struct RuntimeInspectTool: ToolProtocol {
+public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
     /// 两个工具各自负责的能力。
     public enum Facet: Sendable {
         /// 看界面与模拟用户操作。
@@ -141,7 +141,7 @@ public struct RuntimeInspectTool: ToolProtocol {
     }
 
     private let provider: RuntimeInspectProvider
-    @TaskLocal private static var activeUIAction: ForegroundSessionBinding?
+    @TaskLocal private static var activeUIAction: SessionUIOperationBinding?
 
     /// Called again at the actual UIKit operation in case a host delegate rebinds the UI synchronously.
     @MainActor
@@ -149,14 +149,16 @@ public struct RuntimeInspectTool: ToolProtocol {
         !Task.isCancelled && (activeUIAction?.isCurrent ?? true)
     }
 
-    @MainActor
     private func performUIAction(
-        _ binding: ForegroundSessionBinding?, perform: @MainActor () -> String
-    ) -> Tool.Output {
-        guard !Task.isCancelled, let binding, binding.isCurrent else {
-            return .error("not_foreground")
-        }
-        return Self.$activeUIAction.withValue(binding) { mutationOutput(perform()) }
+        _ binding: SessionUIOperationBinding?, arguments: [String: JSONValue], context: HostInspectionContext,
+        perform: @MainActor @Sendable () throws -> String
+    ) async throws -> Tool.Output {
+        guard let binding else { return .error("not_foreground") }
+        return try await binding.commit(self, arguments: arguments) {
+            guard let chain = binding.session.decisionPolicyChain() else { throw HostInspectionError.denied }
+            try HostInspectionAccess.checkBoundaries(scope: context.scope, isMutation: true, chain: chain)
+            return try Self.$activeUIAction.withValue(binding) { mutationOutput(try perform()) }
+        } ?? .error("not_foreground")
     }
 
     /// 调试工具 app_runtime_inspect：内存对象读写、反射、视图属性修改。
@@ -216,6 +218,10 @@ public struct RuntimeInspectTool: ToolProtocol {
         text.hasPrefix("OK.") ? .text(text) : .error(text)
     }
 
+    public func usesSessionUI(arguments: [String: JSONValue]) -> Bool {
+        facet == .ui && safetyLevel(for: arguments) != .safe
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let op = arguments["op"]?.stringValue ?? ""
         let owned = facet == .ui ? Self.uiOperations : Self.objectOperations
@@ -232,14 +238,24 @@ public struct RuntimeInspectTool: ToolProtocol {
             return .error("'maxDepth' must be a finite, representable integer.")
         }
         let isMutation = safetyLevel(for: arguments) != .safe
-        let uiBinding = facet == .ui && isMutation ? ForegroundSessionBinding(session: session) : nil
-        if facet == .ui && isMutation, uiBinding == nil {
+        let targetsUI = usesSessionUI(arguments: arguments)
+        let uiBinding = targetsUI ? await SessionUIOperationBinding.originating(for: self, session: session) : nil
+        if targetsUI, uiBinding == nil {
             return .error("not_foreground")
         }
-        let context = try await HostInspectionAccess.context(
+        let authorizedContext = try await HostInspectionAccess.context(
             arguments: arguments, session: session, tool: name,
             isMutation: isMutation
         ).withPerspective(facet == .ui ? .product : .implementation)
+        if let target = uiBinding?.sceneIdentifier, let authorized = authorizedContext.sceneIdentifier,
+           target != authorized {
+            throw HostInspectionError.denied
+        }
+        let context = uiBinding.map { binding in
+            HostInspectionContext(scope: authorizedContext.scope,
+                                  sceneIdentifier: binding.sceneIdentifier ?? authorizedContext.sceneIdentifier,
+                                  perspective: authorizedContext.perspective)
+        } ?? authorizedContext
         switch op {
         case "ui_hierarchy":
             // 默认只给摘要。全量在真实 app 里几十 KB，一次就能把上下文吃光，
@@ -274,21 +290,21 @@ public struct RuntimeInspectTool: ToolProtocol {
 
         case "view_activate":
             guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_activate") }
-            return await performUIAction(uiBinding) {
+            return try await performUIAction(uiBinding, arguments: arguments, context: context) {
                 provider.activateView(path: path, event: arguments["event"]?.stringValue, context: context)
             }
         case "page_navigate":
             guard let target = arguments["target"]?.stringValue else {
                 return .error("'target' is required for page_navigate (e.g. \"tab:Profile\", \"pop\", \"dismiss\")")
             }
-            return await performUIAction(uiBinding) {
+            return try await performUIAction(uiBinding, arguments: arguments, context: context) {
                 provider.navigatePage(target: target, context: context)
             }
         case "page_scroll":
             guard let direction = arguments["direction"]?.stringValue else {
                 return .error("'direction' is required for page_scroll (up / down / left / right)")
             }
-            return await performUIAction(uiBinding) {
+            return try await performUIAction(uiBinding, arguments: arguments, context: context) {
                 provider.scrollPage(path: arguments["path"]?.stringValue, direction: direction,
                                     amount: arguments["amount"]?.numberValue, context: context)
             }

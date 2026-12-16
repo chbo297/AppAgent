@@ -121,6 +121,20 @@ struct SessionLifecycleExecutor: ToolProtocol {
             guard let sid = arguments["session_id"]?.stringValue else {
                 return .error("'session_id' is required for 'switch'.")
             }
+            #if canImport(UIKit)
+            // Headless hosts can install their own activation callback. A mounted
+            // AgentUI must use the initiating session and scene, even after a rebind.
+            let mounted = await MainActor.run { AgentUI.foreground?.agent === agent }
+            if mounted || ToolExecutionAccess.uiInvocation?.binding != nil {
+                let tool = SessionTool()
+                guard let binding = await SessionUIOperationBinding.originating(for: tool, session: session) else {
+                    return .error("not_foreground")
+                }
+                return try await binding.commit(tool, arguments: arguments) {
+                    activateSession(id: sid, agent: agent)
+                } ?? .error("not_foreground")
+            }
+            #endif
             return activateSession(id: sid, agent: agent)
         case "set_model":
             guard let model = arguments["model"]?.stringValue, !model.isEmpty else {

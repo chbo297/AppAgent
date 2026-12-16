@@ -18,6 +18,9 @@ protocol AgentUIWindow: AnyObject, Sendable {
         get
         set
     }
+    var sceneIdentifier: String? { get }
+    var sceneActivationState: UIScene.ActivationState { get }
+    var sceneActivitySource: AnyObject? { get }
     func configureForAgentUI()
     func layoutIfNeeded()
 }
@@ -27,6 +30,10 @@ protocol AgentUIWindow: AnyObject, Sendable {
 ///
 /// BOUIKit 让根视图的空白区域穿透，窗口再过滤 UIKit 的全屏容器命中。
 final class AppAgentWindow: UIWindow, AgentUIWindow {
+    var sceneIdentifier: String? { windowScene?.session.persistentIdentifier }
+    var sceneActivationState: UIScene.ActivationState { windowScene?.activationState ?? .unattached }
+    var sceneActivitySource: AnyObject? { windowScene }
+
     func configureForAgentUI() {
         backgroundColor = .clear
         windowLevel = .normal + 1

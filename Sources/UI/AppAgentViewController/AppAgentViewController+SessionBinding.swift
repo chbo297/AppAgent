@@ -176,6 +176,7 @@ extension AppAgentViewController {
         forceScrollToBottom: Bool = false,
         reason: AppAgentChatReloadReason
     ) {
+        if reason == .runningUpdate && deferSessionRefreshIfNeeded() { return }
         let preservingReplyHeight = reason.preservesReplyHeight
         guard let session = currentSession else {
             lastChatContent = nil
@@ -264,6 +265,7 @@ extension AppAgentViewController {
 
     /// 把运行状态同步给输入栏：输入框为空时右侧加号↔停止按钮就靠这一条切换。
     func refreshInputBarRunState() {
+        guard !deferSessionRefreshIfNeeded() else { return }
         inputBarRunID = currentSession?.executor.activeRunID
         inputBar.setRunActive(inputBarRunID != nil)
     }
@@ -324,6 +326,7 @@ extension AppAgentViewController {
     }
 
     func handleUIStateChange(key: String) {
+        guard !deferSessionRefreshIfNeeded() else { return }
         guard let session = currentSession else { return }
         // 运行状态的每一次通知都顺手同步输入栏右侧的发送↔停止（切换本身会判等短路）。
         refreshInputBarRunState()
@@ -465,7 +468,7 @@ extension AppAgentViewController {
         }
         Logger.info("AppAgentViewController", "decisionCancelled: session=\(sessionId)")
 
-        guard wasShowing, sessionId == currentSessionId, isViewLoaded else { return }
+        guard wasShowing, sessionId == currentSessionId, isViewLoaded, !deferSessionRefreshIfNeeded() else { return }
         dismissDecisionCard()
         showPendingDecisionCard(for: sessionId)
     }
@@ -479,7 +482,7 @@ extension AppAgentViewController {
     /// 把某个会话队首的卡片贴出来。呈现不了时返回 false（不动队列，下次切回来还能再试）。
     @discardableResult
     func showPendingDecisionCard(for sessionId: String) -> Bool {
-        guard canShowDecisionCard, let pending = pendingDecisions[sessionId]?.first else {
+        guard canShowDecisionCard, canRenderSession, let pending = pendingDecisions[sessionId]?.first else {
             return false
         }
 
@@ -637,7 +640,7 @@ extension AppAgentViewController {
                 return
             }
             self.isRunActivityRefreshScheduled = false
-            guard self.allowsUIUpdates else {
+            guard self.allowsUIUpdates, !self.deferSessionRefreshIfNeeded() else {
                 return
             }
             self.lastRunActivityRefresh = ProcessInfo.processInfo.systemUptime

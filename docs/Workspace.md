@@ -43,22 +43,23 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 | Agent 整体展开 / 收球 | `AgentUI.setDisplayState`；浏览工作区可以单独让出面板 | `uiBinding.isChatPanelExpanded`、`AppAgentUIState.isInputBarCollapsed` |
 | 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；收起按钮 / 顶栏开关 / `workspace hide` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
 | App 是否 active | 系统 active / 非 active | `uiBinding.isApplicationActive` |
+| 窗口场景是否 active | 这套 AgentUI 所属的 UIWindowScene 是否为 foregroundActive | `uiBinding.isSceneActive` |
 
 推出来的结论（`SessionUIBinding`）：
 
 - App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，前台操作暂停。恢复 active 时按当前会话数据刷新。后台内存告警可以释放页面资源。
-- 对话面板可见 = 界面显示 ∧ App active ∧ 对话面板展开。
-- 工作区可见 = 界面显示 ∧ Agent 展开 ∧ App active ∧ 会话工作区展开。
-- 会话在前台 = 对话面板可见 ∨ 工作区可见。专注浏览工作区时也算前台，可以操作当前界面；
-  两者都收起、界面隐藏或 App 不 active 都不算。
+- 界面可提交操作 = 界面显示 ∧ App active ∧ 所属场景 active。收成小球也可以提交。
+- 对话面板可见 = 界面可提交操作 ∧ 对话面板展开。
+- 工作区可见 = 界面可提交操作 ∧ Agent 展开 ∧ 会话工作区展开。
+- `isForeground` 表示对话面板或工作区可见，供依赖可见内容的操作使用。
 
 与数据的关系：
 
 - 这些都是界面状态，只在内存里，不落盘；会话数据（对话、H5、插槽内容）随时照常更新，不看这些状态。
 - 对话面板的**档位**（collapsed / half / full，`AISession.chatPanel`）是会话数据，指展开时停在哪一档，和「展开 / 收起」不是一回事。
   工作区「要不要显示」（`SessionWorkspace.isShown`）也是会话数据，工作区展开状态由它和内容、功能开关推出。
-- 写入方唯一：`AppAgentViewController.uiBinding` 按实况现算四个状态，绑定、切会话、显隐、收起展开、工作区变化、
-  App active 变化时写进当前会话；切走或界面卸载时清掉。工作区 UI 不另存副本，门禁直接读这一份。
+- 写入方唯一：`AppAgentViewController.uiBinding` 按实况计算状态，绑定、切会话、显隐、收起展开、工作区变化、
+  App 或目标场景的活动状态变化时写进当前会话；切走或界面卸载时清掉。工作区 UI 不另存副本，门禁直接读这一份。
   别的界面已绑定该会话时，只有前台界面能接管。
 
 ## 安全区
@@ -70,7 +71,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 
 - 原生入口 `ui.switchView(to:for:animated:)` 操作当前 UI 绑定的会话，输入栏在小球状态也能调用。目标 `.workspace` 展示当前工作区并临时让出对话面板；`.chatPanel` 恢复会话的收起、半屏或全屏档位。两种目标下 Agent 都保持展开。
 - 每个会话共用一个工作窗口。成功回答若生成了展示，SDK 按该轮保存交付时的文件、页面状态、插槽内容和状态，并默认展示最新结果。纯文字回答沿用当前窗口。点击回复正文左下角的窗口图标可切换到该轮，再点可收起；顶栏开关控制当前展示。按钮选中表示该轮正在窗口中展示。
-- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 只在发起会话仍绑定前台时切换到 workspace 或 chatPanel，收成小球仍可切换。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可从顶栏打开保存的当前工作区。
+- 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 在原会话绑定的场景可用时切换到 workspace 或 chatPanel，收成小球仍可切换。暂时失活时等原场景恢复。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可从顶栏打开保存的当前工作区。
 - H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换，读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
 
 新建可视化答案时，模型先写包含标题、主要分区和已知内容的首屏，在同一次 `write` 上带 `trigger: now`。原生插槽就绪时也可在 `show` 上带该参数。工具先提交会话数据，再通过已有的前台切换入口展开 Workspace、临时让出对话面板。对于已经画好的框架，可直接调用 `switch_view(target: workspace, trigger: now)` 专注查看。单独调用普通 `show` 会保留聊天面板的当前状态。回执中的 `onScreen` 表示工作区已在屏幕上，`focused` 表示工作区在屏幕上且对话面板已让出。切换未成功时，回执中的 `previewError` 说明原因。首屏依赖页面状态时，在同一次 `write` 传入 `state`，页面文件和状态一起校验并提交。主会话在每批操作后用 `edit` 或 `set_state` 展示已核验的进度，用户可随时回到聊天。执行失败、取消或重启恢复中断轮次时，属于该轮且正在显示的草稿会收起，文件与页面状态仍可查看。
@@ -222,9 +223,8 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 ## 规则
 
 - **界面只跟当前会话**：渲染器只观察当前会话的数据变化；后台会话的数据变化不碰界面。
-- **门禁**：`ui.workspace.canAffectHostUI(sessionId:)`——所属 `AgentUI` 是显示中的前台 UI，该会话是它的当前会话，
-  且会话在前台（见「会话与界面的状态」：对话面板可见，或工作区可见且页面已挂上）。
-  插槽视图写操作和宿主改界面的工具都用这条；`workspace` 的数据操作只写所属会话，视图切换由 SDK 直接作用于绑定的界面。
+- **宿主预检**用 `ui.workspace.hasHostUIBinding(sessionId:)` 判断会话是否仍绑定显示中的 AgentUI。小球和暂时失活的场景均可通过这项检查。宿主同步提交界面时可在同一 MainActor 执行段内使用 `canAffectHostUI(sessionId:)` 检查即时就绪状态。两者均为瞬时判断，跨异步准备的工具用 [SessionUIBoundTool](ToolSafety.md) 保留初始绑定并复核授权。
+- **工作区实际可见性**用于页面命令、读取、截图和原生插槽，操作要求当前页面已挂载并处于前台。`workspace` 的数据操作随时写入所属会话。
 - **只显示会话的工作区**：不属于任何会话的页面（例如宿主保存的需求页）由宿主自己的页面展示，SDK 不提供借用容器的接口。
 - **每个 AgentUI 的每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(session:content:state:)`
   给哪个。App 失活时可用 `saveInteractionState()` 回存现场，返回当前已应用的完整 state；页面撤下或换插槽时 `unbind()`，功能关闭或内存告警且没人在用时 `dispose()`。

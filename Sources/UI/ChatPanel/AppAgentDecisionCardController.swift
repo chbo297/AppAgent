@@ -105,6 +105,8 @@ public final class AppAgentDecisionCardController: DecisionResponder, @unchecked
         guard lock.read({ hasHadSurface }) else {
             return nil
         }
+        // A human response can take arbitrarily long. Don't hold a background task for it.
+        BackgroundActivity.current?.pause()
         let entry = Entry(id: UUID(), request: request, sessionId: session.id)
 
         return await withTaskCancellationHandler {
