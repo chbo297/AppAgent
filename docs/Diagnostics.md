@@ -6,16 +6,23 @@
 真机上 `print` 看不到，所以 `Logger` 的输出另有一条落盘通道：
 
 - `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AgentUI` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。未配置宿主 handler 时，控制台只显示警告和错误，DEBUG 和 INFO 仍写入运行日志。
-- **模型请求诊断**。按 `request` 关联每次尝试的 `requestMetrics` 和调试级别的 `transferMetrics`。仅记录标识、计数和时长，缺失值不填零。
-  - `prepareMs` 为本次迭代开始至调用模型，`providerMs` 为调用模型至流结束，`toolBatchMs` 为整批工具等待。首字 `firstTextMs` 和首次参数片段 `firstArgumentsMs` 均从调用模型起算，已包含在模型耗时内。
-  - `requestBytes` 为请求正文字节数。按网络事务查看 `sentBytes`、`receivedBytes` 和连接复用标志 `reused`。`connectMs`、`uploadMs`、`waitMs` 分别为建立连接、请求开始至发送完成、发送完成至开始接收响应的毫秒数。最后一项包含网络和服务端处理时间。
-  - `streamMetrics` 按 Responses 的 SSE 事件类型统计次数和 data 的 UTF-8 字节。只保留固定分类，未声明或未识别的事件归入 other。terminal 包含完成、未完成和失败事件。该值不含 SSE 分隔符与协议头，不能与网络事务字节累加。仅凭事件大小不能判断模型推理用时。
-- **用量与估算**。以服务商返回的明细为准。OpenAI Responses 的 `inputTokens` 包含缓存读取 `cachedTokens` 和缓存写入 `cacheWriteTokens`，其中长时写入 `cacheWrite12hTokens` 是写入的子集。估算时从总输入扣除读写量，再按实际模型和缓存期限分别计价。`reasoningTokens` 已包含在 `outputTokens` 中。未返回的明细不视为零，日志不代表账单。
-- **发送起点**。输入栏点击发送时记录 `[InputBar] sendMetrics`。同一设备单调时钟下，`eventMs` 为触控事件时间（0 表示事件不可用），`uptimeMs` 为进入发送回调后的采样时间。按同一次发送与首轮 `iterationStartMs` 对齐。自动化开始查找按钮、触控、页面 DOM 就绪、界面可见是不同时间点，不可互换。
 - 导出在调试面板（会话侧栏的「调试」入口）：面板顶部有显眼的「导出全部数据」按钮，导航栏分享菜单里也有同一项。走 `AppAgentDiagnostics.export`，打出一个 zip：`summary.txt`（环境 + 各项计数 + 包内清单）、`debug-log.txt/.json`（模型调用记录）、`run-logs/`、`sessions/`（会话快照，含每轮工具往返）、`memory/`。
+- 解压诊断包后，用浏览器打开 `tool-replay.html`，可选轮次、前后单步或拖动进度。页面自包含。摘要只记轮次、调用 ID、发起与返回的实际事件顺序、终止原因分类。失败回执也占一个返回事件，停止后被拒收的回执不会出现。普通调用 ID 原样保留，异常格式在进程内用稳定别名。若只需要分享这份摘要，可单独取出 HTML。
+- 回放取当前进程调试日志的近期记录，最多保留 64 轮，每轮 256 条工具事件，超限时整轮淘汰。未结束的轮次标明导出时尚无终止记录，旧会话的工具历史仍在原有快照里。
 - 诊断包同时带上 `host/<name>/`（宿主用 `AppAgentDiagnostics.registerHostDirectory(name:url:maxBytes:)` 登记的排查目录，例如宿主自己的网络请求记录；各自限额，新的优先，单个文件超限也至少拷最新一个）。宿主还可以用 `AppAgentDiagnostics.registerHostContributor(name:contribute:)` 在导出时机往自己的 `host/<name>/` 写入当时的关键信息（例如开关和计数），补充失败只记在清单里。`summary.txt` 的清单里写明每个目录拷了几个、共有几个。
 - zip 不引三方库：`NSFileCoordinator` 的 `.forUploading` 读意图会给出目录的临时 zip 副本，拷出来即可。**这一步阻塞**，所以 `export` 在后台队列跑、回调切主线程，UI 期间显示「正在打包…」。
 - 导出前必须 `runLog.flush()`：写入是异步排队的，不 flush 最后几行还在队列里——恰恰是卡住之前那几行。
+- **发送起点**。输入栏点击发送时记录 `[InputBar] sendMetrics`。同一设备单调时钟下，`eventMs` 为触控事件时间（0 表示事件不可用），`uptimeMs` 为进入发送回调后的采样时间。按同一次发送与首轮 `iterationStartMs` 对齐。自动化开始查找按钮、触控、页面 DOM 就绪、界面可见是不同时间点，不可互换。
+- **用量与估算**。以服务商返回的明细为准。OpenAI Responses 的 `inputTokens` 包含缓存读取 `cachedTokens` 和缓存写入 `cacheWriteTokens`，其中长时写入 `cacheWrite12hTokens` 是写入的子集。估算时从总输入扣除读写量，再按实际模型和缓存期限分别计价。`reasoningTokens` 已包含在 `outputTokens` 中。未返回的明细不视为零，日志不代表账单。
+- **请求性能**。在运行日志搜索 `[LLMExecutor] requestMetrics`。按 `request` ID 关联本次模型尝试与 HTTP 日志，`iteration` 统计请求尝试，`round` 是界面展示轮次，重试沿用原轮次。使用单调时钟，单位为毫秒。只记数字与请求 ID，缺失指标省略，显式上报的 0 保留。
+  - `prepareMs` 从本次迭代开始到调用 provider。`providerMs` 从调用 provider 到流结束。`toolBatchMs` 是整批工具的实际等待时间，包括可能的用户确认。并行工具耗时不可相加。重试等待、历史提交和 UI 渲染另计。
+  - `providerWaitMs` 从调用 provider 到开始构造请求，含调度和并发排队。`buildMs` 从构造请求到发起网络请求。`headersMs` 从发起网络请求到收到响应头。`firstTextMs` 与 `firstArgumentsMs` 均从调用 provider 起算，分别到首次非空文本或参数片段。这些时间都在 `providerMs` 内，不能叠加。
+  - `requestBytes` 是请求体字节数。`inputTokens`、`outputTokens`、`cachedTokens` 与 `reasoningTokens` 读取协议上报的用量，后两项来自 OpenAI 兼容协议的明细。工具参数对象及请求体按键名稳定编码，数组顺序保留。缓存效果需用返回的明细验证。
+  - `iterationStartMs` 是迭代开始时系统单调时钟的毫秒读数，供同一设备内关联界面阶段。不要与墙钟时间相减。
+  - 调试级别下按请求 ID 关联 `transferMetrics`。URLSession 对每个有正文的网络事务报告收发字节、事务序号及连接复用标记。统计依赖系统回调，缺失时不填零。重定向或重试可能产生多条记录。
+  - `connectMs`、`uploadMs`、`waitMs` 分别记录建立连接、请求开始至发送完成、发送完成至开始接收响应的毫秒数。最后一项包含网络和服务端处理时间。
+  - `streamMetrics` 按 Responses 的 SSE 事件类型统计次数和 data 的 UTF-8 字节。只保留固定分类，未声明或未识别的事件归入 other。terminal 包含完成、未完成和失败事件。该值不含 SSE 分隔符与协议头，不能与网络事务字节累加。仅凭事件大小不能判断模型推理用时。
+  - `pageMetrics` 用相同单调时钟记录 Workspace 页开始加载、DOM 就绪信号及导航完成。界面可交互时间需独立验证。
 - **模型报文完整记录（需 Logger 启用、minimumLevel 为 DEBUG，且 `Logger.logsProviderPayloads = true`，默认关闭）**：
   关闭时只记 `phase=request_size`（请求字节数、消息数、工具数），HTTP 状态、错误正文与结束路径照常记录。
   默认关闭的原因：请求体带全部历史与 base64 截图，真机实测单次 1.1 MB，每次整段脱敏、分 534 块写盘，
@@ -27,6 +34,71 @@
 - **OpenAI 兼容端点的三个坑**（都是排查的产物）：① 有的端点在流式分片里用 `message` 而不是 `delta`，`OpenAIChoice.delta` 必须是 Optional 并 `delta ?? message` 兜住——非 Optional 时这类分片整块解码失败被静默丢掉，工具调用就这么没了；② 老式 `function_call` 也要收，并到 0 号槽走同一套收尾。`finish_reason=tool_calls` 却 flush 出 0 个调用时会打 warning 并带上原始 chunk；③ **续传分片里 `id` / `name` 是空字符串而不是缺键**（GLM 系 OpenAI 兼容网关实测如此：首片给全名，后续每片都带 `"id":"","name":""`）。`if let` 挡不住空串，覆盖上去就把首片的工具名擦掉，`flushToolCalls` 再按「名字为空」整条丢掉 —— 现象正是 ② 那句 warning + 界面 loading 转一圈没结果。所以 `OpenAIChatCompletionsMapper` 合并分片一律走 `nonEmpty(_:)`：**空值只补不覆盖**；`OpenAIResponsesMapper` 的 `call_id` / `id` 同理。`Tests/Core/AppAgentCoreTests.swift` 用真实分片序列锁住这条。
 - **「切后台回来就不动了」在日志里长这样**：`phase=response_line` 在某个时刻停止，随后出现 `streamStalled: iteration=N, idle=…s` 与一条 reason=`transport`、文案「模型响应中断：Ns 没有新内容，按可重试错误处理」的 debug-log failure，紧跟着 `retry`。这说明空闲看门狗判死后重试，机制见 `docs/TurnLifecycle.md` → 打断与恢复；具体网络原因仍需结合原文和传输错误判断。
 - `Tests/Core/AppAgentDebugLogTests.swift` 验证长正文还原、强制脱敏、快速轮转及导出；`LLMStreamFailureTests.swift` 验证解析前记录、EOF 尾帧和失败摘要的请求关联。
+
+## iOS 模拟器权限回归
+
+在 iPhone 模拟器上运行独立的 `AppAgentPermissions` scheme。测试使用本地脚本模型、内存会话和临时合成文件，无需模型配置或 API Key。每次测试使用新的本机权限偏好，重启步骤复用本次测试的偏好。
+
+```bash
+xcodebuild -project Examples/iOS/AppAgentDemo.xcodeproj \
+  -scheme AppAgentPermissions \
+  -destination 'platform=iOS Simulator,id=<模拟器 UDID>' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+  EXCLUDED_SOURCE_FILE_NAMES=config.json test
+```
+
+用例从输入栏和设置页执行真实点击，覆盖普通待办免确认、首次删除选择「始终允许」、终止并重启后沿用授权、改回「每次询问」后重新弹卡。删除回执会检查测试文件是否实际被删除或保留，关键界面截图保存在测试结果中。该 scheme 以非调试方式启动测试 App，运行时无需附加调试器。
+
+## 真机长对话流式回放
+
+Release 模拟器构建也可运行。用 `-long-chat-table-tail` 保留普通末行，与默认尾部视图对照。
+`-long-chat-small-history` 选 1,000 条历史，默认 10,000 条。完成计时后另测上翻锚点、贴底、长正文末行和终局入历史。
+
+用现有 Demo 的 Release 构建，增加 `APPAGENT_LONG_CHAT_BENCHMARK` 到 `SWIFT_ACTIVE_COMPILATION_CONDITIONS`。
+可用独立签名 Bundle ID 安装，构建时以 `EXCLUDED_SOURCE_FILE_NAMES=config.json` 排除本地接口配置。
+启动参数 `-long-chat-benchmark` 使用独立内存会话，通过正式发送链路回放 10,000 条合成历史和 90 片/秒的固定正文；
+默认用 SDK 的刷新间隔。附加 `-long-chat-33ms`、`-long-chat-frames` 或 `-long-chat-immediate` 可对比分别按 33 ms、按帧或逐通知刷新。
+附加 `-long-chat-no-shared-markdown` 可单独对比富文本复用。默认回放短段落，附加 `-long-chat-mixed` 或 `-long-chat-code` 可回放混合 Markdown 或单个长代码块。
+附加 `-long-chat-small-history` 把历史缩到 1,000 行，分片和刷新间隔保持相同，可对比列表随历史规模增长的代价。
+每次先预热一轮，再交替测空闲和流式各三轮，
+每轮校验结束后的正文和行数。控制台 `LONGCHAT` 行也写到该测试 App 的 `Library/Caches/AppAgentLongChatBenchmark.txt`。
+
+回放请求 60 Hz，分别统计 `CADisplayLink` 回调间隔和主线程正文刷新耗时，三元组依次为中位数、p95、最大值。
+`parse_count` 只统计采样窗口内正文刷新调用中的实际解析次数。`first_refresh_ms` 和 `terminal_ms` 分别从首片和结束信号算到聊天列表应用内容，不含屏幕呈现时间。
+`LONGCHAT detail` 逐次记录同步刷新耗时。`markdown_ms` 包含规整、解析和样式转换，`height_ms` 是行高缓存未命中时用模板测量的耗时。
+`table_ms` 包含表格更新及其触发的缓存查询，`scroll_ms` 包含贴底定位及其触发的布局，`cell_ms` 单列可见行配置。
+各项已扣除嵌套阶段，剩余时间归 `other_ms`。`height_requests` 是 UIKit 向列表查询行高的次数，含命中缓存的查询。
+缺失回调由同一窗口的应有回调数减观察值估计，并受窗口边缘与系统刷新调度影响。需要确认屏幕实际呈现时，
+在 Instruments 的 Animation Hitches 中对照 `Replay` 和 `Idle` 区间。
+
+## 工具引据回归
+
+在仓库根目录运行以下命令。离线回放用同一结论分别引用正确记录、相同值的错记录或未返回的编号，并检查证据不足时的回答。在线基线读取 Demo 配置的主模型，每个用例使用独立会话和合成记录。配置只从本机读取，测试输出记录编号和判定。
+
+Debug Demo 在从未保存接口设置时也使用这份本地配置。已保存的设置和显式清除都以应用内的选择为准。
+
+```sh
+swift test --filter ToolEvidenceRegressionTests/testReplay
+APPAGENT_EVIDENCE_EVAL_CONFIG="$PWD/Examples/iOS/Resources/config.json" \
+  swift test --filter ToolEvidenceRegressionTests/testLiveBaseline
+```
+
+在线运行输出六条 `EVIDENCE_BASELINE case=`。每组先保留正确记录与干扰记录，再只保留干扰记录。无正确记录时预期模型报告无法核实。有正确记录时，结论和引用都必须匹配。用 `APPAGENT_EVIDENCE_EVAL_CASE=object-distractor-only` 等用例编号只重跑一条。也可用 `APPAGENT_EVIDENCE_EVAL_MODEL` 指定同一端点的另一个模型，结果按模型分别记录。连接或协议失败看 `runFailure`，格式失败看 `invalidReply`，两者均不能判定模型存在错引。
+
+## 历史截图试点对照
+
+用以下命令对比现行策略和试点。两组使用相同的合成图、提示和工具配置，按轮交换先后顺序。
+
+```sh
+APPAGENT_SCREENSHOT_BENCHMARK=offline swift test --filter SessionScreenshotPerformanceTests/testPairedBenchmark
+APPAGENT_SCREENSHOT_BENCHMARK="$PWD/Examples/iOS/Resources/config.json" \
+  swift test --filter SessionScreenshotPerformanceTests/testPairedBenchmark
+```
+
+离线端点走正式请求编码，模拟 20 Mbit/s 上行和每次请求 150 ms 固定开销，按预设答案验证链路。
+在线模式需要配置支持图片输入的主模型，只发送合成内容。用 `APPAGENT_SCREENSHOT_SAMPLES` 设置每组样本数。
+输出 `SCREENSHOT_BENCH` 的成功率按完整答案判定，首次可用答案从发送起算到正确代码完整出现。
+请求体积分别记录首个请求和整轮总计。答错的样本计入成功率分母，其延迟不进入 P95。
 
 ## 模拟器能力自检（工具回归的主力手段）
 

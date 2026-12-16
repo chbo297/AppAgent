@@ -6,6 +6,7 @@ final class AppAgentFailureDemo: Sendable {
     enum Scenario: String, CaseIterable, Sendable {
         case preparation, firstRequest, requestRetries, toolLoop
         case streamInterrupted, followupRequest, invalidToolCall, recoveredTool
+        case reversedToolResults, partialToolCancellation
 
         var message: String {
             switch self {
@@ -17,6 +18,8 @@ final class AppAgentFailureDemo: Sendable {
             case .followupRequest: return "F · 后续请求失败：工具执行成功，带结果再次请求模型时持续失败。"
             case .invalidToolCall: return "G · 工具协议异常：模型声明调用工具，却未返回有效调用。"
             case .recoveredTool: return "H · 失败后完成：工具报错后模型正常回答，保留工具失败详情。"
+            case .reversedToolResults: return "I · 并发工具逆序返回。先发起 A 再发起 B，B 先返回，模型仍按 A、B 收到两条结果。"
+            case .partialToolCancellation: return "J · 收到一项结果后停止。B 返回后自动取消本轮，此时 A 仍未返回。"
             }
         }
     }
@@ -37,6 +40,8 @@ final class AppAgentFailureDemo: Sendable {
         let provider = AppAgentFailureDemoProvider(stepDelay: stepDelay)
         await providers.register(name: provider.name, provider: provider)
         await tools.register(AppAgentFailureDemoTool(stepDelay: stepDelay))
+        await tools.register(AppAgentFailureDemoParallelTool(member: .a, stepDelay: stepDelay))
+        await tools.register(AppAgentFailureDemoParallelTool(member: .b, stepDelay: stepDelay))
         let agent = AIAgent(
             id: "failure-demo-\(UUID().uuidString)",
             profile: AIAgentProfile(promptBuilders: [], autoPersist: false, registerBuiltInTools: false),
@@ -94,12 +99,18 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
             return state
         }
         let turnID = messages.last(where: \.isGenuineUserInput)?.turnID
-        let hasToolResult = messages.contains { message in
-            message.turnID == turnID && message.content.contains {
-                if case .toolResult = $0 { return true }
-                return false
+        let toolResults: [AIAgentMessage.ToolCallResult] = messages
+            .filter {
+                $0.turnID == turnID
             }
-        }
+            .flatMap(\.content)
+            .compactMap { content in
+                if case .toolResult(let result) = content {
+                    return result
+                }
+                return nil
+            }
+        let hasToolResult = !toolResults.isEmpty
         let delay = stepDelay
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -123,6 +134,25 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
                         continuation.yield(.reasoningDelta("准备调用工具，但将模拟缺失调用内容的协议错误。"))
                         try await Task.sleep(nanoseconds: delay)
                         continuation.yield(.done(stopReason: .toolUse))
+                    case .reversedToolResults, .partialToolCancellation:
+                        if hasToolResult {
+                            let received = toolResults.map(\.content).joined(separator: "、")
+                            continuation.yield(.textDelta("模型收到的工具结果顺序为 \(received)。"))
+                            continuation.yield(.done(stopReason: .endTurn))
+                        } else {
+                            let cancels = snapshot.scenario == .partialToolCancellation
+                            continuation.yield(.reasoningDelta(cancels
+                                ? "B 返回后稍作停留，然后停止整轮。"
+                                : "观察 B 先返回，随后 A 才返回。"))
+                            for member in AppAgentFailureDemoParallelTool.Member.allCases {
+                                continuation.yield(.toolCall(.init(
+                                    id: UUID().uuidString,
+                                    name: member.toolName,
+                                    arguments: member == .a ? ["cancel_after_b": .bool(cancels)] : [:]
+                                )))
+                            }
+                            continuation.yield(.done(stopReason: .toolUse))
+                        }
                     case .toolLoop, .followupRequest, .recoveredTool:
                         if snapshot.scenario == .followupRequest && hasToolResult {
                             throw ModelError.httpError(
@@ -153,6 +183,72 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
             }
             continuation.onTermination = { @Sendable _ in task.cancel() }
         }
+    }
+}
+
+/// 两个只读假工具都由真实 executor 调度。A 等待 B 的结果进入 Session 过程记录。
+private struct AppAgentFailureDemoParallelTool: ToolProtocol {
+    enum Member: String, CaseIterable, Sendable {
+        case a = "A"
+        case b = "B"
+
+        var toolName: String {
+            "demo_tool_\(rawValue.lowercased())"
+        }
+    }
+
+    let member: Member
+    let stepDelay: UInt64
+    var name: String {
+        member.toolName
+    }
+    let description = "本地并发演示工具"
+    let safetyLevel: Tool.SafetyLevel = .safe
+    var parameters: Tool.Schema {
+        member == .a
+            ? Tool.Schema(properties: ["cancel_after_b": .boolean(description: "B 返回后停止本轮")])
+            : Tool.Schema()
+    }
+
+    func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
+        if member == .a {
+            guard let activity = session.uiState.runActivity,
+                  let partnerID = activity.events.lazy.compactMap({ event -> String? in
+                      guard case .toolStarted(let call) = event.value, call.name == Member.b.toolName else {
+                          return nil
+                      }
+                      return call.id
+                  }).first else {
+                      throw CancellationError()
+                  }
+            try await waitForB(id: partnerID, in: session, runID: activity.runID)
+            // 演示留出观察时间。测试将间隔设为零时，返回顺序仍由真实回执决定。
+            try await Task.sleep(nanoseconds: stepDelay)
+            if arguments["cancel_after_b"]?.boolValue == true {
+                session.executor.cancel(runID: activity.runID, reason: "demoPartialToolCancellation")
+                throw CancellationError()
+            }
+        } else {
+            try await Task.sleep(nanoseconds: stepDelay)
+        }
+        return .text(member.rawValue)
+    }
+
+    private func waitForB(id: String, in session: AISession, runID: UUID) async throws {
+        // 只读演示会话的过程记录，避免占用聊天界面唯一的 onChange 观察者。
+        while let activity = session.uiState.runActivity, activity.runID == runID {
+            try Task.checkCancellation()
+            if activity.events.contains(where: {
+                if case .toolCompleted(let completedID, _) = $0.value {
+                    return completedID == id
+                }
+                return false
+            }) {
+                return
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw CancellationError()
     }
 }
 

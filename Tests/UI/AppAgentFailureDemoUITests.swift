@@ -32,21 +32,54 @@ final class AppAgentFailureDemoUITests: XCTestCase {
         let playback = try XCTUnwrap(controller.playbackTask)
         await playback.value
         let demo = try XCTUnwrap(controller.demo)
-        XCTAssertEqual(demo.session.currentTurnID, 8)
-        XCTAssertEqual(controller.chat.chatMessages.filter { $0.role == .user }.count, 8)
+        XCTAssertEqual(demo.session.currentTurnID, 10)
+        XCTAssertEqual(controller.chat.chatMessages.filter {
+            $0.role == .user
+        }.count, 10)
         let replies = controller.chat.chatMessages.filter { $0.role == .assistant }
-        XCTAssertEqual(replies.count, 8)
+        XCTAssertEqual(replies.count, 10)
         XCTAssertEqual(replies.compactMap { $0.activity?.displayedFailedStage },
                        [.preparing, .requesting, .requesting, .tooling,
                         .streaming, .requesting, .streaming, .tooling])
         XCTAssertEqual(replies.compactMap { $0.activity?.furthestStage },
                        [.preparing, .requesting, .requesting, .tooling,
-                        .streaming, .tooling, .streaming, .finished])
+                        .streaming, .tooling, .streaming, .finished, .finished, .finished])
         XCTAssertTrue(replies.allSatisfy { $0.activity?.isRunning == false })
         XCTAssertTrue(replies.prefix(7).allSatisfy { $0.text.contains("Error:") })
         let interrupted = try XCTUnwrap(replies.first { $0.turnID == 5 })
         XCTAssertTrue(interrupted.text.hasPrefix("这是一段已经收到的模型输出"))
         XCTAssertTrue(interrupted.text.contains("\n\nError:"))
+
+        let reversed = try XCTUnwrap(replies.first {
+            $0.turnID == 9
+        })
+        XCTAssertEqual(reversed.text, "模型收到的工具结果顺序为 A、B。")
+        let reversedTools = try XCTUnwrap(reversed.activity).items.filter {
+            $0.kind == .tool
+        }
+        XCTAssertEqual(reversedTools.map(\.title), ["demo_tool_a", "demo_tool_b"])
+        XCTAssertEqual(reversedTools.map(\.hasToolResult), [true, true])
+        let cancelled = try XCTUnwrap(replies.first {
+            $0.turnID == 10
+        })
+        XCTAssertEqual(cancelled.text, "（已停止）")
+        let cancelledActivity = try XCTUnwrap(cancelled.activity)
+        let cancelledTools = cancelledActivity.items.filter {
+            $0.kind == .tool
+        }
+        XCTAssertEqual(cancelledTools.map(\.title), ["demo_tool_a", "demo_tool_b"])
+        XCTAssertEqual(cancelledTools.map(\.hasToolResult), [false, true])
+        XCTAssertEqual(cancelledTools.map(\.state), [.done, .done])
+        let processView = AppAgentActivityView()
+        processView.configure(with: cancelledActivity, expanded: true)
+        let toolRows = allViews(in: processView).compactMap {
+            ($0 as? UITextView)?.text
+        }
+        XCTAssertTrue(toolRows.contains {
+            $0.hasPrefix("• demo_tool_a · 未收到结果")
+        })
+        XCTAssertTrue(toolRows.contains("• 已调用 demo_tool_b\n  └ 结果：B"))
+        XCTAssertEqual(controller.title, "演示完成 · 可展开查看")
         XCTAssertFalse(controller.chat.inputBar.isUserInteractionEnabled)
         XCTAssertNil(controller.playbackTask)
 
@@ -57,9 +90,9 @@ final class AppAgentFailureDemoUITests: XCTestCase {
         let replayDemo = try XCTUnwrap(controller.demo)
         XCTAssertFalse(replayDemo.agent === demo.agent)
         XCTAssertNotEqual(replayDemo.session.id, demo.session.id)
-        XCTAssertEqual(replayDemo.session.currentTurnID, 8)
-        XCTAssertEqual(controller.chat.chatMessages.count, 16)
-        XCTAssertEqual(demo.session.currentTurnID, 8)
+        XCTAssertEqual(replayDemo.session.currentTurnID, 10)
+        XCTAssertEqual(controller.chat.chatMessages.count, 20)
+        XCTAssertEqual(demo.session.currentTurnID, 10)
         XCTAssertNil(controller.playbackTask)
     }
 

@@ -54,6 +54,7 @@ final class TurnJournal: @unchecked Sendable {
     /// 不搬进 per-run 的 journal —— 否则两个并发 run 会各写一次/秒。
     private let persist: (AISession, Bool) -> Void
     private let runID: UUID
+    private let debugLog: AppAgentDebugLog
 
     // MARK: - 可变状态（一律走锁）
 
@@ -69,12 +70,14 @@ final class TurnJournal: @unchecked Sendable {
         session: AISession?,
         continuation: AsyncStream<AIAgentEvent>.Continuation,
         runID: UUID = UUID(),
+        debugLog: AppAgentDebugLog = .shared,
         isActive: @escaping () -> Bool,
         persist: @escaping (AISession, Bool) -> Void
     ) {
         self.session = session
         self.continuation = continuation
         self.runID = runID
+        self.debugLog = debugLog
         self.isActive = isActive
         self.persist = persist
     }
@@ -125,6 +128,7 @@ final class TurnJournal: @unchecked Sendable {
         lock.writeSync { _turnID = turnID }
         session?.openTurnRecord(turnID: turnID, modelRef: nil, runID: runID)
         if let session, let record = session.turnRecord(turnID: turnID) {
+            debugLog.beginToolReplay(turn: turnID, runID: runID)
             session.uiState.openRunActivity(runID: runID, turnID: turnID, startedAt: record.startedAt)
         }
     }
@@ -203,25 +207,32 @@ final class TurnJournal: @unchecked Sendable {
         session.uiState.beginActivityAttempt(runID: runID, turnID: turnID)
     }
 
-    private func recordActivity(_ event: SessionRunActivity.Payload) {
+    private func recordActivity(
+        _ event: SessionRunActivity.Payload,
+        replay: (kind: AppAgentToolReplay.EventKind, callID: String)? = nil
+    ) {
         guard let session, let turnID, isActive() else {
             return
         }
         session.uiState.appendRunActivity(event, runID: runID, turnID: turnID)
+        if let replay {
+            debugLog.recordToolReplay(replay.kind, callID: replay.callID, runID: runID)
+        }
     }
 
     func toolStarted(_ call: AIAgentMessage.ToolCall) {
-        recordActivity(.toolStarted(call))
+        recordActivity(.toolStarted(call), replay: (.started, call.id))
         continuation.yield(.toolCallStarted(call))
     }
 
     func toolCompleted(id: String, result: Tool.Output) {
-        recordActivity(.toolCompleted(id: id, result: result))
+        recordActivity(.toolCompleted(id: id, result: result), replay: (.returned, id))
         continuation.yield(.toolCallCompleted(toolCallId: id, result: result))
     }
 
     func toolFailed(id: String, name: String, error: Error) {
-        recordActivity(.toolFailed(id: id, name: name, message: error.localizedDescription))
+        recordActivity(.toolFailed(id: id, name: name, message: error.localizedDescription),
+                       replay: (.returned, id))
         continuation.yield(.toolCallFailed(toolCallId: id, name: name, error: error))
     }
 
@@ -269,6 +280,7 @@ final class TurnJournal: @unchecked Sendable {
             persist(session, true)
         }
         guard claimTerminal() else { return }
+        debugLog.finishToolReplay(result.text.isEmpty ? .empty : .answered, runID: runID)
         session?.uiState.finishRunActivity(runID: runID)
         continuation.yield(.completed(result))
     }
@@ -280,6 +292,12 @@ final class TurnJournal: @unchecked Sendable {
     func failed(_ error: Error, messages: [AIAgentMessage]? = nil) {
         let turnID = self.turnID
         let stage = currentStage(turnID: turnID)
+        let isCancelled: Bool
+        if case .cancelled = (error as? AIAgentError) {
+            isCancelled = true
+        } else {
+            isCancelled = false
+        }
 
         if let session, isActive() {
             if let messages {
@@ -292,8 +310,6 @@ final class TurnJournal: @unchecked Sendable {
         }
         if let session, let turnID {
             // 用户主动停止和真失败要分开：界面上一个是「（已停止）」，一个是红色的失败。
-            let isCancelled: Bool
-            if case .cancelled = (error as? AIAgentError) { isCancelled = true } else { isCancelled = false }
             session.closeTurnRecord(
                 turnID: turnID,
                 outcome: isCancelled
@@ -304,6 +320,7 @@ final class TurnJournal: @unchecked Sendable {
             persist(session, true)
         }
         guard claimTerminal() else { return }
+        debugLog.finishToolReplay(isCancelled ? .cancelled : .failed, runID: runID)
         session?.uiState.finishRunActivity(runID: runID)
         continuation.yield(.error(error))
     }
@@ -320,7 +337,7 @@ final class TurnJournal: @unchecked Sendable {
         session?.uiState.finishRunActivity(runID: runID)
         let error = AIAgentError.runEndedWithoutResult
         Logger.error("TurnJournal", "run ended without a terminal event; synthesizing .error")
-        AppAgentDebugLog.shared.record(
+        debugLog.record(
             .failure,
             message: "本轮没有产出终止事件，已兜底结束（stage=\(session?.uiState.runStage?.logLabel ?? "-")）",
             sessionId: session?.id,
@@ -341,6 +358,7 @@ final class TurnJournal: @unchecked Sendable {
             )
             persist(session, true)
         }
+        debugLog.finishToolReplay(.noTerminalEvent, runID: runID)
         continuation.yield(.error(error))
     }
 

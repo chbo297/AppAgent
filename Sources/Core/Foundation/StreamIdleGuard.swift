@@ -34,8 +34,8 @@ enum StreamIdleGuard {
 
         struct Snapshot: Sendable {
             let startedAt = Date()
-            var networkStarted = false
             var metrics = RequestMetrics()
+            var networkStarted = false
             var uploadPendingSince: Date?
 
             // 只对能够报告上传进度的请求启用短连接预算。收到任何响应即退出这个阶段。

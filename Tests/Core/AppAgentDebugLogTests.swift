@@ -300,6 +300,130 @@ final class AppAgentDebugLogTests: XCTestCase {
         XCTAssertTrue(bundle.manifest.contains { $0.hasPrefix("run-logs/ — 运行日志 1") }, "\(bundle.manifest)")
     }
 
+    func testToolReplayExportsOnlyOrderedIDsAndTermination() throws {
+        let log = AppAgentDebugLog(capacity: 10)
+        let sessions = [AISession(id: "internal-session-one"), AISession(id: "internal-session-two")]
+        let hiddenCallID = "</script> embedded-id"
+        for (index, session) in sessions.enumerated() {
+            let runID = UUID()
+            let active = Locked(wrappedValue: true)
+            let stream = AsyncStream<AIAgentEvent>.makeStream()
+            let journal = TurnJournal(session: session, continuation: stream.continuation,
+                                      runID: runID, debugLog: log, isActive: {
+                                          active.wrappedValue
+                                      },
+                                      persist: { _, _ in
+                                      })
+            session.uiState.beginRunActivity(runID: runID)
+            journal.openTurn(turnID: 1)
+            journal.reasoningDelta("private-reasoning")
+            journal.toolStarted(.init(id: "call-A", name: "private-tool-name",
+                                      arguments: ["private-key": .string("private-argument")]))
+            journal.toolStarted(.init(id: hiddenCallID, name: "private-tool-name", arguments: [:]))
+            journal.toolCompleted(id: hiddenCallID, result: .text("private-tool-result"))
+            if index == 0 {
+                journal.toolFailed(id: "call-A", name: "private-tool-name",
+                                   error: ModelError.providerError("private-tool-error"))
+                journal.answered(AIAgentFinish(text: "private-answer", updatedMessages: []))
+            } else {
+                active.wrappedValue = false
+                journal.toolFailed(id: "call-A", name: "private-tool-name", error: CancellationError())
+                journal.failed(AIAgentError.cancelled)
+            }
+            journal.finalizeIfNeeded()
+            stream.continuation.finish()
+        }
+
+        let snapshot = log.toolReplaySnapshot()
+        let html = try AppAgentToolReplay.html(for: snapshot)
+        let delimiter = #"<script type="application/json" id="tool-replay-data">"#
+        let json = try XCTUnwrap(html.components(separatedBy: delimiter).last?.components(separatedBy: "</script>").first)
+        let turns = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        XCTAssertEqual(turns.count, 2)
+        XCTAssertEqual(turns.compactMap {
+            $0["turn"] as? Int
+        }, [1, 1])
+        XCTAssertEqual(turns.compactMap {
+            $0["termination"] as? String
+        }, ["answered", "cancelled"])
+        for turn in turns {
+            XCTAssertEqual(Set(turn.keys), ["turn", "termination", "events"])
+        }
+        let completed = try XCTUnwrap(turns.first?["events"] as? [[String: String]])
+        let cancelled = try XCTUnwrap(turns.last?["events"] as? [[String: String]])
+        let aliasedID = try XCTUnwrap(completed.dropFirst().first?["callID"])
+        XCTAssertTrue(aliasedID.hasPrefix("~"))
+        XCTAssertEqual(completed, [
+            ["kind": "started", "callID": "call-A"],
+            ["kind": "started", "callID": aliasedID],
+            ["kind": "returned", "callID": aliasedID],
+            ["kind": "returned", "callID": "call-A"]
+        ])
+        XCTAssertEqual(cancelled, Array(completed.prefix(3)))
+        for privateText in [hiddenCallID, "internal-session", "private-reasoning", "private-tool-name",
+                            "private-key", "private-argument", "private-tool-result", "private-tool-error",
+                            "private-answer"] {
+            XCTAssertFalse(html.contains(privateText), privateText)
+        }
+
+        #if os(macOS)
+        let runLog = AppAgentRunLog(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("tool-replay-\(UUID().uuidString)", isDirectory: true))
+        let bundle = try AppAgentDiagnostics.exportSync(debugLog: log, runLog: runLog)
+        defer {
+            try? FileManager.default.removeItem(at: bundle.url)
+        }
+        XCTAssertTrue(bundle.manifest.contains("tool-replay.html — 可离线回放的工具轮次 2 条"))
+        let unzip = Process()
+        let pipe = Pipe()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-p", bundle.url.path, "*tool-replay.html"]
+        unzip.standardOutput = pipe
+        try unzip.run()
+        let extracted = pipe.fileHandleForReading.readDataToEndOfFile()
+        unzip.waitUntilExit()
+        XCTAssertEqual(unzip.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: extracted, as: UTF8.self), html)
+        #endif
+    }
+
+    func testToolReplayDiscardsIncompleteCaptureWhenLoggingIsDisabled() {
+        let log = AppAgentDebugLog()
+        let closed = UUID(), open = UUID()
+        log.beginToolReplay(turn: 1, runID: closed)
+        log.recordToolReplay(.started, callID: "closed", runID: closed)
+        log.finishToolReplay(.noTerminalEvent, runID: closed)
+        log.beginToolReplay(turn: 2, runID: open)
+        log.recordToolReplay(.started, callID: "open", runID: open)
+        XCTAssertEqual(log.toolReplaySnapshot().count, 2)
+        log.isEnabled = false
+        log.isEnabled = true
+        log.recordToolReplay(.returned, callID: "open", runID: open)
+        XCTAssertEqual(log.toolReplaySnapshot().map(\.turn), [1])
+        log.clear()
+        XCTAssertTrue(log.toolReplaySnapshot().isEmpty)
+    }
+
+    func testToolReplayEvictsWholeTurnsWithoutRecreatingIncompleteTraces() {
+        var buffer = AppAgentToolReplay.Buffer()
+        let oversized = UUID()
+        buffer.begin(turn: 1, runID: oversized)
+        for _ in 0..<257 {
+            buffer.record(.started, callID: "A", runID: oversized)
+        }
+        buffer.record(.returned, callID: "A", runID: oversized)
+        buffer.finish(.answered, runID: oversized)
+        XCTAssertTrue(buffer.snapshot.isEmpty)
+
+        for number in 1...65 {
+            let runID = UUID()
+            buffer.begin(turn: number, runID: runID)
+            buffer.record(.started, callID: "A", runID: runID)
+            buffer.finish(.cancelled, runID: runID)
+        }
+        XCTAssertEqual(buffer.snapshot.map(\.turn), Array(2...65))
+    }
+
     /// 宿主补充方在导出时拿到自己的 host/<name>/ 目录写入，返回的说明进清单；抛错只记失败不中断导出。
     func testDiagnosticsHostContributorWritesIntoItsDirectory() throws {
         let name = "contrib-\(UUID().uuidString.prefix(8))"

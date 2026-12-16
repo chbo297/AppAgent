@@ -76,7 +76,8 @@ final class AppAgentFailureDemoViewController: UIViewController {
                 let streamTask = self?.chat.currentStreamTask
                 await streamTask?.value
                 guard !Task.isCancelled, self?.generation == token else { return }
-                guard demo.session.turnRecords[demo.session.currentTurnID]?.outcome != .cancelled else {
+                if scenario != .partialToolCancellation,
+                   demo.session.turnRecords[demo.session.currentTurnID]?.outcome == .cancelled {
                     self?.stopPlayback()
                     return
                 }

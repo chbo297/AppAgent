@@ -121,6 +121,7 @@ public final class AppAgentDebugLog: @unchecked Sendable {
 
     private let lock = ReadersWriterLock()
     private var _events: [AppAgentDebugEvent] = []
+    private var toolReplay = AppAgentToolReplay.Buffer()
     private var _capacity: Int
     private var _isEnabled: Bool = true
     private var _onEvent: (@Sendable (AppAgentDebugEvent) -> Void)?
@@ -132,7 +133,14 @@ public final class AppAgentDebugLog: @unchecked Sendable {
     /// 是否记录。关闭后 record 直接丢弃（已有记录保留）。
     public var isEnabled: Bool {
         get { lock.read { _isEnabled } }
-        set { lock.writeSync { _isEnabled = newValue } }
+        set {
+            lock.writeSync {
+                _isEnabled = newValue
+                if !newValue {
+                    toolReplay.discardUnfinished()
+                }
+            }
+        }
     }
 
     /// 环形缓冲上限，超出后丢弃最旧记录。
@@ -208,7 +216,37 @@ public final class AppAgentDebugLog: @unchecked Sendable {
     }
 
     public func clear() {
-        lock.writeSync { _events.removeAll() }
+        lock.writeSync {
+            _events.removeAll()
+            toolReplay = AppAgentToolReplay.Buffer()
+        }
+    }
+
+    func beginToolReplay(turn: Int, runID: UUID) {
+        lock.writeSync {
+            guard _isEnabled else {
+                return
+            }
+            toolReplay.begin(turn: turn, runID: runID)
+        }
+    }
+
+    func recordToolReplay(_ kind: AppAgentToolReplay.EventKind, callID: String, runID: UUID) {
+        lock.writeSync {
+            toolReplay.record(kind, callID: callID, runID: runID)
+        }
+    }
+
+    func finishToolReplay(_ termination: AppAgentToolReplay.Termination, runID: UUID) {
+        lock.writeSync {
+            toolReplay.finish(termination, runID: runID)
+        }
+    }
+
+    func toolReplaySnapshot() -> [AppAgentToolReplay.Turn] {
+        lock.read {
+            toolReplay.snapshot
+        }
     }
 
     /// 纯文本导出（每行一条）。

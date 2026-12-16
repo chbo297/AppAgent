@@ -8,6 +8,7 @@
 //  收哪些东西：
 //  - summary.txt        运行环境 + 各项计数，先看这个就知道包里有什么
 //  - debug-log.txt/json 模型接口调用记录（AppAgentDebugLog，进程内环形缓冲）
+//  - tool-replay.html   工具事件顺序与终止原因，可离线逐步查看
 //  - run-logs/          Logger 落盘的运行日志（AppAgentRunLog，跨启动保留）
 //  - sessions/          会话快照（含每轮的工具往返，能复原对话时间线）
 //  - memory/            长期记忆
@@ -81,6 +82,10 @@ public enum AppAgentDiagnostics {
         try write(debugLog.exportText(), to: root.appendingPathComponent("debug-log.txt"))
         try write(debugLog.exportJSON(), to: root.appendingPathComponent("debug-log.json"))
         manifest.append("debug-log.txt / .json — 模型调用记录 \(events.count) 条")
+        let toolReplay = debugLog.toolReplaySnapshot()
+        try write(AppAgentToolReplay.html(for: toolReplay),
+                  to: root.appendingPathComponent(AppAgentToolReplay.fileName))
+        manifest.append("\(AppAgentToolReplay.fileName) — 可离线回放的工具轮次 \(toolReplay.count) 条")
 
         // 2) Logger 运行日志（先 flush，否则最后几行还在队列里）。
         runLog.flush()
