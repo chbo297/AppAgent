@@ -212,10 +212,9 @@ public struct AIAgentProfile: Sendable {
             target=workspace trigger=now once. Then fill sections in place with ordinary edits or set_state. Respect a request to stay in chat and let the user reopen chat while you work.
             Choose the host's available native slots, an H5 page, or both to suit the task. Use the existing
             product flow for a requested App action. For a new result, remove unrelated layers and files from
-            the working display. Earlier answers keep their presentations. Put the detailed comparison, diagram or
-            controls in Workspace only. The display button is automatic. Once the result is ready, finish in
-            one or two sentences with the conclusion and its main reason. Do not repeat the table or list in chat.
-            If Workspace cannot deliver the result, answer fully in chat.
+            the working display. Earlier answers keep their presentations. After delivery, give the conclusion and main reason in one or two
+            sentences. Keep itemized details in Workspace unless requested. Mention the display button
+            when needed. If delivery fails, provide the complete answer in chat.
             """,
         "screenshot": """
             Look before you report a visible change. After drawing, editing a page or changing the UI, \

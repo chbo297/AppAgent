@@ -756,7 +756,7 @@ public final class AppAgentInputBar: UIView {
             bottom: Self.trailingActionHitOutset,
             right: Self.trailingActionHitOutset
         )
-        trailingActionButton.addTarget(self, action: #selector(trailingActionTapped), for: .touchUpInside)
+        trailingActionButton.addTarget(self, action: #selector(trailingActionTapped(_:event:)), for: .touchUpInside)
 
         inputSourceButton.addTarget(self, action: #selector(inputSourceTapped), for: .touchUpInside)
 
@@ -1317,7 +1317,7 @@ public final class AppAgentInputBar: UIView {
     }
 
     /// 右侧圆形按钮：形态决定语义，别在外部再判一遍草稿。
-    @objc private func trailingActionTapped() {
+    @objc private func trailingActionTapped(_ sender: UIButton, event: UIEvent?) {
         switch trailingAction {
         case .plus:
             plusTapped()
@@ -1326,6 +1326,11 @@ public final class AppAgentInputBar: UIView {
             guard !text.isEmpty || !attachments.isEmpty else {
                 return
             }
+
+            // 触控事件与请求、页面日志共用设备单调时钟。辅助功能触发可能没有事件。
+            let now = ProcessInfo.processInfo.systemUptime
+            let touch = event?.timestamp ?? 0
+            Logger.debug("InputBar", "sendMetrics eventMs=\(Int(touch * 1000)) uptimeMs=\(Int(now * 1000))")
             delegate?.inputBar(self, didSendText: text)
         case .stop:
             delegate?.inputBarDidTapStop(self)
