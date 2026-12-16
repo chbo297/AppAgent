@@ -16,11 +16,14 @@
 - **宿主工具分阶段提交**。实现 `SessionUIBoundTool.usesSessionUI(arguments:)`，对可能修改界面的操作返回 true。工具在 `execute` 里准备数据，再 `try await commitUI(for: session) { sceneID in … }`。闭包内向指定场景同步提交，避免二次派发。返回 nil 表示无有效绑定，取消和明确拒绝抛错。数据已完成时不要重跑准备。仅执行器调用的工具能使用这项能力。
 - 同批次的界面调用共用发起时的绑定，按模型给出的顺序执行。前一步报告工具错误时跳过同批后续界面调用。独立调用按到达会话提交入口的顺序排队。提交回执仅表示已受理。依赖页面就绪时由宿主工具在返回前等待实际反馈，或先读取页面再发起下一步操作。
 - **同步提交前复核**：场景可用后重跑异步宿主门禁，再在 MainActor 同一执行段检查当前授权、取消、原绑定代次和目标场景并同步提交。宿主可实现 `ToolExecutionGate.uiCommitRejection`，用实时主线程状态拒绝提交。多场景宿主应使用带 `sceneIdentifier` 的 provider 方法，将界面操作提交到 SDK 提供的场景。
+- **普通读写**：已许可范围内的读取和路径查询默认免确认。工作区编辑、会话待办更新和可恢复归档等普通操作使用 `.moderate`，显式只读会话直接拒绝写入。不可恢复的文件删除、热修复应用等继续确认。宿主可保留自己的范围门禁、权限类别和业务确认。
+- **操作长期授权**：宿主权限类别优先。其余 `.sensitive` 和 `.dangerous` 操作按工具名、op/action 和安全等级记住授权，可在会话设置撤销。授权不跨操作或安全等级。SDK 生成的权限 ID 以 `appagent.operation.v1/` 开头。
 - **宿主执行边界**：注入 `AIAgentProfile.toolExecutionGate: (any ToolExecutionGate)?`（两个初始化入口均支持，默认 nil）。gate 随不可变 profile 快照进入会话，不进入持久化策略或会话快照；恢复时须由宿主重新注入。`rejection(for:arguments:session:) async -> String?` 在原授权卡前和最终 `execute` 前调用，收到完整参数（仅剥 `_why`）；非 nil 返回 `isError=true` / `toolCallFailed`，拒绝不执行，也不申请授权。放行仍须通过原有 Safety/readOnly/作用域检查，会话记忆授权不能绕过 gate。
 - **按真实用户 turn 判权限**：gate 可读取 `session.currentTurnID` 与该轮 `messages` 中的 `isGenuineUserInput`；模型参数、工具结果和子任务生成的 goal 不代表用户授权。`prepareDelegation(from:to:) async` 默认空实现，委派沿用父 gate，并在子会话 `sendMessage` 前等待此钩子；宿主在此固定子任务权限上限，之后的子会话判定不得因 goal 文案扩大权限。gate 可被并发、重复调用，必须无工具副作用、不申请授权，并及时响应取消；它不撤销已开始的操作，也不与宿主副作用形成原子事务。
 - **直接宿主能力入口**：有 session 的 `HostInspectionAccess` 写调用也通过已安装工具映射检查同一 gate，缺失/禁用工具则拒绝；作用域授权后重验。现有同步 JS 桥本身没有 session，来自会话的脚本以 `app_hotfix` 的完整 op/脚本参数检查 gate；这不是逐条 JS 指令的异步授权。宿主若直接调用无 session 的 provider，须自行建立执行边界。
 - **并发按级别分流**：`safe` 并发执行，`moderate` 及以上串行。两个并发的写没有互斥，快那点不值当。
 - **`enabled` 是执行期闸门**：工具清单只是快照；executor 在预检前、异步预检后、授权结束并真正调用 `execute` 前复查实例的开关，禁用返回 `isError=true` 和 `toolCallFailed`。可变开关由工具实现同步访问；这不撤销已经开始的操作，也不保证开关读取与宿主副作用之间原子化。
+- **按需工具发现**：提示词只列当前会话可加载且有启用工具的组。全部加载后省略加载入口，出现新的可加载组时恢复入口。模型调用 `load_tools` 或宿主调用 `preloadToolGroups` 只改变发现范围，执行仍按原授权路径。会话恢复根据成功回执识别已加载组。
 - **失败由工具显式报告**：`.error` 写入历史和下一次模型请求时必须是 `isError=true`；现有 `toolCallCompleted(result: .error(...))` 表示返回了结果，消费者仍须按 `.error` 显示失败。抛错走 `toolCallFailed`；两者都允许模型继续回答，不能直接判整轮失败。空文本、空 JSON 是否正常由工具/宿主判定，通用层不猜业务含义。回归见 `ToolPreflightTests`。
 - **工具执行有硬超时**：`AIAgentProfile.toolTimeout`（默认 60s）到点按超时失败返回并协作取消工具任务，不再等不合作的工具收尾；迟到的结果直接丢弃，已发生的副作用不回滚，工具实现须正确响应取消并清理 continuation。等用户作答的工具（`ToolProtocol.waitsForUser`，如 `clarify`、权限/选择卡片）不套超时，一直等到作答、跳过或会话被取消。
 - **变更可回滚**：`view_set` 返回改前原值，把它写回同一个 key 即撤销。

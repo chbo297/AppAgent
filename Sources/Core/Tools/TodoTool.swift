@@ -11,15 +11,7 @@ import Foundation
 /// Reference: hermes-agent `todo` tool.
 public final class TodoTool: ToolProtocol {
     public let name = "todo"
-    public let description = """
-        Manage your task list for the current session. Use for complex tasks with 3+ steps \
-        or when the user provides multiple tasks. \
-        Call with no parameters to read the current list. \
-        Provide 'todos' array to create/update items. \
-        merge=false (default): replace the entire list. merge=true: update existing items by id, add new ones. \
-        Each item: {id: string, content: string, status: pending|in_progress|completed|cancelled}. \
-        Only ONE item in_progress at a time. Mark items completed immediately when done.
-        """
+    public let description = "Read or update the current session checklist."
     public let parameters = Tool.Schema(
         properties: [
             "todos": .array(
@@ -51,10 +43,19 @@ public final class TodoTool: ToolProtocol {
 
     public init() {}
 
+    public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
+        arguments["todos"] == nil ? .safe : .moderate
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
-        // Read mode: no todos parameter
-        guard let todosValue = arguments["todos"]?.arrayValue else {
+        guard let value = arguments["todos"] else {
             return currentListOutput(session: session)
+        }
+        guard let todosValue = value.arrayValue else {
+            return .error("'todos' must be an array.")
+        }
+        guard !SessionToolAccess.isReadOnly(session) else {
+            return .error("The current session is read-only.")
         }
 
         let merge = arguments["merge"]?.boolValue ?? false

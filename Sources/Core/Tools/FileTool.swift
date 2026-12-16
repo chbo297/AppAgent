@@ -8,9 +8,8 @@ import Foundation
 public struct FileTool: ToolProtocol {
     public let name = "file"
     public let description = """
-        Access registered AppAgent and host file resources through logical URIs. \
-        Use op='catalog' first to discover resources. Use list, read, search, write, \
-        delete, reveal_path, or export to attach files to the current reply. Use a URI such as agent://workspace/notes.txt or host://source/.
+        Start with op='catalog' to discover logical AppAgent and host resources, e.g. agent://workspace/notes.txt or host://source/.
+        Use op='export' to attach files to the current reply automatically.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -67,11 +66,11 @@ public struct FileTool: ToolProtocol {
             return .sensitive
         }
         switch rawOp {
-        case "catalog", "list", "read", "search":
+        case "catalog", "list", "read", "search", "reveal_path":
             return .safe
         case "write", "export":
             return .moderate
-        case "delete", "reveal_path":
+        case "delete":
             return .sensitive
         default:
             return .sensitive

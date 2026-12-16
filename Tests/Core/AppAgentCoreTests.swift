@@ -1686,6 +1686,7 @@ final class AppAgentCoreTests: XCTestCase {
         let file = FileTool()
         XCTAssertEqual(file.safetyLevel(for: ["op": .string("catalog")]), .safe)
         XCTAssertEqual(file.safetyLevel(for: ["op": .string("read")]), .safe)
+        XCTAssertEqual(file.safetyLevel(for: ["op": .string("reveal_path")]), .safe)
         XCTAssertEqual(file.safetyLevel(for: ["op": .string("write")]), .moderate)
         XCTAssertEqual(file.safetyLevel(for: ["op": .string("delete")]), .sensitive)
 
@@ -1695,7 +1696,12 @@ final class AppAgentCoreTests: XCTestCase {
 
         let sessions = SessionTool()
         XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("list")]), .safe)
-        XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("delete")]), .sensitive)
+        XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("delete")]), .moderate)
+        XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("archive")]), .moderate)
+
+        let todo = TodoTool()
+        XCTAssertEqual(todo.safetyLevel(for: [:]), .safe)
+        XCTAssertEqual(todo.safetyLevel(for: ["todos": .array([])]), .moderate)
 
         let memory = MemoryTool()
         XCTAssertEqual(memory.safetyLevel(for: ["action": .string("search")]), .safe)
@@ -2794,7 +2800,7 @@ final class AppAgentCoreTests: XCTestCase {
     /// 两个请求并发在等用户拍板：先答完的那个不能把「还有人在等」的阻塞态清掉。
     func testPendingDecisionStackKeepsBlockingStateWhileAnyoneWaits() {
         let uiState = SessionUIState()
-        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A", "B"])
+        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A", "B"], allowsCustomInput: true)
         let authorize = DecisionRequest.toolAuthorization(
             tool: "app_hotfix", safetyLevel: .dangerous, detail: nil)
 

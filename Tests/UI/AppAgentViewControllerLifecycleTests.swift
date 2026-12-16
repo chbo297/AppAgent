@@ -37,7 +37,7 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         controller.view.layoutIfNeeded()
 
-        let question = DecisionRequest.clarification(question: "怎么去？", choices: ["步行"])
+        let question = DecisionRequest.clarification(question: "怎么去？", choices: ["步行"], allowsCustomInput: true)
         var answers: [DecisionOutcome] = []
         for _ in 0..<2 {
             XCTAssertTrue(controller.enqueueDecision(

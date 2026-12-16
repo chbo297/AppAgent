@@ -366,10 +366,10 @@ public final class LLMExecutor: @unchecked Sendable {
 
     /// Assemble the final system prompt from profile, memory, tools, and session-level parts.
     ///
-    /// - Parameter tools: 这一轮真正递给模型的工具清单。由调用方解析一次传进来——自己再
+    /// - Parameter offer: 这一轮真正递给模型的工具清单及可加载组。由调用方解析一次传进来——自己再
     ///   解析一遍会二次命中 ToolCentral、并且让工厂工具多造一份实例。
     func assembleSystemPrompt(session: AISession,
-                             tools: [any ToolProtocol]? = nil) async -> [ContentOrCacheControl<SystemPrompt>] {
+                             offer: ToolOffer? = nil) async -> [ContentOrCacheControl<SystemPrompt>] {
         guard let mask = session.agentMask else {
             // No mask — minimal prompt
             var result: [ContentOrCacheControl<SystemPrompt>] = []
@@ -401,16 +401,16 @@ public final class LLMExecutor: @unchecked Sendable {
         }
 
         // Tool instructions share the fixed prefix; memory must not precede them.
-        let resolvedTools: [any ToolProtocol]
-        if let tools {
-            resolvedTools = tools
+        let resolvedOffer: ToolOffer
+        if let offer {
+            resolvedOffer = offer
         } else {
-            resolvedTools = await self.availableTools(session: session)
+            resolvedOffer = await toolOffer(session: session)
         }
-        if let rules = profile.toolInstructions(for: resolvedTools) {
-            result.append(.content(rules))
+        if let instructions = profile.toolInstructions(for: resolvedOffer.tools) {
+            result.append(.content(instructions))
         }
-        if let sources = await session.agentMask?.toolCentral.toolSourcesPrompt() {
+        if let sources = resolvedOffer.sourcesPrompt {
             result.append(.content(SystemPrompt(sources, kind: .sharedRules)))
         }
 
@@ -440,8 +440,18 @@ public final class LLMExecutor: @unchecked Sendable {
 
     // MARK: - Tool Resolution
 
-    /// Get the current list of available tools (filtered, stably sorted by name).
-    func availableTools(session: AISession) async -> [any ToolProtocol] {
+    struct ToolOffer: Sendable {
+        let tools: [any ToolProtocol]
+        let sourcesPrompt: String?
+
+        init(tools: [any ToolProtocol], sourcesPrompt: String? = nil) {
+            self.tools = tools
+            self.sourcesPrompt = sourcesPrompt
+        }
+    }
+
+    /// Apply current session policy, including tools that await loading.
+    func policyFilteredTools(session: AISession) async -> [String: any ToolProtocol] {
         // Build policy chain: agent policy (from mask) → session policy
         var policies: [ToolCentral.ToolPolicy] = []
         if let agentPolicy = session.agentMask?.toolPolicy {
@@ -454,16 +464,8 @@ public final class LLMExecutor: @unchecked Sendable {
             policies.append(sessionPolicy)
         }
 
-        // Merge shared tools from registry + installed (per-session) tools
-        var allTools: [String: any ToolProtocol] = [:]
-        if let central = session.agentMask?.toolCentral {
-            let sharedTools = await central.resolveTools(policies: policies)
-            allTools = sharedTools
-        }
-
-        // Installed tools (per-session instances) override shared ones with the same name,
-        // but only if they survive the policy filter (name + group rules, using each
-        // installed tool's own group).
+        // Eligible per-session instances override registry entries with the same name.
+        // Tell the registry which instances we already have before it invokes any factories.
         let installedTools = session.installedTools
         let survivingInstalled = ToolCentral.ToolPolicy.apply(
             policies,
@@ -472,10 +474,11 @@ public final class LLMExecutor: @unchecked Sendable {
                 installedTools[$0]?.group
             }
         )
-        for name in survivingInstalled {
-            if let tool = installedTools[name] {
-                allTools[name] = tool
-            }
+        var allTools = installedTools.filter {
+            survivingInstalled.contains($0.key)
+        }
+        if let central = session.agentMask?.toolCentral {
+            allTools = await central.resolveTools(policies: policies, overridingWith: allTools)
         }
         #if canImport(UIKit)
         // Apply after the merge so an older installed description cannot hide the agent override.
@@ -484,13 +487,32 @@ public final class LLMExecutor: @unchecked Sendable {
         )
         #endif
 
-        // Filter: only enabled tools; on-demand groups only after `load_tools` in this session.
-        let loadedGroups = session.loadedToolGroups(groupOf: { name in
-            allTools[name]?.deferredGroup
+        return allTools
+    }
+
+    /// Get the current list of available tools (filtered, stably sorted by name).
+    func availableTools(session: AISession) async -> [any ToolProtocol] {
+        await toolOffer(session: session).tools
+    }
+
+    private func toolOffer(session: AISession) async -> ToolOffer {
+        let tools = await policyFilteredTools(session: session)
+        let eligible = tools.values.filter(\.enabled)
+        let deferredGroups = Set(eligible.compactMap(\.deferredGroup))
+        let loadedGroups = deferredGroups.isEmpty ? [] : session.loadedToolGroups(groupOf: { name in
+            tools[name]?.deferredGroup
         })
-        let filtered = allTools.values.filter { tool in
-            guard tool.enabled else {
-                return false
+        let canOfferLoader = eligible.contains { tool in
+            tool.name == LoadToolsTool.toolName
+                && (tool.deferredGroup.map {
+                    loadedGroups.contains($0)
+                } ?? true)
+        }
+        let pending = canOfferLoader ? deferredGroups.subtracting(loadedGroups) : []
+        let sources = await session.agentMask?.toolCentral.requestToolSources(pendingGroups: pending)
+        let offered = eligible.filter { tool in
+            if tool.name == LoadToolsTool.toolName {
+                return canOfferLoader && sources?.hasPendingGroups == true
             }
             guard let group = tool.deferredGroup else {
                 return true
@@ -498,8 +520,12 @@ public final class LLMExecutor: @unchecked Sendable {
             return loadedGroups.contains(group)
         }
 
-        // Stable sort by name for cache friendliness
-        return StableSort.byName(filtered) { $0.name }
+        return ToolOffer(
+            tools: StableSort.byName(offered) {
+                $0.name
+            },
+            sourcesPrompt: sources?.prompt
+        )
     }
 
     // MARK: - Model Fallback
@@ -867,7 +893,8 @@ public final class LLMExecutor: @unchecked Sendable {
             Logger.info("LLMExecutor", "--- iteration \(state.iteration)/\(maxIterations) start, messageCount=\(state.currentMessages.count) ---")
 
             // 1. Get available tools (filtered, sorted)
-            let availableTools = await self.availableTools(session: session)
+            let offer = await toolOffer(session: session)
+            let availableTools = offer.tools
             // Offer 与 execute 必须同源：下面 `executeSingleTool` 用 `tool(named:)` 查表，
             // 所以先把执行表对齐到刚算出的清单，避免「清单里有、执行时找不到」。
             session.syncInstalledTools(availableTools)
@@ -889,7 +916,7 @@ public final class LLMExecutor: @unchecked Sendable {
             Logger.debug("LLMExecutor", "availableTools: [\(availableTools.map(\.name).joined(separator: ", "))]")
 
             // 2. Assemble system prompt（复用上面那份清单，别再解析一遍）
-            let systemParts = await self.assembleSystemPrompt(session: session, tools: availableTools)
+            let systemParts = await self.assembleSystemPrompt(session: session, offer: offer)
             let contentCount = systemParts.filter { if case .content = $0 { return true }; return false }.count
             let cacheCount = systemParts.filter { if case .cacheControl = $0 { return true }; return false }.count
             Logger.debug("LLMExecutor", "systemPrompt: \(contentCount) content segments, \(cacheCount) cache markers")
@@ -1750,13 +1777,18 @@ public final class LLMExecutor: @unchecked Sendable {
         let binding = await SessionUIOperationBinding.capture(session)
         let offered = await session.executor.availableTools(session: session)
         let plan = usesUI(call, session: session) ? UIPlan(binding: binding, blocked: false) : nil
-        guard offered.contains(where: { tool in
-            tool.name == action.toolName
-        }), action.isAvailable(in: session) else {
+        guard let offeredTool = offered.first(where: {
+            $0.name == action.toolName
+        }),
+              let installedTool = session.tool(named: action.toolName),
+              installedTool.group == offeredTool.group,
+              installedTool.enabled,
+              installedTool.chatAction(for: action.arguments) != nil else {
             return "此入口已不可用"
         }
         let (_, content, _) = await runSingleTool(call: call, session: session,
-                                                  toolTimeout: session.executionPolicy.toolTimeoutNanoseconds, uiPlan: plan)
+                                                  toolTimeout: session.executionPolicy.toolTimeoutNanoseconds,
+                                                  installedTool: installedTool, uiPlan: plan)
         if case .toolResult(let result) = content, result.isError {
             return result.content
         }
@@ -1777,7 +1809,8 @@ public final class LLMExecutor: @unchecked Sendable {
     private static func runSingleTool(
         call: AIAgentMessage.ToolCall,
         session: AISession,
-        toolTimeout: UInt64, uiPlan: UIPlan?
+        toolTimeout: UInt64,
+        installedTool: (any ToolProtocol)? = nil, uiPlan: UIPlan?
     ) async -> (String, AIAgentMessage.Content, AIAgentEvent?) {
         let argsDescription = describeArgumentsForLog(call.arguments)
         Logger.info("LLMExecutor", "toolExec: name=\(call.name), id=\(call.id), args={\(argsDescription)}")
@@ -1788,7 +1821,7 @@ public final class LLMExecutor: @unchecked Sendable {
             if uiPlan?.blocked == true {
                 throw ToolExecutionAccess.Rejection(reason: "An earlier UI step failed. Recheck the current page before continuing.")
             }
-            guard let tool = session.tool(named: call.name) else {
+            guard let tool = installedTool ?? session.tool(named: call.name) else {
                 Logger.warning("LLMExecutor", "toolNotFound: name=\(call.name), id=\(call.id)")
                 let err = AIAgentError.toolNotFound(call.name)
                 // 回给模型一份可用的工具清单，否则它只会反复猜名字空转。
@@ -1849,11 +1882,14 @@ public final class LLMExecutor: @unchecked Sendable {
             // Preflight and the gate can suspend. Disabled tools must not prompt.
             try requireEnabled(tool)
 
-            // 宿主登记的权限（如「修改 App 运行时」）。已授权直接放行，否则弹权限卡；
-            // 权限卡已经覆盖了这次调用，下面的安全级别卡不再重复问。
-            var coveredByPermission = false
             var oneTimePermissionID: String?
-            if let permission = session.requiredPermission(for: tool, arguments: toolArguments) {
+            // Host permissions take precedence. Other sensitive operations use the same
+            // approval store, keyed by operation and safety level.
+            let permission = session.requiredPermission(for: tool, arguments: toolArguments)
+                ?? ToolOperationPermission.required(
+                    for: Self.approvalKey(tool: call.name, arguments: toolArguments), level: level
+                )
+            if let permission {
                 let authorization = await session.permissionAuthorization(permission, tool: call.name, detail: justification)
                 if case .oneTime = authorization { oneTimePermissionID = permission.id }
                 if case .denied(let rejection) = authorization {
@@ -1874,48 +1910,6 @@ public final class LLMExecutor: @unchecked Sendable {
                     return (call.id, content, .toolCallFailed(toolCallId: call.id, name: call.name, error: err))
                 }
                 try requireEnabled(tool)
-                coveredByPermission = true
-            }
-
-            // Safety level check：统一走 session 的决策中心，由 AppAgent 自己的面板
-            // 呈现（宿主策略可先行定夺），没人能回答时兜底拒绝。
-            if !coveredByPermission && (level == .sensitive || level == .dangerous) {
-                let opKey = Self.approvalKey(tool: call.name, arguments: toolArguments)
-                let remembered: [String] = session.uiState.get("approvedToolOps") ?? []
-                if !remembered.contains(opKey) {
-                    let decision = await session.requestDecision(.toolAuthorization(
-                        tool: call.name, safetyLevel: level, detail: justification))
-                    switch decision {
-                    case .deny, .answer, .confirmedReminder:
-                        Logger.info("LLMExecutor", "toolRejected: name=\(call.name), id=\(call.id), safetyLevel=\(level.rawValue)")
-                        let err = AIAgentError.toolExecutionDenied(call.name)
-                        let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
-                            toolCallId: call.id,
-                            content: "Error: User denied execution of '\(call.name)' (safety level: \(level.rawValue))",
-                            isError: true
-                        ))
-                        return (call.id, content, .toolCallFailed(toolCallId: call.id, name: call.name, error: err))
-                    case .allowForSession, .allowAlways:
-                        // 原子追加：两个并发的授权不能互相覆盖（见 appendUnique 注释）。
-                        session.uiState.appendUnique(opKey, forKey: "approvedToolOps")
-                        Logger.info("LLMExecutor", "toolApprovedForSession: \(opKey)")
-                    case .allowOnce:
-                        break
-                    }
-
-                    // 等卡片的这段时间里 run 可能已经被取消（用户按了停止 / 切走）。
-                    // 拿到「允许」也不能再执行——否则一个已经停掉的回合还会改状态。
-                    if Task.isCancelled {
-                        Logger.info("LLMExecutor", "toolAbandonedAfterDecision: name=\(call.name), id=\(call.id)")
-                        let err = AIAgentError.toolExecutionDenied(call.name)
-                        let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
-                            toolCallId: call.id,
-                            content: "Error: Run was cancelled while waiting for authorization of '\(call.name)'",
-                            isError: true
-                        ))
-                        return (call.id, content, .toolCallFailed(toolCallId: call.id, name: call.name, error: err))
-                    }
-                }
             }
 
             // 授权通过后、执行前再验一次。等用户作答的工具（clarify、权限/选择卡片）

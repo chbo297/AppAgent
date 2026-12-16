@@ -114,7 +114,7 @@ final class HostInspectionScopeTests: XCTestCase {
             XCTAssertEqual(context.sceneIdentifier, "scene-parent")
         }
         XCTAssertEqual(responder.requests.count, 1)
-        _ = await child.requestDecision(.clarification(question: "child", choices: []))
+        _ = await child.requestDecision(.clarification(question: "child", choices: [], allowsCustomInput: true))
         XCTAssertEqual(responder.sessionIDs.last, parent.id)
         parent.allowsAppAgentInspection = false
         let anotherChild = session()

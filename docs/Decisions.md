@@ -17,8 +17,10 @@
   - 结清给的是 `nil`（=「我答不了」），责任链继续问下一个 responder，最后落到 `AISession` 的兜底；兜底语义只有 Core 一份，UI 层不再复制。`settlePendingDecisions()` 只给测试和整体拆除用。
   - **面板离开不停这一轮**：切会话、换绑或释放面板时结束界面订阅。任务和待决策请求归原会话，重新绑定时读取当前快照。用户按停止时显式取消该会话的执行器。
 - **请求形态**：`DecisionRequest` = `.privateNetworkAccess` / `.toolAuthorization` / `.appAgentInspection` / `.permission` / `.clarification`，`title` / `message` / `options` 由它自己给出，卡片不 switch 业务。`clarify` 工具也走这条路，不再需要宿主实现回调。
-- **权限卡（`.permission`）**：宿主经 `AIAgentProfile.toolPermissionPolicy` 登记权限类别（如「修改 App 运行时」）和「哪次调用需要哪项权限」。`LLMExecutor` 在宿主门禁之后、安全级别卡之前检查：已授权直接放行，否则弹卡，选项为「允许单次 / 在本会话中允许 / 始终允许 / 拒绝」。本会话授权记在 `AISession.permissionGrants` 并随快照落盘；始终允许记在设备级 `AppAgentPermissionStore`（UserDefaults）。权限卡覆盖了这次调用后不再弹安全级别卡。委派任务沿父链继承本会话授权，但不能自己申请新权限。对话面板顶栏的横向三点按钮（`AppAgentSessionPermissionsViewController`）列出当前会话的权限并可修改或撤销。回归见 `Tests/Core/ToolPermissionTests.swift`。
-- 点预设选项会显示单选圈，点底部「确定 / 提交」才提交。长选项默认显示两行，可用右侧箭头展开。提问卡默认展开末行「自定义输入」，点这一行即可聚焦并从草稿末尾继续输入。切到预设选项会收起输入框并保留本题草稿。面板按请求 ID 识别已展示的卡片，键盘引起的布局刷新保留当前输入焦点和草稿。提交时只发送当前答案，自定义输入全为空白时仍可点「跳过」。
+- **权限卡（`.permission`）**：宿主可经 `AIAgentProfile.toolPermissionPolicy` 指定权限类别。其余需要确认的操作按工具、操作和安全等级授权。已授权直接放行，否则弹卡提供「允许单次 / 在本会话中允许 / 始终允许 / 拒绝」。会话授权随快照保存；始终允许存入本机 `AppAgentPermissionStore`（UserDefaults）。委派任务可继承已有权限，新授权由主会话申请。会话设置列出宿主登记及已记住的操作权限，可修改或撤销。回归见 `Tests/Core/ToolPermissionTests.swift`。
+- **澄清前核对约束**。多人协作或规划时，按参与者分别核对要求，用户本人参与时也要计入。优先采用用户明确说明的信息，缺项可结合宿主当前事实和只读工具补充。低风险、可调整的假设如影响结论，应说明依据。缺项会显著改变结果且没有安全默认值时，集中问一个问题。
+- `.clarification` 的发起方必须指定 `allowsCustomInput`。固定选项传 `false`，可接收自由文本时传 `true`，开放式提问传空选项和 `true`。`clarify` 始终接收自由文本。
+- 点预设选项会显示单选圈，点底部「确定 / 提交」才提交。长选项默认显示两行，可用右侧箭头展开。允许自定义输入时，提问卡默认展开末行「自定义输入」，点这一行即可聚焦并从草稿末尾继续输入。切到预设选项会收起输入框并保留本题草稿。面板按请求 ID 识别已展示的卡片，键盘引起的布局刷新保留当前输入焦点和草稿。提交时只发送当前答案，自定义输入全为空白时仍可点「跳过」。
 - **提问卡不倒计时**：卡片没有倒计时，也不会到时自动跳过，用户点「跳过」才返回 `.answer(nil)`。`ClarifyTool.waitsForUser == true`，`LLMExecutor` 不给它套通用 `toolTimeout`（否则等久了被掐成超时错误）。回归见 `Tests/Core/ClarifyWaitTests.swift`。
 - **Sendable 边界**：`DecisionResponder` 要求 Sendable，UIViewController 不是，所以用 `AppAgentDecisionCardController`（`@unchecked Sendable` 薄壳 + 弱引用 + 内部跳 MainActor）把 async 语义接到 UIKit 点击上，`withCheckedContinuation` 只允许恢复一次。
 - **自检必须换掉 responder**：真机上卡片会一直等真人点按钮，无人值守时整轮自检会挂死。`CapabilitySelfCheck.run` 开头把 `session.decisionResponders` 换成自动应答的假 responder（`SelfCheckDecisionResponder`），这条约定别破。

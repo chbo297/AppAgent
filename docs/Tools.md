@@ -208,6 +208,10 @@ The executor considers only an intact first-round single call from a plain user 
 
 For two-step requests, the final tool can separately implement `completionAfterResult`. Both steps must be single intact calls in a plain request. The first must return successful JSON and omit the flag or set it to false. The second must explicitly set it to true. The executor passes the first call’s local tool name, stripped arguments and typed receipt only within the same tool origin. Verify the operation, identity and final state across both receipts. For images, optional `ImageOutput.receipt` carries local evidence separately from the caption. Fail closed when any check, requested review or further work remains. Existing `directCompletion` handlers still apply only to first-round calls.
 
+### Definition audit
+
+Run `swift test --filter ToolDefinitionAuditTests`. The test reports the current SDK tool offer, instruction bytes, per-tool JSON bytes and exact repeated sentences across instructions, descriptions and nested fields. To compare with a previous run, save just the JSON following `ToolDefinitionAudit ` and pass its path in `APPAGENT_TOOL_BASELINE`. A size change is informational. Missing or duplicate names and tools remaining visible after policy exclusion are test failures. The test helper can also inspect a host’s Responses definitions in a test build. Reports omit request text and schema content.
+
 ## Registering Tools
 
 Register shared tools before creating sessions:
@@ -229,9 +233,26 @@ let session = await agent.createSession()
 
 The default `AIAgentProfile` registers built-in tools automatically. Pass `registerBuiltInTools: false` if you want only the tools you register.
 
-### Definition audit
+## Deferred tool groups
 
-Run `swift test --filter ToolDefinitionAuditTests`. The test reports the current SDK tool offer, instruction bytes, per-tool JSON bytes and exact repeated sentences across instructions, descriptions and nested fields. To compare with a previous run, save just the JSON following `ToolDefinitionAudit ` and pass its path in `APPAGENT_TOOL_BASELINE`. A size change is informational. Missing or duplicate names and tools remaining visible after policy exclusion are test failures. The test helper can also inspect a host’s Responses definitions in a test build. Reports omit request text and schema content.
+Assign a tool's `deferredGroup` and register a summary with `registerDeferredGroup`.
+AppAgent shows the model the groups it can still load. Once all available groups
+are loaded, subsequent requests omit `load_tools` and the group summaries.
+The entry returns if another eligible group becomes available.
+
+A host that opens a dedicated diagnostic session can explicitly prepare its tools
+before sending the first message.
+
+```swift
+let session = await AIAgent.default.createSession(title: "Diagnostics")
+let prepared = await session.preloadToolGroups([ToolGroups.debug])
+```
+
+`prepared` contains the requested groups that are registered and have an
+enabled tool allowed by this session's policy. Preloading changes which tool
+definitions the model sees. Tool execution still uses the usual permissions.
+Preloading applies to this live session. Hosts can call it again after restoration.
+Successful tool calls recorded in history continue to restore their groups.
 
 ## Per-Session Tool Factories
 

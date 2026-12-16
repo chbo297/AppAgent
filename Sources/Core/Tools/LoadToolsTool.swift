@@ -27,25 +27,35 @@ public struct LoadToolsTool: ToolProtocol {
 
     public init() {}
 
+    static func requestedGroup(in arguments: [String: JSONValue]) -> String? {
+        guard let name = arguments["group"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else {
+            return nil
+        }
+        return name
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
-        guard let requested = arguments["group"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !requested.isEmpty else {
+        guard let requested = Self.requestedGroup(in: arguments) else {
             return .error("'group' is required.")
         }
         guard let central = session.agentMask?.toolCentral else {
             return .error("No tool registry is attached to this session.")
         }
-        let groups = await central.deferredGroupSummaries()
+        let tools = await session.executor.policyFilteredTools(session: session)
+        let eligible = tools.values.filter(\.enabled)
+        let groups = await central.deferredGroupSummaries(for: Set(eligible.compactMap(\.deferredGroup)))
         guard groups[requested] != nil else {
             let known = groups.keys.sorted().joined(separator: ", ")
-            return .error("Unknown tool group '\(requested)'. Available: \(known.isEmpty ? "none" : known).")
+            return .error("Tool group '\(requested)' is unavailable in this session. Available: \(known.isEmpty ? "none" : known).")
         }
-        session.markToolGroupLoaded(requested)
-        let tools = await central.resolveTools().values.filter { tool in
-            tool.deferredGroup == requested
-        }
-        let lines = tools.map(\.name).sorted().map { name in
-            "- \(name)"
+        try Task.checkCancellation()
+        session.markToolGroupsLoaded([requested])
+        let names = eligible.filter {
+            $0.deferredGroup == requested
+        }.map(\.name).sorted()
+        let lines = names.map {
+            "- \($0)"
         }
         return .text("Loaded tool group '\(requested)':\n" + lines.joined(separator: "\n"))
     }

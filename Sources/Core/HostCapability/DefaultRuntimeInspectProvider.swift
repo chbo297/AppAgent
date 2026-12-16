@@ -359,7 +359,9 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     /// 做不到的情况直接报错，绝不返回一个让模型以为点过了的 `OK.`。
     @MainActor
     static func activate(path: String, event: String?, context: HostInspectionContext) -> String {
-        guard let hit = view(atPath: path, context: context) else { return "(no view at path '\(path)')" }
+        guard let hit = view(atPath: path, context: context) else {
+            return "(no view at path '\(path)') 未点击。界面路径可能已变化，必要时重新读取 ui_hierarchy，不要猜测索引。"
+        }
         if let rejection = activationRejection(for: hit, requiresInteraction: false) {
             return rejection
         }
@@ -399,6 +401,15 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         var node: UIView? = view
         var opacity: CGFloat = 1
         while let current = node {
+            // Check the owning controller, including labels activated through accessibility.
+            // Hosts often style a destructive confirmation as a default action.
+            if let alert = current.next as? UIAlertController,
+               (alert.preferredStyle == .alert && alert.actions.count > 1)
+                || alert.actions.contains(where: { action in
+                    action.style == .destructive
+                }) {
+                return "(activation denied: leave this confirmation to the user; do not retry through another tool)"
+            }
             opacity *= current.alpha
             if current.isHidden || opacity <= 0.01 {
                 return "(activation denied: target or ancestor is hidden or transparent)"

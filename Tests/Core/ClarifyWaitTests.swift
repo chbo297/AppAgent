@@ -35,9 +35,13 @@ final class ClarifyWaitTests: XCTestCase {
     }
 
     func testClarificationCardEndsWithCustomInputAndOnlyQuestionsAreSkippable() {
-        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A"])
+        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A"], allowsCustomInput: true)
         XCTAssertEqual(clarify.options.map(\.id), ["choice_0", DecisionOption.customAnswerID])
         XCTAssertTrue(clarify.isSkippable)
+
+        let fixed = DecisionRequest.clarification(question: "选哪个？", choices: ["A", "B"], allowsCustomInput: false)
+        XCTAssertEqual(fixed.options.map(\.label), ["A", "B"])
+        XCTAssertTrue(fixed.isSkippable)
 
         let permission = DecisionRequest.permission(
             AppAgentPermission(id: "p", title: "修改 App 运行时", summary: ""), tool: "t", detail: nil

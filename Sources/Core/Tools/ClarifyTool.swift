@@ -11,18 +11,12 @@ import Foundation
 /// Reference: hermes-agent `clarify` tool.
 public struct ClarifyTool: ToolProtocol {
     public let name = "clarify"
-    public let description = """
-        Ask the user a question when you need clarification, feedback, or a decision before proceeding. \
-        Supports two modes: (1) Multiple choice — provide up to 4 choices. \
-        (2) Open-ended — omit choices entirely. \
-        The card always lets the user type their own answer, so do not add an "Other" choice. \
-        Use this when the task is ambiguous, you want post-task feedback, or a decision has meaningful trade-offs.
-        """
+    public let description = "Ask a focused question or request feedback when the user asks to be consulted. Free text is always available."
     public let parameters = Tool.Schema(
         properties: [
             "question": .string(description: "The question to present to the user."),
             "choices": .array(
-                description: "Up to 4 answer choices. Omit for an open-ended question.",
+                description: "Omit for an open-ended question. Do not add an Other choice.",
                 items: .string(),
                 maxItems: 4
             )
@@ -45,8 +39,9 @@ public struct ClarifyTool: ToolProtocol {
 
         // 和工具授权走同一条链路：AppAgent 面板在对话列表里渲染同一种卡片，
         // 宿主不必实现任何异步管道。
-        let outcome = await session.requestDecision(.clarification(question: question,
-                                                                  choices: choices))
+        let outcome = await session.requestDecision(.clarification(
+            question: question, choices: choices, allowsCustomInput: true
+        ))
         switch outcome {
         case .answer(let answer?):
             return .text(answer)

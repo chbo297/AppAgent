@@ -34,6 +34,7 @@ final class AppAgentSessionPermissionsViewController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .done, target: self, action: #selector(done)
         )
+        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "appagent.permissions.done"
         permissions = session.registeredPermissions
         NotificationCenter.default.addObserver(
             self,
@@ -47,9 +48,14 @@ final class AppAgentSessionPermissionsViewController: UITableViewController {
         dismiss(animated: true)
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        reloadPermissions()
+    }
+
     @objc private func permissionStoreChanged() {
         DispatchQueue.main.async { [weak self] in
-            self?.tableView.reloadData()
+            self?.reloadPermissions()
         }
     }
 
@@ -75,7 +81,7 @@ final class AppAgentSessionPermissionsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         guard permissions.indices.contains(indexPath.row) else {
-            cell.textLabel?.text = "当前 App 没有需要授权的权限"
+            cell.textLabel?.text = "没有已登记或记住的权限"
             cell.textLabel?.textColor = .secondaryLabel
             cell.selectionStyle = .none
             return cell
@@ -118,8 +124,13 @@ final class AppAgentSessionPermissionsViewController: UITableViewController {
 
     private func apply(_ grant: AppAgentPermissionGrant, to permission: AppAgentPermission) {
         session.setPermissionGrant(grant, for: permission)
-        tableView.reloadData()
+        reloadPermissions()
         onPermissionsChanged?(session)
+    }
+
+    private func reloadPermissions() {
+        permissions = session.registeredPermissions
+        tableView.reloadData()
     }
 
     static func label(for grant: AppAgentPermissionGrant) -> String {

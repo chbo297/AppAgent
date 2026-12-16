@@ -207,14 +207,27 @@ public actor ToolCentral {
                 used.insert(group)
             }
         }
-        return deferredGroups.filter { entry in
-            used.contains(entry.key)
+        return deferredGroupSummaries(for: used)
+    }
+
+    /// Match group descriptions to the tools that survive the current session's filters.
+    func deferredGroupSummaries(for groups: Set<String>) -> [String: String] {
+        deferredGroups.filter {
+            groups.contains($0.key)
         }
     }
 
-    /// 系统提示词里的工具来源与按需加载说明；没有宿主工具集、也没有按需组时返回 nil。
-    /// 文字固定，不随会话是否已加载某组变化，便于提示词缓存。
+    /// 注册表的工具来源与按需加载说明。会话请求另外按当次可用工具生成说明。
     public func toolSourcesPrompt() -> String? {
+        toolSourcesPrompt(groups: deferredGroupSummaries())
+    }
+
+    func requestToolSources(pendingGroups: Set<String>) -> (prompt: String?, hasPendingGroups: Bool) {
+        let groups = deferredGroupSummaries(for: pendingGroups)
+        return (toolSourcesPrompt(groups: groups), !groups.isEmpty)
+    }
+
+    private func toolSourcesPrompt(groups: [String: String]) -> String? {
         var lines: [String] = []
         let sets = hostToolSets()
         if !sets.isEmpty {
@@ -225,7 +238,6 @@ public actor ToolCentral {
             lines.append("- Other tools are App Agent built-ins. Just use each tool as its description says; "
                          + "the source matters only when debugging.")
         }
-        let groups = deferredGroupSummaries()
         if !groups.isEmpty {
             if !lines.isEmpty {
                 lines.append("")
@@ -261,12 +273,21 @@ public actor ToolCentral {
     /// - `policies`: applied in order to filter **both** sharedTools and toolFactories.
     ///   Empty array means no filtering (all tools returned).
     public func resolveTools(policies: [ToolPolicy] = []) -> [String: any ToolProtocol] {
-        let allNames = Set(sharedTools.keys).union(Set(toolFactories.keys))
+        resolveTools(policies: policies, overridingWith: [:])
+    }
+
+    /// The caller has already applied policy using each installed instance's own group.
+    /// Use those instances directly and materialize only the remaining registry entries.
+    func resolveTools(
+        policies: [ToolPolicy],
+        overridingWith installedTools: [String: any ToolProtocol]
+    ) -> [String: any ToolProtocol] {
+        let allNames = Set(sharedTools.keys).union(toolFactories.keys).subtracting(installedTools.keys)
         let surviving = ToolPolicy.apply(policies, to: allNames, groupOf: { [self] name in
             groupOf(name)
         })
 
-        var tools: [String: any ToolProtocol] = [:]
+        var tools = installedTools
         for name in surviving {
             if let factory = toolFactories[name] {
                 tools[name] = factory.createInstance()

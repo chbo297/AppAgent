@@ -168,7 +168,7 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
         confirmButton.layer.cornerRadius = isReminder ? 22 : 10
         confirmButton.backgroundColor = isReminder ? UIColor(red: 0.10, green: 0.36, blue: 0.78, alpha: 1) : .systemBlue
 
-        // 提问卡默认展开自定义输入，首次展示时保留键盘焦点。
+        // 请求允许自定义输入时展开输入框，首次展示时不抢键盘焦点。
         if let customRow = rows.last, customRow.option.id == DecisionOption.customAnswerID {
             select(index: customRow.tag, focus: false)
         }
@@ -268,9 +268,9 @@ final class AppAgentDecisionCardView: UIView, UITextViewDelegate {
             }
         case .reminder:
             return .deny
-        case .clarification(_, let choices):
-            if optionIndex < choices.count {
-                return .answer(choices[optionIndex])
+        case .clarification:
+            if option.id != DecisionOption.customAnswerID {
+                return .answer(option.label)
             }
             let text = customText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return .answer(text.isEmpty ? nil : text)

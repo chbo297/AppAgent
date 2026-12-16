@@ -30,9 +30,9 @@ public struct AIAgentProfile: Sendable {
 
     // MARK: - Tool Prompts
 
-    /// Per-tool usage instructions keyed by tool name.
-    /// When a tool is available, its matching entry is automatically included
-    /// in a "# Using your tools" section of the system prompt.
+    /// Decision rules keyed by the model-facing tool name, including any host namespace.
+    /// Only offered tools contribute rules. An override replaces the built-in rule.
+    /// Keep first-call inputs in the schema and follow-up details in the tool's usage guide.
     public var toolPrompts: [String: String]
 
     func toolInstructions(for offered: [any ToolProtocol]) -> SystemPrompt? {
@@ -166,28 +166,24 @@ public struct AIAgentProfile: Sendable {
     /// Host-app `toolPrompts` with the same key will override these.
     public static let defaultBuiltInToolPrompts: [String: String] = [
         "memory": """
-            Save durable information to persistent memory that survives across sessions.
-            WHEN TO SAVE: user corrects you, shares preferences, you discover environment facts.
-            PRIORITY: User preferences > environment facts > procedural knowledge.
-            Do NOT save task progress or temporary state.
+            Remember durable corrections, preferences, environment facts and stable conventions proactively.
+            Prioritize preferences over environment facts, then procedures. Never store task progress or temporary state.
             """,
         "todo": """
-            Manage your task list for the current session. Use for complex tasks with 3+ steps.
-            Only ONE item in_progress at a time. Mark items completed immediately when done.
+            Use a checklist when the user requests one or when tracking separate deliverables, decisions, or work to resume later.
+            For one deliverable with a straightforward tool sequence, proceed directly. If using a checklist, combine status
+            updates with related work when ordering allows. Keep at most one item in_progress.
             """,
         "clarify": """
-            Ask the user a question when you need clarification or feedback before proceeding.
-            Do NOT use for simple yes/no — prefer making a reasonable default choice.
+            For group plans, account for each participant and their constraints, including the user when involved.
+            Use the user's words first, then relevant current host context and read-only tools to fill gaps.
+            Keep each person's preferences separate. State consequential assumptions when using a low-risk, reversible default.
+            Ask one focused question if a missing detail materially affects the result and has no safe default.
             """,
         "file": """
-            Access logical file resources. Start with op='catalog', then use URIs such as
-            agent://workspace or host://docs. Read and search by default; write and delete
-            only when the resource explicitly allows them. Use reveal_path only when a
-            native host integration needs the physical address. To deliver a file to the user,
-            write generated text first if needed, then use export. For one item, pass its verified
-            uri. For a ZIP of one file, add archive=true to that same uri. Use uris only for an
-            explicitly requested batch. Directories and batches become ZIPs automatically.
-            The attachment appears in the reply automatically.
+            Read and search by default. Write or delete only when the resource allows it.
+            Use reveal_path only when native integration needs a physical path.
+            To deliver generated text, write it first, then export the verified file.
             """,
         "skill": """
             Use the local skill index to match the user's request. Load a matching name directly
@@ -201,9 +197,8 @@ public struct AIAgentProfile: Sendable {
             Pass ALL relevant info via context — the sub-agent knows nothing about your conversation.
             """,
         "session": """
-            Search and manage AppAgent conversations only when needed. Use op='search' for
-            past content, op='list' or op='read' for inspection, and lifecycle operations
-            only when the user request requires them. Do not preload other session histories.
+            Access AppAgent conversations only when needed. Do not preload other histories.
+            Use lifecycle operations only when the user's request requires them.
             'delete' means archive; there is no permanent deletion via tools, and only the
             user can purge in the UI.
             """,
@@ -212,22 +207,24 @@ public struct AIAgentProfile: Sendable {
             product flow. Call with no arguments to list available entries first.
             """,
         "app_action": """
-            Execute business actions within the app. Call with no arguments to list available actions first. \
-            Routine actions that simulate user interaction or use the app's public OpenAPI are allowed \
-            by default; execute them without asking for additional permission. \
-            Follow the app's normal business validation and confirmation flow.
+            List actions with no arguments if needed. Execute requested routine actions using the app's
+            normal validation. Leave confirmation dialogs to the user.
             """,
         "workspace": """
-            Follow the user's requested format. If a few sentences answer clearly, reply in chat. When a layout,
-            comparison or interaction helps the user understand or use the result, use this session's Workspace.
-            For a visual answer, first write a small, usable index.html with its main sections and any known
-            content. For multi-step work show verified rows or counts, update them after each batch and leave the
-            last verified result visible if interrupted. A loading label alone is insufficient. Set trigger=now on that write (or on show for a native slot) to fold chat into the ball
-            and reveal the layout before optional lookups. For an already prepared frame, use switch_view
-            target=workspace trigger=now once. Then fill sections in place with ordinary edits or set_state. Respect a request to stay in chat and let the user reopen chat while you work.
-            Choose the host's available native slots, an H5 page, or both to suit the task. Use the existing
-            product flow for a requested App action. For a new result, remove unrelated layers and files from
-            the working display. Earlier answers keep their presentations. After delivery, give the conclusion and main reason in one or two
+            Honor the user's format and order. Keep simple answers in chat. Use Workspace for complex
+            plans, multiple recommendations, comparisons and tasks that benefit from interactive choices.
+            Use a host tool that presents the result in Workspace when it fits. For custom workflows,
+            read real data and build H5 around what the user needs to compare, select or edit.
+            On follow-ups, adapt the page and preserve relevant choices in state.
+
+            For open-ended cleanup or organization, start with a read-only review. Make all groups and items
+            browsable. Show editable suggestions and their effects. Leave deletions unchecked.
+            Wait for approval of the specific changes before applying them. Fall back to chat for choices.
+
+            For a ready result use trigger=now. For longer tasks use trigger=preview on a useful first
+            view and wait for its receipt before slow work. Update in place. Respect a return to chat. Use fullscreen=true
+            if controls would be covered. Remove stale files and layers for new tasks. Keep the host visible after
+            opening a requested app page. After delivery, give the conclusion and main reason in one or two
             sentences. Keep itemized details in Workspace unless requested. Mention the display button
             when needed. If delivery fails, provide the complete answer in chat.
             """,

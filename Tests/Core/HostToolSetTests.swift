@@ -7,6 +7,7 @@ final class HostToolSetTests: XCTestCase {
     private struct EchoTool: ToolProtocol {
         let name: String
         var deferredGroup: String? = nil
+        var enabled = true
         let description = "Echo."
         let operationGuides = ["read": "Read result fields"]
         let parameters = Tool.Schema(properties: [:], required: [])
@@ -65,7 +66,7 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertEqual(replaced, ["file", "bdmap_b"], "同一 namespace 再注册整组替换")
     }
 
-    func testDeferredGroupIsHiddenUntilLoaded() async throws {
+    func testDeferredOfferHidesSpentLoaderAndRestoresItWhenAnotherGroupAppears() async throws {
         let central = ToolCentral()
         await central.registerDeferredGroup(ToolGroups.debug, summary: "debugging")
         await central.register(LoadToolsTool())
@@ -82,17 +83,112 @@ final class HostToolSetTests: XCTestCase {
 
         let before = await session.executor.availableTools(session: session).map(\.name)
         XCTAssertEqual(Set(before), ["load_tools", "bdmap_route"])
-        let sources = await central.toolSourcesPrompt()
-        let prompt = try XCTUnwrap(sources)
-        XCTAssertTrue(prompt.contains("- debug: debugging"))
+        let coldPrompt = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(promptText(coldPrompt).contains("- debug: debugging"))
 
         let unknown = try await LoadToolsTool().execute(arguments: ["group": .string("nope")], session: session)
         guard case .error = unknown else {
             return XCTFail("unknown group must fail")
         }
         _ = try await LoadToolsTool().execute(arguments: ["group": .string("debug")], session: session)
-        let after = await session.executor.availableTools(session: session).map(\.name)
-        XCTAssertEqual(Set(after), ["load_tools", "bdmap_route", "app_debug_probe", "bdmap_fe_capture"])
+        let warmTools = await session.executor.availableTools(session: session)
+        let after = warmTools.map(\.name)
+        XCTAssertEqual(Set(after), ["bdmap_route", "app_debug_probe", "bdmap_fe_capture"])
+        session.syncInstalledTools(warmTools)
+        XCTAssertNil(session.tool(named: LoadToolsTool.toolName))
+        let warmPrompt = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(hasDeferredSection(warmPrompt))
+        XCTAssertTrue(promptText(warmPrompt).contains("Tools named `bdmap_*`"))
+
+        await central.register(EchoTool(name: "unregistered_probe", deferredGroup: "device_tools"))
+        let withoutGroupSummary = await session.executor.availableTools(session: session).map(\.name)
+        XCTAssertEqual(withoutGroupSummary, after, "a group without a registered summary is not loadable")
+
+        await central.registerDeferredGroup("device_tools", summary: "device info")
+        let reopened = await session.executor.availableTools(session: session).map(\.name)
+        XCTAssertEqual(Set(reopened), Set(after).union(["load_tools"]))
+        let updatedPrompt = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(promptText(updatedPrompt).contains("- device_tools: device info"))
+        XCTAssertFalse(promptText(updatedPrompt).contains("- debug: debugging"))
+    }
+
+    func testDeferredDiscoveryFollowsSessionPolicyAndEnabledTools() async throws {
+        let central = ToolCentral()
+        await central.register(LoadToolsTool())
+        await central.register(EchoTool(name: "included", deferredGroup: "debug"))
+        await central.register(EchoTool(name: "excluded", deferredGroup: "debug"))
+        await central.register(EchoTool(name: "disabled", deferredGroup: "debug", enabled: false))
+        let agent = makeIsolatedAgent(
+            profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            toolCentral: central
+        )
+        let session = await agent.createSession(
+            title: "deferred", toolPolicy: .init(excludedNames: ["included", "excluded"])
+        )
+
+        let noGroup = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(hasDeferredSection(noGroup))
+        let noTools = await session.executor.availableTools(session: session)
+        XCTAssertTrue(noTools.isEmpty)
+        let rejected = try await LoadToolsTool().execute(arguments: ["group": .string("debug")], session: session)
+        guard case .error = rejected else {
+            return XCTFail("a group with no usable tools must fail to load")
+        }
+
+        session.toolPolicy = .init(excludedNames: ["excluded", "load_tools"])
+        let noLoader = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(hasDeferredSection(noLoader))
+
+        session.toolPolicy = .init(excludedNames: ["excluded"])
+        let before = await session.executor.availableTools(session: session).map(\.name)
+        XCTAssertEqual(before, ["load_tools"], "the rejected call must not load the group")
+        let prompt = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(hasDeferredSection(prompt))
+
+        let loaded = try await LoadToolsTool().execute(arguments: ["group": .string("debug")], session: session)
+        guard case .text(let result) = loaded else {
+            return XCTFail("expected a loaded group")
+        }
+        XCTAssertEqual(result, "Loaded tool group 'debug':\n- included")
+        let offered = await session.executor.availableTools(session: session).map(\.name)
+        XCTAssertEqual(offered, ["included"])
+    }
+
+    func testDeferredHistoryRequiresMatchingSuccessfulResult() {
+        let calls: [AIAgentMessage.Content] = [
+            .toolUse(.init(id: "failed", name: "load_tools", arguments: ["group": .string("failed")])),
+            .toolUse(.init(id: "pending", name: "load_tools", arguments: ["group": .string("pending")])),
+            .toolUse(.init(id: "loaded", name: "load_tools", arguments: ["group": .string(" debug\n")])),
+            .toolUse(.init(id: "used", name: "deferred_tool", arguments: [:])),
+            .toolUse(.init(id: "unoffered", name: "unoffered_tool", arguments: [:]))
+        ]
+        let results: [AIAgentMessage.Content] = [
+            .toolResult(.init(toolCallId: "loaded", content: "Loaded tool group 'debug'")),
+            .toolResult(.init(toolCallId: "failed", content: "Denied", isError: true)),
+            .toolResult(.init(toolCallId: "used", content: "OK")),
+            .toolResult(.init(toolCallId: "unoffered", content: "Tool not found", isError: true))
+        ]
+        let restored = AISession(id: "deferred-history", messages: [
+            .init(role: .assistant, content: calls),
+            .init(role: .user, content: results)
+        ])
+        let toolGroups = ["deferred_tool": "life", "unoffered_tool": "other"]
+        XCTAssertEqual(restored.loadedToolGroups {
+            toolGroups[$0]
+        }, ["debug", "life"])
+    }
+
+    private func hasDeferredSection(_ parts: [ContentOrCacheControl<SystemPrompt>]) -> Bool {
+        promptText(parts).contains("# Tools loaded on demand")
+    }
+
+    private func promptText(_ parts: [ContentOrCacheControl<SystemPrompt>]) -> String {
+        parts.compactMap { part in
+            guard case .content(let prompt) = part else {
+                return nil
+            }
+            return prompt.text
+        }.joined(separator: "\n")
     }
 
     func testRuntimeToolsAreSplitIntoEverydayUIAndDebugObjects() {

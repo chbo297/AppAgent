@@ -395,6 +395,9 @@ extension RuntimeInspectTool {
         name appears only for a page the host never described. For class names and code-level detail, \
         use app_runtime_inspect (debug group).
         - Typical flow: ui_hierarchy → view_tree on the interesting path → view_info → act.
+        - Leave confirmation dialogs to the user. Never use UI actions to bypass missing data operations
+          or decide which of the user's items to delete. Paths are transient. After a stale path, inspect
+          again only if the requested action still requires UI. Never retry by guessing a nearby index.
 
         ACT LIKE THE USER
         - Actions require the original session to be bound to the foreground AppAgent, including its floating ball.

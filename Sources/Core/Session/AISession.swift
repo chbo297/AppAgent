@@ -184,29 +184,37 @@ public final class AISession: @unchecked Sendable {
         }
     }
 
-    /// 本会话经 `load_tools` 加载过的按需工具组（内存）。
+    /// 由宿主预加载或经 `load_tools` 加载的按需工具组（内存）。
     @Locked
-    var loadedToolGroupsInMemory: Set<String> = []
+    private var loadedToolGroupsInMemory: Set<String> = []
 
-    /// 本会话已加载的按需工具组：内存登记，加上历史里出现过的 `load_tools` 调用与组内工具调用。
-    /// 从历史推出来，重启 App 或恢复会话后仍然成立，历史里引用过的工具不会突然消失。
+    /// 从内存登记和历史中的成功回执恢复已加载组。
     func loadedToolGroups(groupOf: (String) -> String?) -> Set<String> {
         var groups = loadedToolGroupsInMemory
+        var pending: [String: String] = [:]
         for message in messages {
-            for call in message.toolCalls {
-                if call.name == LoadToolsTool.toolName, let group = call.arguments["group"]?.stringValue {
-                    groups.insert(group)
-                } else if let group = groupOf(call.name) {
-                    groups.insert(group)
+            for part in message.content {
+                switch part {
+                case .toolUse(let call):
+                    let group = call.name == LoadToolsTool.toolName
+                        ? LoadToolsTool.requestedGroup(in: call.arguments)
+                        : groupOf(call.name)
+                    pending[call.id] = group
+                case .toolResult(let result):
+                    if let group = pending.removeValue(forKey: result.toolCallId), !result.isError {
+                        groups.insert(group)
+                    }
+                default:
+                    break
                 }
             }
         }
         return groups
     }
 
-    func markToolGroupLoaded(_ group: String) {
-        $loadedToolGroupsInMemory.mutate { groups in
-            groups.insert(group)
+    func markToolGroupsLoaded(_ groups: Set<String>) {
+        $loadedToolGroupsInMemory.mutate {
+            $0.formUnion(groups)
         }
     }
 
@@ -865,8 +873,8 @@ public final class AISession: @unchecked Sendable {
     /// 出现「清单里有、执行时找不到」——模型照着清单调用，拿回一句 Tool not found。
     /// 所以每轮迭代前把执行表按**名字**对齐到清单：只补新增、删掉不再提供的。
     ///
-    /// 注意是「对齐名字」而不是整表覆盖：`ToolCentral` 对工厂注册的工具每次解析都新建
-    /// 实例，整表覆盖会把 per-session 实例在一次 run 内反复换掉，工具自己攒的状态就丢了。
+    /// 保留同名同组的会话实例，避免丢掉工具已积累的状态。同名工具换组时使用本次清单的实例，
+    /// 防止已经被分组策略筛掉的旧实例继续执行。
     func syncInstalledTools(_ tools: [any ToolProtocol]) {
         $installedTools.mutate { installed in
             var next: [String: any ToolProtocol] = [:]
@@ -878,7 +886,11 @@ public final class AISession: @unchecked Sendable {
                     continue
                 }
                 #endif
-                next[tool.name] = installed[tool.name] ?? tool
+                if let existing = installed[tool.name], existing.group == tool.group {
+                    next[tool.name] = existing
+                } else {
+                    next[tool.name] = tool
+                }
             }
             installed = next
         }

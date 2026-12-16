@@ -78,10 +78,8 @@ public struct SessionTool: SessionUIBoundTool {
         switch arguments["op"]?.stringValue ?? "list" {
         case "search", "list", "read", "read_image", "models", "archived":
             return .safe
-        case "create", "rename", "switch", "set_model", "merge", "restore", "chat_panel":
+        case "create", "rename", "switch", "set_model", "merge", "restore", "chat_panel", "archive", "delete":
             return .moderate
-        case "delete", "archive":
-            return .sensitive
         default:
             return .sensitive
         }

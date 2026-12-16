@@ -55,6 +55,39 @@ final class ToolPermissionTests: XCTestCase {
         XCTAssertEqual(harness.responder.permissionRequests, 0)
     }
 
+    func testUnregisteredSensitiveOperationCanBeAllowedAcrossSessionsAndRevoked() async throws {
+        let harness = await Harness(answer: .allowAlways, hostPolicy: false)
+        await harness.run("first")
+        let permission = try XCTUnwrap(harness.session.registeredPermissions.first)
+        XCTAssertEqual(harness.session.permissionGrant(for: permission), .always)
+        XCTAssertEqual(harness.responder.permissionRequests, 1)
+        XCTAssertEqual(harness.tool.executions, 1)
+
+        let other = await harness.agent.createSession(title: "Other")
+        other.decisionResponders = harness.session.decisionResponders
+        for await _ in other.sendMessage("second") {
+        }
+        XCTAssertEqual(harness.responder.permissionRequests, 1)
+        XCTAssertEqual(harness.tool.executions, 2)
+        let differentOperation = try XCTUnwrap(ToolOperationPermission.required(
+            for: "\(harness.tool.name):remove", level: .dangerous
+        ))
+        XCTAssertEqual(other.permissionGrant(for: differentOperation), .ask)
+
+        other.setPermissionGrant(.ask, for: permission)
+        XCTAssertFalse(harness.store.isAlwaysAllowed(permission.id))
+        await harness.run("third")
+        XCTAssertEqual(harness.responder.permissionRequests, 2)
+        XCTAssertEqual(harness.tool.executions, 3)
+    }
+
+    func testRoutineMutationExecutesWithoutPermissionCard() async {
+        let harness = await Harness(answer: .deny, op: "edit", hostPolicy: false)
+        await harness.run("edit")
+        XCTAssertEqual(harness.responder.permissionRequests, 0)
+        XCTAssertEqual(harness.tool.executions, 1)
+    }
+
     func testDelegatedSessionInheritsButCannotRequest() async {
         let harness = await Harness(answer: .allowForSession)
         let child = AISession(id: UUID().uuidString, agentMask: harness.session.agentMask, delegationDepth: 1)
@@ -87,7 +120,7 @@ private final class Harness: @unchecked Sendable {
     let responder: PermissionResponder
     let store: AppAgentPermissionStore
 
-    init(answer: DecisionOutcome, op: String = "write") async {
+    init(answer: DecisionOutcome, op: String = "write", hostPolicy: Bool = true) async {
         let suite = "permission-tests-\(UUID().uuidString)"
         store = AppAgentPermissionStore(defaults: UserDefaults(suiteName: suite)!, key: "always")
         tool = PermissionTool()
@@ -96,7 +129,8 @@ private final class Harness: @unchecked Sendable {
         let providers = ModelProviderCentral()
         await providers.register(name: "p", provider: PermissionProvider(tool: tool.name, op: op))
         var profile = AIAgentProfile(
-            autoPersist: false, toolPermissionPolicy: PermissionPolicy(), registerBuiltInTools: false
+            autoPersist: false, toolPermissionPolicy: hostPolicy ? PermissionPolicy() : nil,
+            registerBuiltInTools: false
         )
         profile.permissionStore = store
         agent = AIAgent(
@@ -170,7 +204,11 @@ private final class PermissionTool: ToolProtocol, @unchecked Sendable {
     @Locked private(set) var executions = 0
 
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        arguments["op"]?.stringValue == "read" ? .safe : .dangerous
+        switch arguments["op"]?.stringValue {
+        case "read": return .safe
+        case "edit": return .moderate
+        default: return .dangerous
+        }
     }
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {

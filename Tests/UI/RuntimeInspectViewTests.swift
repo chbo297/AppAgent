@@ -8,6 +8,19 @@ import ObjectiveC.runtime
 @MainActor
 final class RuntimeInspectViewTests: XCTestCase {
 
+    func testConfirmationWithDefaultActionCannotBeActivatedThroughChildLabel() {
+        let alert = UIAlertController(title: nil, message: "Confirm?", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        let label = UILabel()
+        alert.view.addSubview(label)
+        let rejection = DefaultRuntimeInspectProvider.activationRejection(for: label, requiresInteraction: false)
+        XCTAssertTrue(rejection?.contains("leave this confirmation") == true)
+        let ordinary = UIViewController()
+        ordinary.view.addSubview(label)
+        XCTAssertNil(DefaultRuntimeInspectProvider.activationRejection(for: label, requiresInteraction: false))
+    }
+
     func testRawKVCInvokesUndeclaredMethodButPropertyReaderMustNot() throws {
         let container = UIView()
         let probe = PropertyReadProbe()

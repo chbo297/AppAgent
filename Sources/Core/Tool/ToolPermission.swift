@@ -24,6 +24,30 @@ public struct AppAgentPermission: Sendable, Hashable, Codable {
     }
 }
 
+enum ToolOperationPermission {
+    private static let prefix = "appagent.operation.v1/"
+
+    static func required(for operationKey: String, level: Tool.SafetyLevel) -> AppAgentPermission? {
+        guard level >= .sensitive else {
+            return nil
+        }
+        return registered(id: "\(prefix)\(level.rawValue)/\(operationKey)")
+    }
+
+    static func registered(id: String) -> AppAgentPermission? {
+        guard id.hasPrefix(prefix) else {
+            return nil
+        }
+        let components = id.dropFirst(prefix.count).split(separator: "/", maxSplits: 1)
+        guard components.count == 2, let level = Tool.SafetyLevel(rawValue: String(components[0])),
+              level >= .sensitive else {
+                  return nil
+              }
+        return AppAgentPermission(id: id, title: String(components[1]),
+                                  summary: "允许 AppAgent 执行这一项操作。")
+    }
+}
+
 /// 一项权限在某个会话里的生效状态。
 public enum AppAgentPermissionGrant: String, Sendable, Codable, CaseIterable {
     /// 每次使用前询问。

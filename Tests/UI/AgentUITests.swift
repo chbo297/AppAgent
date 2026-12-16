@@ -854,7 +854,9 @@ final class AgentUITests: XCTestCase {
         ui.show()
         var outcome: DecisionOutcome?
         let answer = Task { @MainActor in
-            outcome = await session.requestDecision(.clarification(question: "Choose", choices: ["One", "Two"]))
+            outcome = await session.requestDecision(.clarification(
+                question: "Choose", choices: ["One", "Two"], allowsCustomInput: false
+            ))
         }
         defer {
             answer.cancel()
@@ -873,7 +875,7 @@ final class AgentUITests: XCTestCase {
         XCTAssertTrue(ui.viewController.chatPanelView.decisionCard.isHidden)
         XCTAssertNotNil(session.uiState.onChange, "Collapse retains data observation, unlike hide")
         XCTAssertFalse(ui.viewController.enqueueDecision(
-            .clarification(question: "Not eligible", choices: []), sessionId: session.id,
+            .clarification(question: "Not eligible", choices: [], allowsCustomInput: true), sessionId: session.id,
             requestId: UUID(), complete: { _ in
                 XCTFail("Collapsed UI cannot answer a rejected request")
             }

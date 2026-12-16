@@ -22,8 +22,8 @@ public enum DecisionRequest: Sendable, Equatable {
     case privateNetworkAccess(host: String, url: String)
     /// 工具想执行 sensitive/dangerous 操作。
     case toolAuthorization(tool: String, safetyLevel: Tool.SafetyLevel, detail: String?)
-    /// Agent 需要用户澄清或在几个方案里挑一个。
-    case clarification(question: String, choices: [String])
+    /// 请用户从给定选项中选择。允许自定义输入时，可传空选项作为开放式提问。
+    case clarification(question: String, choices: [String], allowsCustomInput: Bool)
     case reminder(AppReminderPlan)
 
     /// Explicit SDK access; an approval is capped to this turn, not the session.
@@ -55,7 +55,7 @@ public enum DecisionRequest: Sendable, Equatable {
             return "\(tool)（\(level.rawValue)）会改变状态或访问敏感数据。\(why)"
         case .reminder:
             return "确认时间后添加或更新提醒"
-        case .clarification(let question, _):
+        case .clarification(let question, _, _):
             return question
         case .appAgentInspection(let scope, let isMutation):
             let operation = isMutation ? "读取或修改" : "读取"
@@ -78,15 +78,14 @@ public enum DecisionRequest: Sendable, Equatable {
             ]
         case .reminder:
             return []
-        case .clarification(_, let choices):
-            // 最后一项永远是「自定义输入」：模型给的选项未必覆盖用户真实想法。
-            // 没有 choices 时只剩这一项，即开放式提问。
-            let listed = choices.enumerated().map { index, choice in
+        case .clarification(_, let choices, let allowsCustomInput):
+            var options = choices.enumerated().map { index, choice in
                 DecisionOption(id: "choice_\(index)", label: choice, style: .normal)
             }
-            return listed + [
-                DecisionOption(id: DecisionOption.customAnswerID, label: "自定义输入", style: .normal)
-            ]
+            if allowsCustomInput {
+                options.append(DecisionOption(id: DecisionOption.customAnswerID, label: "自定义输入"))
+            }
+            return options
         case .appAgentInspection:
             return [
                 DecisionOption(id: "allow_once", label: "仅本轮允许", style: .primary),

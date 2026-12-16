@@ -188,11 +188,11 @@ final class RequestContextTests: XCTestCase {
         )
         let session = await agent.createSession()
         session.context.promptParts = [.content(SystemPrompt("local one"))]
-        let before = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let before = await session.executor.assembleSystemPrompt(session: session, offer: .init(tools: []))
         context.promptBuilders = [PromptBuilder("dynamic rule two")]
         session.context.promptParts = [.content(SystemPrompt("local two"))]
         agent.hostProfile.definition = "later host profile"
-        let after = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let after = await session.executor.assembleSystemPrompt(session: session, offer: .init(tools: []))
         func fixed(_ parts: [ContentOrCacheControl<SystemPrompt>]) -> [String] {
             var result: [String] = []
             for part in parts {
@@ -241,7 +241,7 @@ final class RequestContextTests: XCTestCase {
         XCTAssertEqual(restored.agentMask?.hostProfile, hostProfile)
         XCTAssertEqual(restored.agentMask?.executionPolicy.maxIterations, 7)
         XCTAssertTrue(restored.context.defaultContext === context)
-        let parts = await restored.executor.assembleSystemPrompt(session: restored, tools: [])
+        let parts = await restored.executor.assembleSystemPrompt(session: restored, offer: .init(tools: []))
         let prompt = SystemPrompt.joinedText(parts)
         XCTAssertTrue(prompt.contains("current host"))
         XCTAssertTrue(prompt.contains("current runtime rule"))

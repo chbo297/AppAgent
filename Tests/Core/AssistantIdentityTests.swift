@@ -21,7 +21,7 @@ final class AssistantIdentityTests: XCTestCase {
         let agent = AIAgent(id: "identity-scopes", profile: profile, hostProfile: host,
                             sessionStorage: InMemorySessionStorage())
         let session = await agent.createSession()
-        let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let parts = await session.executor.assembleSystemPrompt(session: session, offer: .init(tools: []))
         let prompt = SystemPrompt.joinedText(parts)
 
         XCTAssertTrue(profile.identity.hasPrefix(
@@ -117,7 +117,7 @@ final class AssistantIdentityTests: XCTestCase {
                             toolCentral: ToolCentral(), memoryStorage: InMemoryMemoryStorage(),
                             sessionStorage: InMemorySessionStorage())
         let session = await agent.createSession()
-        let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
+        let parts = await session.executor.assembleSystemPrompt(session: session, offer: .init(tools: []))
         let prompts = parts.compactMap { part -> SystemPrompt? in
             if case .content(let prompt) = part {
                 return prompt
@@ -190,21 +190,63 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(AIAgentContext().messageContextProviders.isEmpty)
     }
 
-    func testWorkspaceReplyGuidanceFollowsSessionToolAvailability() async throws {
+    func testRulesUseOnlyOfferedNamesAndRespectOverrides() async throws {
         let tools = ToolCentral()
+        await tools.register(TodoTool())
+        await tools.register(ClarifyTool())
+        let profile = AIAgentProfile(
+            identity: "Host assistant",
+            toolPrompts: ["todo": "host checklist rule", "absent": "unavailable rule"],
+            registerBuiltInTools: false
+        )
+        let agent = makeIsolatedAgent(profile: profile, toolCentral: tools)
+        let session = await agent.createSession()
+        let parts = await session.executor.assembleSystemPrompt(session: session)
+        let fields = OpenAIResponsesMapper.promptFields(system: parts, messages: [], explicitCaching: false)
+        let input = try XCTUnwrap(fields["input"] as? [[String: Any]])
+        let prompt = try XCTUnwrap(input.first?["content"] as? String)
+        XCTAssertNil(fields["instructions"])
+        XCTAssertEqual(prompt.components(separatedBy: "host checklist rule").count, 2)
+        XCTAssertFalse(prompt.contains("unavailable rule"))
+        XCTAssertFalse(prompt.contains(try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["todo"])))
+        XCTAssertTrue(prompt.contains(try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["clarify"])))
+
+        session.toolPolicy = .init(excludedNames: ["todo", "clarify"])
+        let filtered = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(SystemPrompt.joinedText(filtered).contains("# Using your tools"))
+    }
+
+    func testPlanningAndPresentationGuidanceFollowSessionToolAvailability() async throws {
+        let tools = ToolCentral()
+        await tools.register(ClarifyTool())
         await tools.register(AppAgentWorkspaceTool())
         let agent = makeIsolatedAgent(
-            profile: AIAgentProfile(registerBuiltInTools: false),
+            profile: AIAgentProfile(identity: "Host assistant", registerBuiltInTools: false),
             toolCentral: tools
         )
         let session = await agent.createSession()
-        let guidance = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
+        let planning = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["clarify"])
+        let presentation = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
+        XCTAssertTrue(planning.contains("each participant"))
+        XCTAssertTrue(planning.contains("current host context"))
+        XCTAssertTrue(planning.contains("no safe default"))
+        XCTAssertTrue(presentation.contains("host tool that presents the result in Workspace"))
+        XCTAssertTrue(presentation.contains("read real data and build H5"))
+        XCTAssertTrue(presentation.contains("preserve relevant choices"))
+        XCTAssertTrue(presentation.contains("read-only review"))
+        XCTAssertTrue(presentation.contains("Make all groups and items"))
+        XCTAssertTrue(presentation.contains("Leave deletions unchecked"))
+        XCTAssertTrue(presentation.contains("approval of the specific changes"))
+
         let enabled = await session.executor.assembleSystemPrompt(session: session)
-        XCTAssertTrue(SystemPrompt.joinedText(enabled).contains(guidance))
+        let instructions = SystemPrompt.joinedText(enabled)
+        XCTAssertTrue(instructions.contains(planning))
+        XCTAssertTrue(instructions.contains(presentation))
 
         session.toolPolicy = .init(excludedNames: ["workspace"])
-        let disabled = await session.executor.assembleSystemPrompt(session: session)
-        XCTAssertFalse(SystemPrompt.joinedText(disabled).contains(guidance))
+        let chatOnly = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(SystemPrompt.joinedText(chatOnly).contains(planning))
+        XCTAssertFalse(SystemPrompt.joinedText(chatOnly).contains(presentation))
     }
 
     func testSessionToolPromptsDescribeOnDemandHistoryAndArchiveOnlyDeletion() throws {

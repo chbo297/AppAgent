@@ -11,9 +11,13 @@ extension AISession {
     /// 权限状态变化时 `uiState` 发出的 key，设置页据此刷新。
     public static let permissionsChangedKey = "permissionGrants"
 
-    /// 宿主登记的全部权限（设置页按这个顺序展示）。没有登记时为空。
+    /// 宿主登记的权限及已经记住的 SDK 操作权限。
     public var registeredPermissions: [AppAgentPermission] {
-        agentMask?.profile.toolPermissionPolicy?.permissions ?? []
+        let host = agentMask?.profile.toolPermissionPolicy?.permissions ?? []
+        let hostIDs = Set(host.map(\.id))
+        let sdk = permissionGrants.union(permissionStore.alwaysAllowedIDs).subtracting(hostIDs)
+            .sorted().compactMap(ToolOperationPermission.registered(id:))
+        return host + sdk
     }
 
     /// 一项权限在本会话里的生效状态。始终允许优先；委派任务继承父会话的本会话授权。

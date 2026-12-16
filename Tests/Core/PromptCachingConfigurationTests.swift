@@ -210,10 +210,14 @@ final class PromptCachingConfigurationTests: XCTestCase {
         let parts: [ContentOrCacheControl<SystemPrompt>] = [
             .content(.init("fixed", kind: .sharedRules)), .cacheControl, .content(.init("changing"))
         ]
+        let activity = StreamIdleGuard.Activity()
         do {
-            for try await _ in requestProvider.streamCompletion(
-                messages: [.user("current")], system: parts, tools: [], modelId: modelId
-            ) {
+            let stream = StreamIdleGuard.Activity.$current.withValue(activity) {
+                requestProvider.streamCompletion(
+                    messages: [.user("current")], system: parts, tools: [], modelId: modelId
+                )
+            }
+            for try await _ in stream {
             }
             XCTFail("Expected the offline request-body echo")
             return [:]
@@ -221,7 +225,12 @@ final class PromptCachingConfigurationTests: XCTestCase {
             XCTAssertEqual(status, 400)
             let capability = provider.modelSpec(for: modelId)?.supportsExplicitPromptCaching == true
             print("CACHE_REQUEST_BODY protocol=\(provider.apiProtocol.rawValue) model=\(modelId) supportsExplicitPromptCaching=\(capability) body=\(body)")
-            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            let metrics = activity.state.wrappedValue.metrics
+            XCTAssertEqual(metrics.requestBytes, body.utf8.count)
+            XCTAssertNotNil(metrics.headersReceived)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            XCTAssertEqual(Data(body.utf8), try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+            return object
         }
     }
 

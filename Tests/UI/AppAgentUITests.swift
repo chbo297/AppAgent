@@ -260,15 +260,18 @@ final class AppAgentUITests: XCTestCase {
 
         let card = AppAgentDecisionCardView(frame: bounds)
         host.view.addSubview(card)
-        card.configure(with: .clarification(question: "怎么去？", choices: ["步行"]))
+        card.configure(with: .clarification(question: "怎么去？", choices: ["步行"], allowsCustomInput: true))
         card.layoutIfNeeded()
 
-        func control<T: UIView>(_ type: T.Type, _ suffix: String) throws -> T {
+        func view(_ suffix: String) -> UIView? {
             let views = card.subviews + card.subviews.flatMap(\.subviews)
-            let match = views.first { view in
+            return views.first { view in
                 view.accessibilityIdentifier == "appagent.decision." + suffix
             }
-            return try XCTUnwrap(match as? T)
+        }
+
+        func control<T: UIView>(_ type: T.Type, _ suffix: String) throws -> T {
+            return try XCTUnwrap(view(suffix) as? T)
         }
 
         let custom = try control(AppAgentDecisionOptionRow.self, "custom")
@@ -309,7 +312,7 @@ final class AppAgentUITests: XCTestCase {
         try invokeRegisteredAction(submit)
         XCTAssertEqual(answers, [.answer("骑车🚲去")])
 
-        card.configure(with: .clarification(question: "还有补充吗？", choices: ["不用"]))
+        card.configure(with: .clarification(question: "还有补充吗？", choices: ["不用"], allowsCustomInput: true))
         XCTAssertTrue(input.text.isEmpty)
         XCTAssertFalse(input.isHidden)
         XCTAssertFalse(input.isFirstResponder)
@@ -319,6 +322,20 @@ final class AppAgentUITests: XCTestCase {
         try invokeRegisteredAction(nextPreset)
         try invokeRegisteredAction(submit)
         XCTAssertEqual(answers.last, .answer("不用"))
+
+        let choices = ["本次", "持续", "恢复"]
+        card.configure(with: .clarification(question: "如何生效？", choices: choices, allowsCustomInput: false))
+        XCTAssertNil(view("custom"))
+        XCTAssertTrue(input.isHidden)
+        XCTAssertFalse(submit.isEnabled)
+        for (index, choice) in choices.enumerated() {
+            let row = try control(AppAgentDecisionOptionRow.self, "choice_\(index)")
+            try invokeRegisteredAction(row)
+            try invokeRegisteredAction(submit)
+            XCTAssertEqual(answers.last, .answer(choice))
+        }
+        try invokeRegisteredAction(control(UIButton.self, "skip"))
+        XCTAssertEqual(answers.last, .answer(nil))
     }
 #endif
 
@@ -358,7 +375,7 @@ final class AppAgentUITests: XCTestCase {
     func testDecisionReturnsNilWithoutAnySurface() async {
         let cardController = AppAgentDecisionCardController()
         let outcome = await cardController.respond(
-            to: .clarification(question: "选哪个？", choices: []),
+            to: .clarification(question: "选哪个？", choices: [], allowsCustomInput: true),
             session: AISession(id: "no-surface")
         )
         XCTAssertNil(outcome)

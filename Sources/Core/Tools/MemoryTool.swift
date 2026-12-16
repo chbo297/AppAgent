@@ -11,12 +11,7 @@ import Foundation
 /// Reference: hermes-agent `memory` tool.
 public struct MemoryTool: ToolProtocol {
     public let name = "memory"
-    public let description = """
-        Save durable information to persistent memory that survives across sessions. \
-        Use action 'add' to store new facts, 'search' to recall past memories, 'remove' to delete an entry. \
-        Save user preferences, environment details, and stable conventions proactively. \
-        Do NOT save task progress or temporary state.
-        """
+    public let description = "Store, recall or remove durable information across sessions."
     public let parameters = Tool.Schema(
         properties: [
             "action": .string(
