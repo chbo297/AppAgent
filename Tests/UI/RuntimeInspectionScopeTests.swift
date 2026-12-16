@@ -135,7 +135,21 @@ final class RuntimeInspectionScopeTests: XCTestCase {
             XCTAssertNotNil(DefaultRuntimeInspectProvider.resolveClass(name, context: sdk))
             let shortName = String(describing: cls)
             XCTAssertNil(DefaultRuntimeInspectProvider.resolveClass(shortName, context: host))
-            XCTAssertNotNil(DefaultRuntimeInspectProvider.resolveClass(shortName, context: all))
+            XCTAssertTrue(DefaultRuntimeInspectProvider.resolveClass(name, context: all) === cls)
+
+            // UIKit can register a KVO subclass with the same dotted suffix after a window is shown.
+            let names = await provider.classList(matching: shortName, context: all)
+            let matches = names.filter {
+                $0.hasSuffix("." + shortName)
+            }
+            XCTAssertTrue(matches.contains(name))
+            let resolved: AnyClass? = DefaultRuntimeInspectProvider.resolveClass(shortName, context: all)
+            if matches.count == 1 {
+                XCTAssertTrue(resolved === cls, shortName)
+            } else {
+                XCTAssertNil(resolved, "Ambiguous short name: \(matches)")
+            }
+
             let hostClasses = await provider.classList(matching: name, context: host)
             let sdkClasses = await provider.classList(matching: name, context: sdk)
             XCTAssertFalse(hostClasses.contains(name))
