@@ -219,4 +219,27 @@ struct DemoConfig {
             fallbacks: selection.fallbacks ?? []
         )
     }
+
+    #if DEBUG
+    static var localModelDefaults: (providers: [(name: String, provider: any ModelProvider)], policy: ModelPolicy)? {
+        guard Bundle.main.url(forResource: "config", withExtension: "json") != nil,
+              let policy = modelPolicy else {
+                  return nil
+              }
+        let primary = policy.primary.split(separator: "/", maxSplits: 1)
+        let providers = allProviders
+        guard primary.count == 2,
+              let provider = providers.first(where: {
+                  $0.name == primary[0]
+              })?.provider,
+              provider.models.contains(where: {
+                  $0.id == primary[1]
+              }),
+              AppAgentEndpointSettings(baseURL: provider.baseURL, apiKey: provider.apiKey).hasUsableBaseURL,
+              !provider.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                  return nil
+              }
+        return (providers, policy)
+    }
+    #endif
 }

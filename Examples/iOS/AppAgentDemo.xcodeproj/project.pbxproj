@@ -11,11 +11,33 @@
 		A1B2C3D4E5F6A7B800000084 /* BOUIKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F6A7B800000086 /* BOUIKit */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		A1B2C3D4E5F6A7B800000091 /* AppAgentDemo proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1B2C3D4E5F6A7B800000030 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1B2C3D4E5F6A7B800000020;
+			remoteInfo = AppAgentDemo;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
+		A1B2C3D4E5F6A7B800000092 /* AppAgentPermissionUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = AppAgentPermissionUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
 		A1B2C3D4E5F6A7B800000003 /* AppAgentDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AppAgentDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		A1B2C3D4E5F6A7B800000093 /* Permission UI tests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests/Permissions;
+			sourceTree = "<group>";
+		};
 		A1B2C3D4E5F6A7B800000004 /* Sources */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Sources;
@@ -60,6 +82,7 @@
 				A1B2C3D4E5F6A7B800000071 /* ObjCSupport */,
 				A1B2C3D4E5F6A7B800000004 /* Sources */,
 				A1B2C3D4E5F6A7B800000005 /* Resources */,
+				A1B2C3D4E5F6A7B800000093 /* Permission UI tests */,
 				A1B2C3D4E5F6A7B800000011 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -68,6 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F6A7B800000003 /* AppAgentDemo.app */,
+				A1B2C3D4E5F6A7B800000092 /* AppAgentPermissionUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -102,6 +126,23 @@
 			productReference = A1B2C3D4E5F6A7B800000003 /* AppAgentDemo.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A1B2C3D4E5F6A7B800000090 /* AppAgentPermissionUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1B2C3D4E5F6A7B800000098 /* Build configuration list for PBXNativeTarget "AppAgentPermissionUITests" */;
+			buildPhases = (
+				A1B2C3D4E5F6A7B800000094 /* Sources */,
+			);
+			dependencies = (
+				A1B2C3D4E5F6A7B800000095 /* AppAgentDemo dependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A1B2C3D4E5F6A7B800000093 /* Permission UI tests */,
+			);
+			name = AppAgentPermissionUITests;
+			productName = AppAgentPermissionUITests;
+			productReference = A1B2C3D4E5F6A7B800000092 /* AppAgentPermissionUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -111,6 +152,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A1B2C3D4E5F6A7B800000090 = {
+						TestTargetID = A1B2C3D4E5F6A7B800000020;
+					};
+				};
 			};
 			buildConfigurationList = A1B2C3D4E5F6A7B800000050 /* Build configuration list for PBXProject "AppAgentDemo" */;
 			developmentRegion = en;
@@ -131,6 +177,7 @@
 			projectRoot = "";
 			targets = (
 				A1B2C3D4E5F6A7B800000020 /* AppAgentDemo */,
+				A1B2C3D4E5F6A7B800000090 /* AppAgentPermissionUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -153,7 +200,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1B2C3D4E5F6A7B800000094 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1B2C3D4E5F6A7B800000095 /* AppAgentDemo dependency */ = {
+			isa = PBXTargetDependency;
+			target = A1B2C3D4E5F6A7B800000020 /* AppAgentDemo */;
+			targetProxy = A1B2C3D4E5F6A7B800000091 /* AppAgentDemo proxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1B2C3D4E5F6A7B800000041 /* Debug */ = {
@@ -349,6 +410,34 @@
 			};
 			name = Release;
 		};
+		A1B2C3D4E5F6A7B800000096 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.appagent.demo.permission-ui-tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = AppAgentDemo;
+			};
+			name = Debug;
+		};
+		A1B2C3D4E5F6A7B800000097 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.appagent.demo.permission-ui-tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = AppAgentDemo;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -369,6 +458,15 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
+		};
+		A1B2C3D4E5F6A7B800000098 /* Build configuration list for PBXNativeTarget "AppAgentPermissionUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1B2C3D4E5F6A7B800000096 /* Debug */,
+				A1B2C3D4E5F6A7B800000097 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
 

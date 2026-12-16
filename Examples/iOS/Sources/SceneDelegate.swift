@@ -12,6 +12,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var agentUI: AgentUI?
     var regionDebugOverlay: AppAgentRegionDebugOverlay?
     var agent: AIAgent?
+    private var liveMetricDemo: DemoWorkspaceLiveMetric?
 
     func scene(
         _ scene: UIScene,
@@ -21,6 +22,42 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else {
             return
         }
+
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-permission-ui-test") {
+            let host = UIWindow(windowScene: windowScene)
+            let controller = UIViewController()
+            controller.view.backgroundColor = .systemBackground
+            host.rootViewController = controller
+            host.makeKeyAndVisible()
+            hostWindow = host
+            Task { @MainActor in
+                do {
+                    agentUI = try await DemoPermissionTestFixture.start(in: windowScene)
+                } catch {
+                    showAlert(on: controller, title: "Permission test setup failed", message: error.localizedDescription)
+                }
+            }
+            return
+        }
+        #endif
+
+        #if APPAGENT_LONG_CHAT_BENCHMARK
+        if ProcessInfo.processInfo.arguments.contains("-long-chat-benchmark") {
+            let host = UIWindow(windowScene: windowScene)
+            let controller = UIViewController()
+            controller.view.backgroundColor = .systemBackground
+            host.rootViewController = controller
+            host.makeKeyAndVisible()
+            hostWindow = host
+            Task { @MainActor in
+                await DemoLongChatBenchmark.run(in: windowScene, retainUI: {
+                    self.agentUI = $0
+                })
+            }
+            return
+        }
+        #endif
 
         Logger.isEnabled = true
         Logger.minimumLevel = .debug
@@ -40,6 +77,24 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         // 1) Host app's own window (any normal iOS app would do this).
         let host = UIWindow(windowScene: windowScene)
+        if ProcessInfo.processInfo.arguments.contains("-show-workspace-live-metric")
+            || ProcessInfo.processInfo.arguments.contains("-verify-workspace-live-metric") {
+            let demo = DemoWorkspaceLiveMetric()
+            liveMetricDemo = demo
+            host.rootViewController = demo.controller
+            host.makeKeyAndVisible()
+            hostWindow = host
+            Task { @MainActor in
+                self.agentUI = await demo.start(in: windowScene)
+            }
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-show-result-reference-demo") {
+            host.rootViewController = UINavigationController(rootViewController: DemoResultReferenceViewController())
+            host.makeKeyAndVisible()
+            hostWindow = host
+            return
+        }
         let tabs = HostTabBarController()
         host.rootViewController = tabs
         host.makeKeyAndVisible()
@@ -48,11 +103,29 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         // 2) SDK chat UI – mounted in its own independent overlay window.
         Task { @MainActor [tabs] in
-            // 用户在会话列表的「设置」里填写自己的接口地址、API Key 并选择模型。
-            // 未保存配置时保持为空，由 SDK 的统一校验拒绝未完成的配置。
+            // 已保存的设置（包括显式清除）优先。Debug Demo 首次启动可用本地配置。
             let settings = AppAgentSettingsStore.loadOrDefault()
+            let providerCentral: ModelProviderCentral
+            let defaultModelPolicy: ModelPolicy?
+            #if DEBUG
+            let localDefaults = AppAgentSettingsStore.hasSavedConfiguration ? nil : DemoConfig.localModelDefaults
+            defaultModelPolicy = localDefaults?.policy
+            if let localDefaults, !Self.didConfigureAgent {
+                let localRegistry = ModelProviderCentral()
+                for entry in localDefaults.providers {
+                    await localRegistry.register(name: entry.name, provider: entry.provider)
+                }
+                providerCentral = localRegistry
+            } else {
+                providerCentral = .default
+            }
+            #else
+            providerCentral = .default
+            defaultModelPolicy = nil
+            #endif
 
-            if !settings.isUsable, !isSelfCheck, !showsSampleConversation, let presenter = host.rootViewController {
+            if !settings.isUsable, defaultModelPolicy == nil, !isSelfCheck, !showsSampleConversation,
+               let presenter = host.rootViewController {
                 showAlert(
                     on: presenter,
                     title: "尚未完成模型配置",
@@ -60,11 +133,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 )
             }
 
-            let agentProfile = AIAgentProfile(
+            var agentProfile = AIAgentProfile(
                 additionalPromptBuilders: [
                     PromptBuilder("Be concise and helpful."),
                     PromptBuilder("If unsure, say so honestly.")
                 ]
+            )
+            agentProfile.executionPolicy.defersHistoricalScreenshots = ProcessInfo.processInfo.arguments.contains(
+                "-historical-screenshot-pilot"
             )
 
             let agent = AIAgent.default
@@ -73,7 +149,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let ui: AgentUI
             do {
                 if !Self.didConfigureAgent {
-                    try agent.configure(profile: agentProfile)
+                    try agent.configure(profile: agentProfile, providerCentral: providerCentral, modelPolicy: defaultModelPolicy)
                     Self.didConfigureAgent = true
                 }
                 self.agent = agent

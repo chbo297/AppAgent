@@ -1443,7 +1443,7 @@ enum CapabilitySelfCheck {
                        && AppAgentDecisionCardView.outcome(for: authRequest, optionIndex: 1) == .allowForSession
                        && AppAgentDecisionCardView.outcome(for: authRequest, optionIndex: 2) == .deny,
                    detail: "仅本次 / 本会话 / 拒绝")
-        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A", "B"])
+        let clarify = DecisionRequest.clarification(question: "选哪个？", choices: ["A", "B"], allowsCustomInput: true)
         rec.record("澄清卡片复用同一控件",
                    ok: AppAgentDecisionCardView.outcome(for: clarify, optionIndex: 1) == .answer("B"),
                    detail: "choices → answer")
@@ -1517,9 +1517,9 @@ final class SelfCheckDecisionResponder: DecisionResponder, @unchecked Sendable {
             return await MainActor.run { Self.outcome }
         case .reminder:
             return .deny
-        case .clarification(_, let choices):
+        case .clarification(_, let choices, let allowsCustomInput):
             // 冒充用户点了第一个选项；开放式提问就给一句固定回答。
-            return .answer(choices.first ?? "自检自动回答")
+            return .answer(choices.first ?? (allowsCustomInput ? "自检自动回答" : nil))
         case .toolAuthorization:
             // 自检直连 execute，不经过 LLMExecutor，这条一般走不到；放行以免误挂。
             return .allowOnce

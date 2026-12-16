@@ -46,7 +46,7 @@ final class HostTabBarController: UITabBarController {
             selectedImage: UIImage(systemName: "house.fill")
         )
 
-        let browse = HostPlaceholderViewController(label: "Host App – Browse")
+        let browse = DemoResultReferenceViewController()
         browse.tabBarItem = UITabBarItem(
             title: "Browse",
             image: UIImage(systemName: "magnifyingglass"),
