@@ -72,8 +72,8 @@ struct SessionLifecycleExecutor: ToolProtocol {
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
         case "list", "read", "models", "archived": return .safe
-        case "create", "rename", "switch", "set_model", "merge", "restore": return .moderate
-        case "clear", "delete", "archive": return .sensitive
+        case "create", "rename", "switch", "set_model", "merge", "restore", "delete", "archive": return .moderate
+        case "clear": return .sensitive
         default: return .moderate
         }
     }
@@ -172,6 +172,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
                 "sessions": .array(snapshots.map { snapshot in .object([
                     "session_id": .string(snapshot.id), "title": .string(snapshot.title),
                     "message_count": .number(Double(snapshot.messages.count)),
+                    "history_read_only": .bool(snapshot.isHistoryReadOnly),
                     "archived_at": snapshot.archivedAt.map {
                         .string(ISO8601DateFormatter().string(from: $0))
                     } ?? .null
@@ -235,6 +236,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
                 "created_at": .string(iso.string(from: s.createdAt)),
                 "updated_at": .string(iso.string(from: s.updatedAt)),
                 "is_current": .bool(s.id == current.id),
+                "history_read_only": .bool(s.isHistoryReadOnly),
                 "status": .string(status(of: s)),
                 "is_streaming": .bool(s.uiState.isStreaming),
                 "model": .string(modelDescription(of: s))
@@ -276,6 +278,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
                 "session_id": .string(target.id),
                 "title": .string(target.title),
                 "message_count": .number(Double(all.count)),
+                "history_read_only": .bool(target.isHistoryReadOnly),
                 "returned": .number(Double(messages.count)),
                 "offset": .number(Double(offset)),
                 "limit": .number(Double(limit)),
@@ -298,6 +301,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
             let hasMore = end < data.count
             return .json(.object([
                 "session_id": .string(target.id), "message_id": .string(all[offset].id),
+                "history_read_only": .bool(target.isHistoryReadOnly),
                 "message_count": .number(Double(all.count)), "offset": .number(Double(offset)),
                 "message_byte_offset": .number(Double(start)),
                 "message_json_bytes": .number(Double(data.count)),

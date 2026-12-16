@@ -7,6 +7,7 @@ public enum SessionLifecycleError: Error, LocalizedError, Sendable {
     case conflict(String)
     case running(String)
     case invalid(String)
+    case historyReadOnly
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +17,7 @@ public enum SessionLifecycleError: Error, LocalizedError, Sendable {
         case .conflict(let id): return "Session '\(id)' already exists in the destination."
         case .running(let id): return "Session '\(id)' is running or has an unfinished turn. Stop it and wait for completion first."
         case .invalid(let message): return message
+        case .historyReadOnly: return "此会话使用较新的存储格式或有无法读取的记录。已保留原文件，可查看已恢复的历史。"
         }
     }
 }

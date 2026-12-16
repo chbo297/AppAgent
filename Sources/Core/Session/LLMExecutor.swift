@@ -165,6 +165,11 @@ public final class LLMExecutor: @unchecked Sendable {
                 return
             }
 
+            guard !session.isHistoryReadOnly else {
+                journal.failed(SessionLifecycleError.historyReadOnly)
+                return
+            }
+
             guard self.isActiveRun(runID), !Task.isCancelled else {
                 journal.failed(AIAgentError.cancelled)
                 return

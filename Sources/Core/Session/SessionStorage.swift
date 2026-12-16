@@ -28,10 +28,29 @@ public extension SessionStorage {
     func purgeArchived(id: String) async throws { throw SessionLifecycleError.unsupported }
 }
 
+/// A repository that resumes cleanup of independent chat files after a committed purge.
+protocol DurableChatFilePurgeStorage: SessionStorage {
+}
+
+/// Storage that can validate the target's owner and commit a Trash operation in one transaction.
+protocol OwnedSessionArchiveStorage: SessionStorage {
+    func restoreArchived(id: String, ownerID: String?) async throws -> SessionSnapshot
+    func purgeArchived(id: String, ownerID: String?) async throws
+}
+
 /// A serializable snapshot of a session for persistence.
 /// Uses AIAgentMessage directly (which is Codable) for full-fidelity round-trip persistence
 /// including tool calls and tool results.
 public struct SessionSnapshot: Sendable, Codable {
+    /// Increment when a new writer adds data an older reader must preserve on disk.
+    public static let currentFormatVersion = 1
+
+    /// Version 0 is legacy. A malformed version field is represented as -1.
+    public internal(set) var formatVersion: Int
+    /// A readable projection of an unsupported or partially decoded snapshot.
+    public internal(set) var isHistoryReadOnly = false
+    /// The saved format and conversation are understood. Only workspace data needed recovery.
+    private(set) var allowsWorkspacePreview = false
     public let id: String
     public let title: String
     public let createdAt: Date
@@ -43,7 +62,7 @@ public struct SessionSnapshot: Sendable, Codable {
     /// Execution policy captured when the session was persisted.
     /// Optional for backward compatibility with snapshots written before policy persistence.
     public let executionPolicy: AIAgentExecutionPolicy?
-    public let archivedAt: Date?
+    public private(set) var archivedAt: Date?
     public let ownerAgentID: String?
     /// 「在本会话中允许」的权限 id。后加的键，旧快照缺它就是没有授权。
     public let permissionGrants: [String]?
@@ -55,6 +74,11 @@ public struct SessionSnapshot: Sendable, Codable {
     public let workspace: SessionWorkspace?
     public let selectedWorkspaceRunID: UUID?
 
+    private enum CodingKeys: String, CodingKey {
+        case formatVersion, id, title, createdAt, updatedAt, messages, metadata, turnRecords, executionPolicy
+        case archivedAt, ownerAgentID, permissionGrants, chatPanel, workspace, selectedWorkspaceRunID
+    }
+
     public init(id: String, title: String, createdAt: Date, updatedAt: Date,
                 messages: [AIAgentMessage], metadata: [String: String]? = nil,
                 turnRecords: [AIAgentTurnRecord]? = nil,
@@ -63,6 +87,7 @@ public struct SessionSnapshot: Sendable, Codable {
                 permissionGrants: [String]? = nil,
                 chatPanel: SessionChatPanel? = nil,
                 workspace: SessionWorkspace? = nil, selectedWorkspaceRunID: UUID? = nil) {
+        self.formatVersion = Self.currentFormatVersion
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -79,35 +104,71 @@ public struct SessionSnapshot: Sendable, Codable {
         self.selectedWorkspaceRunID = selectedWorkspaceRunID
     }
 
-    /// 手写解码只为一件事：**turnRecords 解不开不能拖垮整个快照**。
-    ///
-    /// `FileSessionStorage.loadAll` 对解码失败的文件是整份跳过的，所以「新加的键
-    /// 格式变了」会变成「整段对话没了」。对话记录比阶段信息重要得多，这里 `try?` 吞掉。
+    /// 可选的补充数据解码失败时保留聊天。无法读取已写入的执行策略时按只读恢复。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = container.contains(.formatVersion) ? (try? container.decode(Int.self, forKey: .formatVersion)) : 0
+        self.formatVersion = version ?? -1
+        let supportedVersion = version.map {
+            (0...Self.currentFormatVersion).contains($0)
+        } ?? false
         self.id = try container.decode(String.self, forKey: .id)
         self.title = try container.decode(String.self, forKey: .title)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
         self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
-        self.messages = try container.decode([AIAgentMessage].self, forKey: .messages)
+        let decodedMessages = try? container.decode([SnapshotMessage].self, forKey: .messages)
+        self.messages = decodedMessages?.compactMap(\.value) ?? []
         self.metadata = try? container.decodeIfPresent([String: String].self, forKey: .metadata)
-        self.turnRecords = try? container.decodeIfPresent([AIAgentTurnRecord].self, forKey: .turnRecords)
-        self.executionPolicy = try? container.decodeIfPresent(AIAgentExecutionPolicy.self, forKey: .executionPolicy)
+        let decodedRecords = try? container.decodeIfPresent([SnapshotEntry<AIAgentTurnRecord>].self, forKey: .turnRecords)
+        self.turnRecords = decodedRecords?.compactMap(\.value)
+        let unreadableRecords = container.contains(.turnRecords) && (try? container.decodeNil(forKey: .turnRecords)) == false
+            && (decodedRecords == nil || decodedRecords?.contains(where: {
+                $0.value == nil
+            }) == true)
+        let unreadableHistory = !supportedVersion || decodedMessages == nil
+            || decodedMessages?.contains(where: \.recovered) == true || unreadableRecords
+        if container.contains(.executionPolicy) {
+            self.executionPolicy = (try? container.decode(AIAgentExecutionPolicy.self, forKey: .executionPolicy))
+                ?? AIAgentExecutionPolicy(toolMutationPolicy: .readOnly)
+        } else {
+            self.executionPolicy = nil
+        }
         self.archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
         self.ownerAgentID = try container.decodeIfPresent(String.self, forKey: .ownerAgentID)
         self.permissionGrants = try? container.decodeIfPresent([String].self, forKey: .permissionGrants)
         self.chatPanel = try? container.decodeIfPresent(SessionChatPanel.self, forKey: .chatPanel)
         self.selectedWorkspaceRunID = try? container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceRunID)
-        self.workspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
+        let decodedWorkspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
+        self.workspace = decodedWorkspace
+        func lostWorkspaceData(_ workspace: SessionWorkspace) -> Bool {
+            workspace.recoveredSlots || SessionWorkspaceLimits.violation(in: workspace) != nil
+        }
+        let unreadableWorkspace = container.contains(.workspace) && (try? container.decodeNil(forKey: .workspace)) == false
+            && (decodedWorkspace.map(lostWorkspaceData) ?? true)
+        let unreadablePresentation = decodedRecords?.contains { entry in
+            entry.value?.workspacePresentation.map(lostWorkspaceData) ?? false
+        } ?? false
+        let recoveredWorkspace = unreadableWorkspace || unreadablePresentation
+        self.isHistoryReadOnly = unreadableHistory || recoveredWorkspace
+        self.allowsWorkspacePreview = !unreadableHistory && recoveredWorkspace
     }
 
     func withArchivedAt(_ date: Date?) -> SessionSnapshot {
-        SessionSnapshot(id: id, title: title, createdAt: createdAt, updatedAt: updatedAt,
-                        messages: messages, metadata: metadata, turnRecords: turnRecords,
-                        executionPolicy: executionPolicy,
-                        archivedAt: date, ownerAgentID: ownerAgentID,
-                        permissionGrants: permissionGrants,
-                        chatPanel: chatPanel, workspace: workspace, selectedWorkspaceRunID: selectedWorkspaceRunID)
+        var snapshot = self
+        snapshot.archivedAt = date
+        return snapshot
+    }
+
+    func belongs(to agentID: String?) -> Bool {
+        guard let agentID else {
+            return ownerAgentID == nil
+        }
+        if let ownerAgentID {
+            return ownerAgentID == agentID
+        }
+        // Older snapshots only have the generated ID. A loose prefix would let a claim a_b.
+        let prefix = NSRegularExpression.escapedPattern(for: agentID)
+        return id.range(of: "^\(prefix)_[0-9]{8}_[0-9]{6}_[0-9]{3,}$", options: .regularExpression) != nil
     }
 }
 
@@ -122,6 +183,9 @@ public actor InMemorySessionStorage: SessionStorage {
     public init() {}
 
     public func save(session: SessionSnapshot) throws {
+        guard !session.isHistoryReadOnly else {
+            throw SessionLifecycleError.historyReadOnly
+        }
         guard archived[session.id] == nil, !purged.contains(session.id) else {
             throw SessionLifecycleError.inactive(session.id)
         }
@@ -142,6 +206,9 @@ public actor InMemorySessionStorage: SessionStorage {
     }
 
     private func archiveSnapshot(_ session: SessionSnapshot) throws {
+        guard !session.isHistoryReadOnly else {
+            throw SessionLifecycleError.historyReadOnly
+        }
         guard archived[session.id] == nil, !purged.contains(session.id) else {
             throw SessionLifecycleError.inactive(session.id)
         }
@@ -174,10 +241,14 @@ public actor InMemorySessionStorage: SessionStorage {
 
 // MARK: - File-Based Storage
 
-/// File-based session storage using JSON files.
-/// Degrades gracefully: corrupted files are skipped during loadAll.
-public actor FileSessionStorage: SessionStorage {
+/// File-based session storage using JSON files. Recoverable snapshots can be
+/// browsed read-only, and unreadable files are skipped when listing a directory.
+public actor FileSessionStorage: SessionStorage, DurableChatFilePurgeStorage, OwnedSessionArchiveStorage {
     private let directory: URL
+    private let removeChatFiles: @Sendable (String) throws -> Void
+    // A nonempty marker means cleanup is pending. This replaces any session payload
+    // before clearing attachments, so an attachment error cannot retain chat text.
+    private static let pendingPurge = Data([1])
     // File operations are synchronous and short. Share a lock across instances, because two
     // storage actors may point at the same repository (including symlink aliases).
     // Recursive only for delete -> load/archive; no suspension occurs while this is held.
@@ -190,6 +261,11 @@ public actor FileSessionStorage: SessionStorage {
     }
 
     public init(directory: URL? = nil) {
+        self.init(directory: directory, removeChatFiles: ChatFile.removeFiles(for:))
+    }
+
+    init(directory: URL?, removeChatFiles: @escaping @Sendable (String) throws -> Void) {
+        self.removeChatFiles = removeChatFiles
         if let directory {
             self.directory = directory
         } else {
@@ -228,12 +304,22 @@ public actor FileSessionStorage: SessionStorage {
     }
 
     private func write(_ session: SessionSnapshot, to url: URL) throws {
+        guard !session.isHistoryReadOnly, (0...SessionSnapshot.currentFormatVersion).contains(session.formatVersion) else {
+            throw SessionLifecycleError.historyReadOnly
+        }
+        if exists(url) {
+            guard (try? read(url))?.isHistoryReadOnly == false else {
+                throw SessionLifecycleError.historyReadOnly
+            }
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .prettyPrinted
-        let data = try encoder.encode(session)
+        var snapshot = session
+        snapshot.formatVersion = SessionSnapshot.currentFormatVersion
+        let data = try encoder.encode(snapshot)
         try data.write(to: url, options: .atomic)
     }
 
@@ -253,15 +339,34 @@ public actor FileSessionStorage: SessionStorage {
     }
 
     public func loadAll() throws -> [SessionSnapshot] {
-        try transaction { try loadDirectory(directory).map { $0.withArchivedAt(nil) } }
+        try transaction {
+            do {
+                finishInterruptedPurges(in: try files(in: trash))
+            }
+            catch {
+                Logger.warning("FileSessionStorage", "Cannot check for interrupted purges: \(error)")
+            }
+            return try loadSnapshots(from: files(in: directory)).map {
+                $0.withArchivedAt(nil)
+            }
+        }
     }
 
-    private func loadDirectory(_ root: URL) throws -> [SessionSnapshot] {
+    private func files(in root: URL) throws -> [URL] {
         guard exists(root) else { return [] }
-        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        return files.compactMap { url in
+        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+    }
+
+    private func loadSnapshots(from files: [URL]) -> [SessionSnapshot] {
+        files.compactMap { url in
             guard url.pathExtension == "json" else { return nil }
-            do { return try read(url) }
+            do {
+                let snapshot = try read(url)
+                if snapshot.isHistoryReadOnly {
+                    Logger.warning("FileSessionStorage", "Recovered read-only history from \(url.lastPathComponent)")
+                }
+                return snapshot
+            }
             catch {
                 Logger.warning("FileSessionStorage", "Cannot read \(url.lastPathComponent): \(error)")
                 return nil
@@ -296,36 +401,131 @@ public actor FileSessionStorage: SessionStorage {
     }
 
     public func loadArchived() async throws -> [SessionSnapshot] {
-        try transaction { try loadDirectory(trash) }
+        try transaction {
+            let archivedFiles = try files(in: trash)
+            finishInterruptedPurges(in: archivedFiles)
+            return loadSnapshots(from: archivedFiles)
+        }
+    }
+
+    private func finishInterruptedPurges(in files: [URL]) {
+        for marker in files where marker.pathExtension == "purged" && marker.deletingPathExtension().pathExtension == "json" {
+            do {
+                let values = try marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard values.isRegularFile == true, values.isSymbolicLink == false,
+                      let size = values.fileSize, size > 0 else {
+                          continue
+                      }
+                try finishPurge(at: marker, size: size)
+            } catch {
+                Logger.warning("FileSessionStorage", "Cannot finish interrupted purge \(marker.lastPathComponent): \(error)")
+            }
+        }
+    }
+
+    private func finishPurge(at marker: URL, size: Int) throws {
+        let id = marker.deletingPathExtension().deletingPathExtension().lastPathComponent
+        if size != Self.pendingPurge.count {
+            try Self.pendingPurge.write(to: marker, options: .atomic)
+        }
+        try removeChatFiles(id)
+        try Data().write(to: marker, options: .atomic)
     }
 
     public func restoreArchived(id: String) async throws -> SessionSnapshot {
+        try restoreArchive(id: id, access: .direct)
+    }
+
+    func restoreArchived(id: String, ownerID: String?) async throws -> SessionSnapshot {
+        try restoreArchive(id: id, access: .owner(ownerID))
+    }
+
+    private func restoreArchive(id: String, access: ArchiveAccess) throws -> SessionSnapshot {
         try transaction {
             let active = try fileURL(id, in: directory)
             let source = try fileURL(id, in: trash)
-            guard !exists(active) else { throw SessionLifecycleError.conflict(id) }
-            guard exists(source), !exists(try tombstone(id)) else { throw SessionLifecycleError.notFound(id) }
-            let snapshot = try read(source).withArchivedAt(nil)
+            let hasActive = exists(active)
+            if case .direct = access, hasActive {
+                throw SessionLifecycleError.conflict(id)
+            }
+            let snapshot = try readArchive(id: id, source: source, access: access).withArchivedAt(nil)
+            guard !hasActive else {
+                throw SessionLifecycleError.conflict(id)
+            }
             try FileManager.default.moveItem(at: source, to: active)
             return snapshot
         }
     }
 
     public func purgeArchived(id: String) async throws {
+        try purgeArchive(id: id, access: .direct)
+    }
+
+    func purgeArchived(id: String, ownerID: String?) async throws {
+        try purgeArchive(id: id, access: .owner(ownerID))
+    }
+
+    private func purgeArchive(id: String, access: ArchiveAccess) throws {
         try transaction {
-            guard !exists(try fileURL(id, in: directory)) else { throw SessionLifecycleError.conflict(id) }
+            let hasActive = exists(try fileURL(id, in: directory))
+            if case .direct = access, hasActive {
+                throw SessionLifecycleError.conflict(id)
+            }
             let source = try fileURL(id, in: trash)
-            guard exists(source) else { throw SessionLifecycleError.notFound(id) }
-            // Rename to a non-session path commits the purge without a window in which save can revive it.
             let marker = try tombstone(id)
+            if case .owner = access {
+                _ = try readArchive(id: id, source: source, access: access)
+            } else {
+                guard exists(source), !exists(marker) else {
+                    throw SessionLifecycleError.notFound(id)
+                }
+            }
+            guard !hasActive else {
+                throw SessionLifecycleError.conflict(id)
+            }
+            // Rename to a non-session path commits the purge without a window in which save can revive it.
             try FileManager.default.moveItem(at: source, to: marker)
-            // Keep a small permanent tombstone, not expired-trash cleanup.
-            do { try Data().write(to: marker, options: .atomic) }
+            do {
+                try Self.pendingPurge.write(to: marker, options: .atomic)
+            }
             catch {
                 // Restore the archive when erasing the payload fails.
                 try FileManager.default.moveItem(at: marker, to: source)
                 throw error
             }
+            do {
+                try finishPurge(at: marker, size: Self.pendingPurge.count)
+            }
+            catch {
+                // The payload was discarded. Keep the pending marker so the next
+                // listing retries removal of independent files and can finish the purge.
+                Logger.warning("FileSessionStorage", "Cannot finish purge \(marker.lastPathComponent): \(error)")
+            }
+        }
+    }
+
+    private enum ArchiveAccess {
+        case direct
+        case owner(String?)
+    }
+
+    /// Called while holding the repository lock through the subsequent move.
+    private func readArchive(id: String, source: URL, access: ArchiveAccess) throws -> SessionSnapshot {
+        guard exists(source), !exists(try tombstone(id)) else {
+            throw SessionLifecycleError.notFound(id)
+        }
+        switch access {
+        case .direct:
+            let snapshot = try read(source)
+            guard snapshot.id == id else {
+                throw SessionLifecycleError.notFound(id)
+            }
+            return snapshot
+        case .owner(let ownerID):
+            guard let snapshot = try? read(source), snapshot.id == id, snapshot.belongs(to: ownerID) else {
+                throw SessionLifecycleError.notFound(id)
+            }
+            return snapshot
         }
     }
 }

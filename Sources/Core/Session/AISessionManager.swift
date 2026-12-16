@@ -190,6 +190,9 @@ public final class AISessionManager: @unchecked Sendable {
     public func archiveSession(_ id: String) async throws {
         try await lifecycleQueue.run { [self] in
             guard let session = session(id: id) else { throw SessionLifecycleError.notFound(id) }
+            guard !session.isHistoryReadOnly else {
+                throw SessionLifecycleError.historyReadOnly
+            }
             try session.lifecycle.suspend(session)
             do {
                 try await storage.archive(session: session.toSnapshot())
@@ -213,12 +216,19 @@ public final class AISessionManager: @unchecked Sendable {
         await agent?.ensureReady()
         return try await lifecycleQueue.run { [self] in
             guard sessions[id] == nil else { throw SessionLifecycleError.conflict(id) }
-            guard let archived = try await storage.loadArchived().first(where: { $0.id == id && owns($0) }) else {
-                throw SessionLifecycleError.notFound(id)
+            let session: AISession
+            if let ownedStorage = storage as? any OwnedSessionArchiveStorage {
+                let archived = try await ownedStorage.restoreArchived(id: id, ownerID: agent?.id)
+                session = await materialize(archived)
+            } else {
+                guard let archived = try await storage.loadArchived().first(where: {
+                    $0.id == id && owns($0)
+                }) else {
+                    throw SessionLifecycleError.notFound(id)
+                }
+                session = await materialize(archived)
+                _ = try await storage.restoreArchived(id: id)
             }
-            // Resolve current policy before committing storage. No old prompt/provider is restored.
-            let session = await materialize(archived)
-            _ = try await storage.restoreArchived(id: id)
             $sessions.mutate { $0[id] = session }
             notifyLifecycle(.restored, sessionIDs: [id])
             return session
@@ -229,25 +239,27 @@ public final class AISessionManager: @unchecked Sendable {
     public func purgeArchivedSession(_ id: String) async throws {
         try await lifecycleQueue.run { [self] in
             guard sessions[id] == nil else { throw SessionLifecycleError.conflict(id) }
-            guard try await storage.loadArchived().contains(where: { $0.id == id && owns($0) }) else {
-                throw SessionLifecycleError.notFound(id)
+            if let ownedStorage = storage as? any OwnedSessionArchiveStorage {
+                try await ownedStorage.purgeArchived(id: id, ownerID: agent?.id)
+            } else {
+                guard try await storage.loadArchived().contains(where: {
+                    $0.id == id && owns($0)
+                }) else {
+                    throw SessionLifecycleError.notFound(id)
+                }
+                try await storage.purgeArchived(id: id)
             }
-            try await storage.purgeArchived(id: id)
             defer {
                 notifyLifecycle(.purged, sessionIDs: [id])
             }
-            try ChatFile.removeFiles(for: id)
+            if !(storage is any DurableChatFilePurgeStorage) {
+                try ChatFile.removeFiles(for: id)
+            }
         }
     }
 
     private func owns(_ snapshot: SessionSnapshot) -> Bool {
-        guard let agent else { return snapshot.ownerAgentID == nil }
-        if let owner = snapshot.ownerAgentID { return owner == agent.id }
-        // Legacy snapshots only have the generated ID. Do not claim arbitrary snapshots from a
-        // shared repository, and do not use a loose prefix ("a" must not claim "a_b").
-        let prefix = NSRegularExpression.escapedPattern(for: agent.id)
-        return snapshot.id.range(of: "^\(prefix)_[0-9]{8}_[0-9]{6}_[0-9]{3,}$",
-                                 options: .regularExpression) != nil
+        snapshot.belongs(to: agent?.id)
     }
 
     /// Cancel all running agent loops across all sessions.
@@ -435,14 +447,18 @@ public final class AISessionManager: @unchecked Sendable {
         let referenced: Set<String>
         do {
             referenced = try await lifecycleQueue.run { [self] in
-                var messages = sessions.values.flatMap(\.messages)
-                messages += try await storage.loadAll().flatMap(\.messages)
+                var snapshots = try await storage.loadAll()
                 do {
-                    messages += try await storage.loadArchived().flatMap(\.messages)
+                    snapshots += try await storage.loadArchived()
                 } catch SessionLifecycleError.unsupported {
                     // 不支持废纸篓的存储没有归档会话，不用算。
                 }
-                return AttachmentFileStaging.referencedDirectoryIDs(in: messages)
+                guard !snapshots.contains(where: \.isHistoryReadOnly) else {
+                    throw SessionLifecycleError.historyReadOnly
+                }
+                return AttachmentFileStaging.referencedDirectoryIDs(
+                    in: sessions.values.flatMap(\.messages) + snapshots.flatMap(\.messages)
+                )
             }
         } catch {
             Logger.warning("AISessionManager", "sweepStagedAttachments skipped: \(error)")
@@ -471,7 +487,7 @@ public final class AISessionManager: @unchecked Sendable {
         }
 
         // Resolve provider + model from agent for restored sessions
-        let resolved = await agent?.resolveProvider()
+        let resolved = snapshot.isHistoryReadOnly ? nil : await agent?.resolveProvider()
 
         // 和 createSession 走同一条策略链：恢复出来的会话不该比新建的多拿工具。
         var policies: [ToolCentral.ToolPolicy] = []
@@ -480,27 +496,37 @@ public final class AISessionManager: @unchecked Sendable {
             policies.append(.init(excludedNames: mask.profile.disabledBuiltInTools))
         }
         var installedTools: [String: any ToolProtocol] = [:]
-        if let registry = mask?.toolCentral ?? agent?.toolCentral {
+        if !snapshot.isHistoryReadOnly, let registry = mask?.toolCentral ?? agent?.toolCentral {
             installedTools = await registry.resolveTools(policies: policies)
         }
         #if canImport(UIKit)
-        installedTools = AppAgentWorkspaceTool.configuredTools(
-            installedTools, for: mask?.agent, policies: policies
-        )
+        if !snapshot.isHistoryReadOnly {
+            installedTools = AppAgentWorkspaceTool.configuredTools(
+                installedTools, for: mask?.agent, policies: policies
+            )
+        }
         #endif
-        var workspace = snapshot.workspace ?? SessionWorkspace()
+        let showWorkspace = !snapshot.isHistoryReadOnly || snapshot.allowsWorkspacePreview
+        var workspace = showWorkspace ? (snapshot.workspace ?? SessionWorkspace()) : SessionWorkspace()
         if let violation = SessionWorkspaceLimits.violation(in: workspace) {
             Logger.warning("AISessionManager", "Rejected restored workspace: session=\(snapshot.id), reason=\(violation); chat retained")
             workspace = SessionWorkspace()
+        }
+        var records = snapshot.turnRecords ?? []
+        if !showWorkspace {
+            for index in records.indices {
+                records[index].workspacePresentation = nil
+            }
         }
         let session = AISession(
             id: snapshot.id, title: snapshot.title, agentMask: mask, installedTools: installedTools,
             messages: snapshot.messages, model: resolved,
             createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
-            turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
+            turnRecords: records, metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),
             chatPanel: snapshot.chatPanel ?? .half,
-            workspace: workspace, selectedWorkspaceRunID: snapshot.selectedWorkspaceRunID
+            workspace: workspace, selectedWorkspaceRunID: showWorkspace ? snapshot.selectedWorkspaceRunID : nil,
+            isHistoryReadOnly: snapshot.isHistoryReadOnly
         )
         // 进程死过一次：标「上次中断」，不自动重放有副作用的工具。
         session.markUnfinishedTurnsAsInterrupted()
@@ -524,6 +550,9 @@ public final class AISessionManager: @unchecked Sendable {
         try await lifecycleQueue.run { [self] in
             // Reject old executor tasks even after an archive was restored with the same ID.
             guard sessions[session.id] === session else { throw SessionLifecycleError.inactive(session.id) }
+            guard !session.isHistoryReadOnly else {
+                throw SessionLifecycleError.historyReadOnly
+            }
             try await storage.save(session: session.toSnapshot())
         }
     }
@@ -531,7 +560,7 @@ public final class AISessionManager: @unchecked Sendable {
     /// Save all sessions to storage (call on app backgrounding/termination).
     public func saveAll() async throws {
         try await lifecycleQueue.run { [self] in
-            for session in sessions.values {
+            for session in sessions.values where !session.isHistoryReadOnly {
                 try await storage.save(session: session.toSnapshot())
             }
         }
@@ -541,6 +570,9 @@ public final class AISessionManager: @unchecked Sendable {
     func renameSession(_ id: String, title: String) async throws {
         try await lifecycleQueue.run { [self] in
             guard let session = session(id: id) else { throw SessionLifecycleError.notFound(id) }
+            guard !session.isHistoryReadOnly else {
+                throw SessionLifecycleError.historyReadOnly
+            }
             let old = session.toSnapshot()
             let next = SessionSnapshot(id: old.id, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                        createdAt: old.createdAt, updatedAt: old.updatedAt,
@@ -586,6 +618,9 @@ public final class AISessionManager: @unchecked Sendable {
             defer { sources.forEach { $0.lifecycle.resume() } }
             for id in sourceIDs {
                 guard let source = session(id: id) else { throw SessionLifecycleError.notFound(id) }
+                guard !source.isHistoryReadOnly else {
+                    throw SessionLifecycleError.historyReadOnly
+                }
                 try source.lifecycle.suspend(source)
                 sources.append(source)
             }

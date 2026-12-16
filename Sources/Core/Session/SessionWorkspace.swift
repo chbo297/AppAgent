@@ -71,6 +71,16 @@ public struct SessionWorkspace: Codable, Sendable, Equatable {
             self.content = content
             self.state = state
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            isShown = try container.decode(Bool.self, forKey: .isShown)
+            state = try container.decode([String: String].self, forKey: .state)
+            // Older snapshots predate the content field and still carry their interaction state.
+            content = container.contains(.content)
+                ? try container.decode([String: String].self, forKey: .content)
+                : [:]
+        }
     }
 
     /// 整体是否显示。关掉时各层的设置都保留，再打开恢复原样。
@@ -81,11 +91,70 @@ public struct SessionWorkspace: Codable, Sendable, Equatable {
     /// 插槽名 → 插槽。名字由宿主声明（见 `AppAgentWorkspaceSlot`）。
     public var slots: [String: Slot]
 
+    private(set) var recoveredSlots = false
+
+    private enum CodingKeys: String, CodingKey {
+        case togglePosition, isShown, title, h5, slots
+    }
+
+    private struct SlotName: CodingKey {
+        let stringValue: String
+        var intValue: Int? {
+            nil
+        }
+
+        init(stringValue: String) {
+            self.stringValue = stringValue
+        }
+        init?(intValue: Int) {
+            return nil
+        }
+    }
+
     public init(isShown: Bool = false, title: String = "", h5: H5 = H5(), slots: [String: Slot] = [:]) {
         self.isShown = isShown
         self.title = title
         self.h5 = h5
         self.slots = slots
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        togglePosition = try container.decodeIfPresent(TogglePosition.self, forKey: .togglePosition)
+        isShown = try container.decode(Bool.self, forKey: .isShown)
+        title = try container.decode(String.self, forKey: .title)
+        h5 = try container.decode(H5.self, forKey: .h5)
+        slots = [:]
+        guard let entries = try? container.nestedContainer(keyedBy: SlotName.self, forKey: .slots) else {
+            recoveredSlots = true
+            Logger.warning("SessionWorkspace", "Cannot read \(Self.storagePath(decoder)).slots")
+            return
+        }
+
+        // Check each slot independently. Among several shown slots the alphabetically
+        // first valid slot wins, as in shownSlot.
+        var hasShownSlot = false
+        for key in entries.allKeys.sorted(by: {
+            $0.stringValue < $1.stringValue
+        }) {
+            let name = key.stringValue
+            guard var slot = try? entries.decode(Slot.self, forKey: key),
+                  SessionWorkspaceLimits.slotViolation(name: name, slot: slot) == nil else {
+                recoveredSlots = true
+                Logger.warning("SessionWorkspace", "Skipped invalid slot \(String(reflecting: name)) at \(Self.storagePath(decoder))")
+                continue
+            }
+            if slot.isShown && hasShownSlot {
+                recoveredSlots = true
+                slot.isShown = false
+            }
+            hasShownSlot = hasShownSlot || slot.isShown
+            slots[name] = slot
+        }
+    }
+
+    private static func storagePath(_ decoder: Decoder) -> String {
+        decoder.codingPath.map(\.stringValue).joined(separator: ".")
     }
 
     /// 正在显示的插槽。插槽铺满 H5 下方，同一时间最多显示一个。
@@ -164,18 +233,25 @@ public enum SessionWorkspaceLimits {
             return "page state exceeds 128 KiB"
         }
         for (name, slot) in workspace.slots {
-            guard isValidSlotName(name) else {
-                return "invalid slot name '\(name)'"
-            }
-            if stateBytes(slot.content) > maximumSlotContentBytes {
-                return "slot \(name) content exceeds 2 MiB"
-            }
-            if stateBytes(slot.state) > maximumSlotStateBytes {
-                return "slot \(name) state exceeds 2 MiB"
+            if let violation = slotViolation(name: name, slot: slot) {
+                return violation
             }
         }
         if workspace.slots.values.filter(\.isShown).count > 1 {
             return "only one slot can be shown at a time"
+        }
+        return nil
+    }
+
+    static func slotViolation(name: String, slot: SessionWorkspace.Slot) -> String? {
+        guard isValidSlotName(name) else {
+            return "invalid slot name '\(name)'"
+        }
+        if stateBytes(slot.content) > maximumSlotContentBytes {
+            return "slot \(name) content exceeds 2 MiB"
+        }
+        if stateBytes(slot.state) > maximumSlotStateBytes {
+            return "slot \(name) state exceeds 2 MiB"
         }
         return nil
     }

@@ -538,6 +538,15 @@ extension AppAgentViewController {
         guard !trimmed.isEmpty || !attachments.isEmpty, let session = currentSession else {
             return
         }
+        if session.isHistoryReadOnly {
+            if presentedViewController == nil, !isBeingDismissed {
+                let alert = UIAlertController(title: "只读历史", message: SessionLifecycleError.historyReadOnly.localizedDescription,
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "好", style: .cancel))
+                present(alert, animated: true)
+            }
+            return
+        }
         // 归档提交期间用户可能收起侧栏回来发送；不能先清草稿再被 Core 的生命周期闸门拒绝。
         guard sessionSidebarView.sessionListView.archivingSessionID != session.id else { return }
         bindInspectionScene(to: session)

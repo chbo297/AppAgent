@@ -41,16 +41,35 @@ The sidebar's “移入废纸篓” action follows the same recoverable lifecycl
 human-only and requires a separate second confirmation; there is no model-facing
 purge operation or parameter.
 
+File storage commits a confirmed permanent deletion by renaming the snapshot to a
+purge marker. The marker retains pending status until both the snapshot payload
+and the independent files delivered in replies are removed. The next active or
+Trash listing retries unfinished cleanup. The empty marker blocks stale saves.
+Previously completed empty markers carry no pending-file status.
+
+Restoring or permanently deleting one file-backed archive reads its JSON by ID.
+File storage checks ownership and moves the file in the same transaction.
+Listing Trash still enumerates the archive, and custom stores can use the full listing path.
+
 Storage must succeed before the UI removes a session or switches away from it.
 Failures leave the history available and show an error. Dismissed dialogs,
 duplicate confirmations and stale callbacks cannot authorize another deletion.
 
-## Revisit an uploaded image
+## Revisit a saved image
 
 Use `session(op: "read_image")` to list the current conversation’s image IDs, names and turns.
-Pass `attachment_id` to see a saved image. The original message owns the bytes across model
+Pass `attachment_id` for an upload or `screenshot_id` for a historical screenshot.
+Screenshots are listed with their capture time. For the current screen, run `screenshot` again.
+The original message owns the bytes across model
 switches and session restoration. Rereads store only the ID in history. The executor sends the
 requested image to the current turn using the selected provider’s image format.
+
+Set `profile.executionPolicy.defersHistoricalScreenshots = true` before creating a pilot session.
+In the Demo, launch with `-historical-screenshot-pilot` and start a new session. The previous
+behavior remains the default. The pilot sends references for earlier screenshot results and
+includes captures from the active turn. Use “查看 <screenshot_id>” with the returned ID or
+start a request with “上一张截图” to include the selected image in the first model request.
+The current session tool and host policy must allow the read. Plain-text models receive a notice.
 
 ## Merge without a model call
 
@@ -77,8 +96,8 @@ response as the complete history.
 
 ## Authorization and repository protection
 
-Session mutations still obey read-only policy and normal operation
-authorization. SDK inspection approval is not permission to purge history.
+Recoverable archive and restore are routine operations. They respect read-only
+policy and host authorization. Permanent deletion remains a manual Trash action.
 
 `FileSessionStorage` automatically registers both default and custom repository
 locations for protection. Generic file, sandbox, download, screenshot and skill
@@ -92,3 +111,31 @@ SDK never falls back to destructive legacy deletion.
 This is an SDK tool boundary, not an in-process security sandbox. Path protection
 does not track copied data or hard links and cannot prevent another thread from
 replacing a file between validation and I/O.
+
+## Reading newer or partially damaged snapshots
+
+File snapshots include `formatVersion`. Legacy files without the field use
+version 0. Keep the identity and date fields readable when bumping the version
+for persisted changes older readers must preserve. A version-aware reader opens
+a newer snapshot as read-only history. Before writing or archiving, file storage
+also checks the destination on disk, covering saves from a stale writable session.
+Restoring from Trash moves the original bytes unchanged. Use a separate repository
+when running binaries released before the version check.
+
+Readable messages and turn records survive damage to neighboring records. If
+only workspace data is damaged, its readable pages and slots remain browsable.
+The sidebar and `session` tool report read-only history and automatic saves
+leave the original file intact. Open a new session to resume model interaction.
+
+## Trash benchmark
+
+Run the local fixture in separate test processes for `listing` and `by-id`.
+`listing` uses the full-list compatibility path. Both modes use the same file
+storage and synthetic archives, with 25 timed samples per size and operation.
+File setup is outside the timed sections, and attachment removal is disabled
+in the fixture. Peak RSS covers the XCTest process.
+
+```sh
+APPAGENT_TRASH_BENCHMARK=listing swift test --filter SessionTrashPerformanceTests
+APPAGENT_TRASH_BENCHMARK=by-id swift test --skip-build --filter SessionTrashPerformanceTests
+```

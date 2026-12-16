@@ -227,7 +227,7 @@ extension AISession {
     /// 界面数据（面板、工作区）不走一轮结束时的自动保存，改完就存。页面 setState、插槽回写可能很密，
     /// 一个窗口内的多次改动合并成一次整份保存；清掉排队标记后再取快照，之后的改动会再排一次，不会漏存。
     private func persistSoon() {
-        guard let manager = agentMask?.agent?.sessionManager else {
+        guard !isHistoryReadOnly, let manager = agentMask?.agent?.sessionManager else {
             return
         }
         let shouldSchedule = $interfaceSavePending.mutate { pending -> Bool in

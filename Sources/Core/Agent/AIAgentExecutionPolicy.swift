@@ -54,13 +54,17 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// Runtime mutation boundary enforced before a tool executes.
     public var toolMutationPolicy: Tool.MutationPolicy
 
+    /// Pilot: send references for historical screenshots and keep explicit image requests inline.
+    public var defersHistoricalScreenshots: Bool
+
     public init(
         maxIterations: Int = AIAgentExecutionPolicy.defaultMaxIterations,
         toolTimeout: TimeInterval = AIAgentExecutionPolicy.defaultToolTimeout,
         streamIdleTimeout: TimeInterval = AIAgentExecutionPolicy.defaultStreamIdleTimeout,
         toolOutputMaxBytes: Int = AIAgentExecutionPolicy.defaultToolOutputMaxBytes,
         autoPersist: Bool = AIAgentExecutionPolicy.defaultAutoPersist,
-        toolMutationPolicy: Tool.MutationPolicy = AIAgentExecutionPolicy.defaultToolMutationPolicy
+        toolMutationPolicy: Tool.MutationPolicy = AIAgentExecutionPolicy.defaultToolMutationPolicy,
+        defersHistoricalScreenshots: Bool = false
     ) {
         self.maxIterations = maxIterations
         self.toolTimeout = toolTimeout
@@ -68,10 +72,10 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
         self.toolOutputMaxBytes = toolOutputMaxBytes
         self.autoPersist = autoPersist
         self.toolMutationPolicy = toolMutationPolicy
+        self.defersHistoricalScreenshots = defersHistoricalScreenshots
     }
 
-    /// 逐字段 `decodeIfPresent`：会话快照是历史数据，加字段不能让整份策略解码失败
-    /// （`SessionSnapshot` 用的是 `try?`，一失败就整块丢成 nil，连旧字段一起没了）。
+    /// 后加的字段可以缺失。权限字段一旦写入，必须是有效值。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
@@ -82,6 +86,9 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
         streamIdleTimeout = try value(.streamIdleTimeout, Self.defaultStreamIdleTimeout)
         toolOutputMaxBytes = try value(.toolOutputMaxBytes, Self.defaultToolOutputMaxBytes)
         autoPersist = try value(.autoPersist, Self.defaultAutoPersist)
-        toolMutationPolicy = try value(.toolMutationPolicy, Self.defaultToolMutationPolicy)
+        toolMutationPolicy = container.contains(.toolMutationPolicy)
+            ? try container.decode(Tool.MutationPolicy.self, forKey: .toolMutationPolicy)
+            : Self.defaultToolMutationPolicy
+        defersHistoricalScreenshots = try value(.defersHistoricalScreenshots, false)
     }
 }

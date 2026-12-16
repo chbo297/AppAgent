@@ -13,6 +13,68 @@ final class SessionWorkspaceTests: XCTestCase {
                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: storage)
     }
 
+    func testLegacySlotWithoutContentSurvivesFileRestoreAndSave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let id = "workspace_20240101_000000_001"
+        let date = "2024-01-01T00:00:00Z"
+        let legacy = """
+        {
+          "id": "\(id)", "title": "Legacy", "createdAt": "\(date)", "updatedAt": "\(date)",
+          "messages": [{"id": "message", "role": "user", "createdAt": "\(date)",
+                        "content": [{
+                            "type": "text", "text": "Keep the chat"
+                        }]}],
+          "workspace": {"title": "Legacy page", "isShown": true,
+                        "h5": {"isShown": true, "files": {
+                            "index.html": "<p>Saved page</p>"
+                        },
+                               "state": {
+                                   "tab": "details"
+                               }},
+                        "slots": {"canvas": {"isShown": true, "state": {
+                            "zoom": "2"
+                        }},
+                                  "details": {"isShown": false, "state": {
+                                      }, "content": {
+                                      "label": "Keep"
+                                  }}}}
+        }
+        """
+        let file = root.appendingPathComponent("\(id).json")
+        try Data(legacy.utf8).write(to: file)
+        let expected = SessionWorkspace(isShown: true, title: "Legacy page",
+            h5: .init(files: ["index.html": "<p>Saved page</p>"], state: ["tab": "details"]),
+            slots: ["canvas": .init(isShown: true, state: ["zoom": "2"]),
+                    "details": .init(content: ["label": "Keep"])])
+
+        let owner = agent(FileSessionStorage(directory: root))
+        try await owner.restoreAll()
+        let session = try XCTUnwrap(owner.session(id: id))
+        XCTAssertEqual(session.messages.map(\.text), ["Keep the chat"])
+        XCTAssertEqual(session.workspace, expected)
+
+        try await owner.sessionManager.saveSession(session)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(json["formatVersion"] as? Int, SessionSnapshot.currentFormatVersion)
+        let workspace = try XCTUnwrap(json["workspace"] as? [String: Any])
+        let slots = try XCTUnwrap(workspace["slots"] as? [String: [String: Any]])
+        XCTAssertEqual(slots["canvas"]?["content"] as? [String: String], [:])
+        let saved = try await FileSessionStorage(directory: root).load(id: id)
+        XCTAssertEqual(saved?.workspace, expected)
+    }
+
+    func testSlotContentRejectsNullAndWrongTypes() throws {
+        for content in ["null", "[]", #"{"label":42}"#] {
+            let json = #"{"isShown":true,"state":{},"content":\#(content)}"#
+            XCTAssertThrowsError(try JSONDecoder().decode(SessionWorkspace.Slot.self, from: Data(json.utf8)))
+        }
+    }
+
     func testAnswerPresentationsRestoreFilesAndNativeSlotsAcrossTurnsAndRestart() async throws {
         let storage = InMemorySessionStorage()
         let owner = agent(storage)

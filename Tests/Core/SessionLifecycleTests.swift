@@ -55,6 +55,48 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: marker).count, 0)
     }
 
+    func testInterruptedFilePurgeDiscardsPayloadWhenHistoryIsListed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = FileSessionStorage(directory: root)
+        let now = Date()
+        let trash = root.appendingPathComponent("trash", isDirectory: true)
+        let retained = SessionSnapshot(id: "retained", title: "Keep", createdAt: now, updatedAt: now,
+                                       messages: [.user("archived history")])
+        try await storage.archive(session: retained)
+        let retainedFile = trash.appendingPathComponent("retained.json")
+        let retainedPayload = try Data(contentsOf: retainedFile)
+
+        for id in ["active-scan", "trash-scan"] {
+            let snapshot = SessionSnapshot(id: id, title: "Purge", createdAt: now, updatedAt: now,
+                                           messages: [.user("discarded history")])
+            try await storage.archive(session: snapshot)
+            let file = trash.appendingPathComponent("\(id).json")
+            let marker = file.appendingPathExtension("purged")
+            try FileManager.default.moveItem(at: file, to: marker)
+            XCTAssertFalse(try Data(contentsOf: marker).isEmpty)
+
+            let reopened = FileSessionStorage(directory: root)
+            if id == "active-scan" {
+                let active = try await reopened.loadAll()
+                XCTAssertTrue(active.isEmpty)
+            } else {
+                let archives = try await reopened.loadArchived()
+                XCTAssertEqual(archives.map(\.id), [retained.id])
+            }
+            XCTAssertTrue(try Data(contentsOf: marker).isEmpty)
+            XCTAssertEqual(try Data(contentsOf: retainedFile), retainedPayload)
+            await rejects {
+                try await reopened.save(session: snapshot)
+            }
+            await rejects {
+                _ = try await reopened.restoreArchived(id: id)
+            }
+        }
+    }
+
     func testInMemoryArchiveRestoreRejectsOldInstanceSave() async throws {
         let storage = InMemorySessionStorage()
         let owner = agent(storage)
@@ -69,6 +111,38 @@ final class SessionLifecycleTests: XCTestCase {
         let loaded = try await storage.load(id: old.id)
         XCTAssertEqual(loaded?.messages.map(\.text), ["retained"])
         XCTAssertEqual(restored.messages.map(\.text), ["retained"])
+    }
+
+    func testCommittedPurgeRetriesIndependentFileCleanupAfterReopening() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let id = UUID().uuidString
+        let simulatedFile = root.appendingPathComponent("delivered.txt")
+        let store = FileSessionStorage(directory: root, removeChatFiles: { _ in
+            throw CocoaError(.fileWriteNoPermission)
+        })
+        let snapshot = SessionSnapshot(id: id, title: "Delete", createdAt: Date(), updatedAt: Date(),
+                                       messages: [.user("discarded history")])
+        try await store.archive(session: snapshot)
+        try Data("file".utf8).write(to: simulatedFile)
+        try await store.purgeArchived(id: id)
+        let marker = root.appendingPathComponent("trash/\(id).json.purged")
+        XCTAssertEqual(try Data(contentsOf: marker), Data([1]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: simulatedFile.path))
+
+        let reopened = FileSessionStorage(directory: root, removeChatFiles: { cleanedID in
+            XCTAssertEqual(cleanedID, id)
+            try FileManager.default.removeItem(at: simulatedFile)
+        })
+        let archives = try await reopened.loadArchived()
+        XCTAssertTrue(archives.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: simulatedFile.path))
+        XCTAssertTrue(try Data(contentsOf: marker).isEmpty)
+        await rejects {
+            try await reopened.save(session: snapshot)
+        }
     }
 
     func testFileStorageInstancesSerializeConcurrentSaveArchiveAndPurge() async throws {
@@ -135,6 +209,59 @@ final class SessionLifecycleTests: XCTestCase {
                             "title": .string("stolen"), "model": .string("none/model")], session: current)
             guard case .error = output else { return XCTFail("Cross-owner \(op) accepted") }
         }
+    }
+
+    func testFileTrashOperationsCheckOwnerAndTargetWithoutScanningTrash() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = FileSessionStorage(directory: root, removeChatFiles: { _ in
+        })
+        let owner = agent(storage, id: "archive-owner")
+        let date = Date()
+        for (id, ownerID) in [("mine", owner.id), ("foreign", "someone-else"), ("other", owner.id)] {
+            try await storage.archive(session: SessionSnapshot(
+                id: id, title: id, createdAt: date, updatedAt: date, messages: [.user(id)], ownerAgentID: ownerID
+            ))
+        }
+        let legacyID = "\(owner.id)_20240101_000000_001"
+        try await storage.archive(session: SessionSnapshot(
+            id: legacyID, title: "legacy", createdAt: date, updatedAt: date, messages: [.user("legacy")]
+        ))
+        let trash = root.appendingPathComponent("trash", isDirectory: true)
+        let foreign = trash.appendingPathComponent("foreign.json")
+        let foreignBytes = try Data(contentsOf: foreign)
+        // A wrong embedded ID cannot be authorized under a different filename.
+        let other = trash.appendingPathComponent("other.json")
+        let mismatched = trash.appendingPathComponent("mismatched.json")
+        try FileManager.default.moveItem(at: other, to: mismatched)
+        let mismatchedBytes = try Data(contentsOf: mismatched)
+        let unrelatedMarker = trash.appendingPathComponent("untouched.json.purged")
+        let pendingPayload = Data("pending cleanup".utf8)
+        try pendingPayload.write(to: unrelatedMarker)
+
+        for id in ["foreign", "mismatched", "missing"] {
+            do {
+                _ = try await owner.sessionManager.restoreArchivedSession(id)
+                XCTFail("Unexpected restore for \(id)")
+            } catch SessionLifecycleError.notFound(let rejected) {
+                XCTAssertEqual(rejected, id)
+            }
+            do {
+                try await owner.sessionManager.purgeArchivedSession(id)
+                XCTFail("Unexpected purge for \(id)")
+            } catch SessionLifecycleError.notFound(let rejected) {
+                XCTAssertEqual(rejected, id)
+            }
+        }
+        let restored = try await owner.sessionManager.restoreArchivedSession(legacyID)
+        XCTAssertEqual(restored.messages.map(\.text), ["legacy"])
+        try await owner.sessionManager.purgeArchivedSession("mine")
+        XCTAssertTrue(try Data(contentsOf: trash.appendingPathComponent("mine.json.purged")).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: foreign), foreignBytes)
+        XCTAssertEqual(try Data(contentsOf: mismatched), mismatchedBytes)
+        XCTAssertEqual(try Data(contentsOf: unrelatedMarker), pendingPayload)
     }
 
     func testUnsupportedStorageDoesNotCallLegacyDelete() async throws {

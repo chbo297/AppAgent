@@ -27,6 +27,8 @@ public final class AISession: @unchecked Sendable {
     public let createdAt: Date
     let lifecycle = SessionLifecycleState()
     public let metadata: [String: String]?
+    /// This session exposes readable history from an unsupported or damaged snapshot.
+    public let isHistoryReadOnly: Bool
 
     // MARK: - Thread-Safe Properties (backed by property wrappers)
 
@@ -286,10 +288,12 @@ public final class AISession: @unchecked Sendable {
          metadata: [String: String]? = nil,
          permissionGrants: Set<String> = [],
          chatPanel: SessionChatPanel = .half,
-         workspace: SessionWorkspace = SessionWorkspace(), selectedWorkspaceRunID: UUID? = nil) {
+         workspace: SessionWorkspace = SessionWorkspace(), selectedWorkspaceRunID: UUID? = nil,
+         isHistoryReadOnly: Bool = false) {
         self.id = id
         self.createdAt = createdAt
         self.metadata = metadata
+        self.isHistoryReadOnly = isHistoryReadOnly
         self._updatedAt = TrackedLocked(wrappedValue: updatedAt ?? createdAt, isEqual: ==)
         self._title = TrackedLocked(wrappedValue: title, isEqual: ==)
         self._messages = TrackedLocked(wrappedValue: messages)
@@ -303,6 +307,9 @@ public final class AISession: @unchecked Sendable {
                                                        turnRecords.map(\.turnID).max() ?? 0))
         var records: [Int: AIAgentTurnRecord] = [:]
         for var record in turnRecords {
+            if isHistoryReadOnly {
+                record.chatAction = nil
+            }
             if let presentation = record.workspacePresentation,
                record.outcome != .answered || record.runID == nil || !presentation.hasContent
                 || SessionWorkspaceLimits.violation(in: presentation) != nil {
@@ -983,7 +990,7 @@ public final class AISession: @unchecked Sendable {
         defer {
             workspaceLock.unlock()
         }
-        return SessionSnapshot(
+        var snapshot = SessionSnapshot(
             id: id,
             title: title,
             createdAt: createdAt,
@@ -997,5 +1004,7 @@ public final class AISession: @unchecked Sendable {
             chatPanel: chatPanel,
             workspace: displayedWorkspace, selectedWorkspaceRunID: selectedWorkspaceRunID
         )
+        snapshot.isHistoryReadOnly = isHistoryReadOnly
+        return snapshot
     }
 }

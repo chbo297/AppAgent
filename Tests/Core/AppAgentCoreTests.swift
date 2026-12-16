@@ -1089,6 +1089,42 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(restored.executionPolicy.toolMutationPolicy, Tool.MutationPolicy.readOnly)
     }
 
+    func testMalformedPersistedExecutionPolicyRestoresReadOnly() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let ownerID = "malformed-policy"
+        let cases: [(id: String, policy: String, expected: Tool.MutationPolicy)] = [
+            ("bad-timeout", #","executionPolicy":"# + #"{"toolTimeout":"invalid","toolMutationPolicy":"readOnly"}"#, .readOnly),
+            ("unknown-mutation-policy", #","executionPolicy":"# + #"{"toolMutationPolicy":"future"}"#, .readOnly),
+            ("null-mutation-policy", #","executionPolicy":"# + #"{"toolMutationPolicy":null}"#, .readOnly),
+            ("null-policy", #","executionPolicy":null"#, .readOnly),
+            ("legacy", "", .allowed)
+        ]
+        for (id, policy, _) in cases {
+            let json = """
+            {"id":"\(id)","title":"Keep chat","createdAt":"2024-01-01T00:00:00Z",
+             "updatedAt":"2024-01-01T00:00:00Z","ownerAgentID":"\(ownerID)","messages":[]\(policy)}
+            """
+            try Data(json.utf8).write(to: root.appendingPathComponent("\(id).json"))
+        }
+
+        let agent = makeIsolatedAgent(
+            id: ownerID,
+            profile: .init(toolMutationPolicy: .allowed, registerBuiltInTools: false),
+            sessionStorage: FileSessionStorage(directory: root)
+        )
+        try await agent.restoreAll()
+        for (id, _, expected) in cases {
+            let restored = try XCTUnwrap(agent.session(id: id), id)
+            XCTAssertEqual(restored.title, "Keep chat", id)
+            XCTAssertEqual(restored.executionPolicy.toolMutationPolicy, expected, id)
+        }
+    }
+
     func testAgentCreateAndFindSession() async {
         let config = AIAgentProfile(identity: "Test AIAgent")
         let agent = makeIsolatedAgent(profile: config)
