@@ -155,10 +155,15 @@ final class PromptCachingConfigurationTests: XCTestCase {
             XCTAssertFalse(containsBreakpoint(body))
             if apiProtocol == .anthropicMessages {
                 let system = try XCTUnwrap(body["system"] as? [[String: Any]])
+                XCTAssertEqual(system.compactMap { block in
+                    block["text"] as? String
+                }, ["fixed", "changing"])
                 XCTAssertNotNil(system.first?["cache_control"])
+                XCTAssertNil(system.last?["cache_control"])
             } else {
                 let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
                 XCTAssertEqual(messages.first?["role"] as? String, "system")
+                XCTAssertEqual(messages.first?["content"] as? String, "fixed\n\nchanging")
             }
         }
     }
@@ -203,7 +208,7 @@ final class PromptCachingConfigurationTests: XCTestCase {
             defaultRequestMaxTokens: assembled.defaultRequestMaxTokens, session: transport
         )
         let parts: [ContentOrCacheControl<SystemPrompt>] = [
-            .content(.init("fixed")), .cacheControl, .content(.init("changing"))
+            .content(.init("fixed", kind: .sharedRules)), .cacheControl, .content(.init("changing"))
         ]
         do {
             for try await _ in requestProvider.streamCompletion(
@@ -242,8 +247,10 @@ final class PromptCachingConfigurationTests: XCTestCase {
         } else {
             XCTAssertNil(body["prompt_cache_options"])
             XCTAssertFalse(containsBreakpoint(body))
-            XCTAssertEqual(body["instructions"] as? String, "fixed\n\nchanging")
-            XCTAssertEqual(input.count, 1)
+            XCTAssertEqual(body["instructions"] as? String, "changing")
+            XCTAssertEqual(input.count, 2)
+            XCTAssertEqual(input.first?["role"] as? String, "developer")
+            XCTAssertEqual(input.first?["content"] as? String, "fixed")
         }
     }
 

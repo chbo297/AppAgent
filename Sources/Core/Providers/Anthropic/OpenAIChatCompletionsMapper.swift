@@ -17,11 +17,7 @@ enum OpenAIChatCompletionsMapper {
     ) -> [[String: Any]] {
         var result: [[String: Any]] = []
 
-        let systemText = system.compactMap { segment -> String? in
-            if case .content(let prompt) = segment { return prompt.text }
-            return nil
-        }.joined(separator: "\n\n")
-
+        let systemText = SystemPrompt.joinedText(system)
         if !systemText.isEmpty {
             result.append(["role": "system", "content": systemText])
         }

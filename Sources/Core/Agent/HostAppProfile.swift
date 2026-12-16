@@ -44,6 +44,6 @@ public struct HostAppProfile: Sendable, Equatable {
         guard !parts.isEmpty else {
             return nil
         }
-        return SystemPrompt("# Host App\n" + parts.joined(separator: "\n\n"))
+        return SystemPrompt("# Host App\n" + parts.joined(separator: "\n\n"), kind: .sharedRules)
     }
 }

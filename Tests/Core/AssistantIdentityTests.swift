@@ -22,7 +22,7 @@ final class AssistantIdentityTests: XCTestCase {
                             sessionStorage: InMemorySessionStorage())
         let session = await agent.createSession()
         let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
-        let prompt = OpenAIResponsesMapper.toInstructions(parts)
+        let prompt = SystemPrompt.joinedText(parts)
 
         XCTAssertTrue(profile.identity.hasPrefix(
             "你是小青，由 AppAgent 提供的 AI 助手。"
@@ -118,13 +118,14 @@ final class AssistantIdentityTests: XCTestCase {
                             sessionStorage: InMemorySessionStorage())
         let session = await agent.createSession()
         let parts = await session.executor.assembleSystemPrompt(session: session, tools: [])
-        let text = parts.compactMap { part -> String? in
+        let prompts = parts.compactMap { part -> SystemPrompt? in
             if case .content(let prompt) = part {
-                return prompt.text
+                return prompt
             }
             return nil
         }
-        XCTAssertEqual(text, ["fixed", "dynamic body", "closing rule"])
+        XCTAssertEqual(prompts.map(\.text), ["fixed", "dynamic body", "closing rule"])
+        XCTAssertEqual(prompts.map(\.kind), [.sharedRules, .turnRules, .turnRules])
         XCTAssertEqual(parts.count, 4)
         if case .cacheControl = parts[1] {
         } else {
@@ -199,11 +200,11 @@ final class AssistantIdentityTests: XCTestCase {
         let session = await agent.createSession()
         let guidance = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
         let enabled = await session.executor.assembleSystemPrompt(session: session)
-        XCTAssertTrue(OpenAIResponsesMapper.toInstructions(enabled).contains(guidance))
+        XCTAssertTrue(SystemPrompt.joinedText(enabled).contains(guidance))
 
         session.toolPolicy = .init(excludedNames: ["workspace"])
         let disabled = await session.executor.assembleSystemPrompt(session: session)
-        XCTAssertFalse(OpenAIResponsesMapper.toInstructions(disabled).contains(guidance))
+        XCTAssertFalse(SystemPrompt.joinedText(disabled).contains(guidance))
     }
 
     func testSessionToolPromptsDescribeOnDemandHistoryAndArchiveOnlyDeletion() throws {

@@ -8,7 +8,7 @@ import Foundation
 /// Maps provider-agnostic types to and from the OpenAI Responses API wire format
 /// (`POST /v1/responses`). Unlike Chat Completions, the Responses API uses a typed
 /// `input` array (`input_text` / `output_text` / `function_call` / `function_call_output`),
-/// a top-level `instructions` field for the system prompt, flat `function` tools, and a
+/// a leading `developer` message and optional request `instructions`, flat `function` tools, and a
 /// typed streaming event protocol (`response.output_text.delta`, `response.function_call_arguments.delta`,
 /// `response.completed`, …) instead of chat-completions choices/deltas.
 ///
@@ -19,16 +19,44 @@ enum OpenAIResponsesMapper {
 
     // MARK: - Request
 
-    /// The system prompt is carried in the top-level `instructions` field, not in `input`.
-    static func toInstructions(_ system: [ContentOrCacheControl<SystemPrompt>]) -> String {
-        system.compactMap { segment -> String? in
-            if case .content(let prompt) = segment { return prompt.text }
-            return nil
-        }.joined(separator: "\n\n")
+    /// Standard Responses separates reusable guidance from request-local content.
+    /// Explicit-cache gateways instead require all marked blocks in developer input.
+    static func promptFields(
+        system: [ContentOrCacheControl<SystemPrompt>],
+        messages: [AIAgentMessage],
+        explicitCaching: Bool
+    ) -> [String: Any] {
+        var fields: [String: Any] = [:]
+        var input: [[String: Any]] = []
+        if explicitCaching {
+            input = explicitSystemInput(system)
+            fields["prompt_cache_options"] = ["mode": "explicit"]
+        } else {
+            var shared: [String] = []
+            var current: [String] = []
+            for part in system {
+                guard case .content(let prompt) = part, !prompt.text.isEmpty else {
+                    continue
+                }
+                switch prompt.kind {
+                case .sharedRules:
+                    shared.append(prompt.text)
+                case .memory, .turnRules:
+                    current.append(prompt.text)
+                }
+            }
+            if !shared.isEmpty {
+                input.append(["role": "developer", "content": shared.joined(separator: "\n\n")])
+            }
+            if !current.isEmpty {
+                fields["instructions"] = current.joined(separator: "\n\n")
+            }
+        }
+        fields["input"] = toInput(messages, prefix: input)
+        return fields
     }
 
-    /// Newer endpoints can cache the stable developer prefix independently of changing inputs.
-    static func toSystemInput(_ system: [ContentOrCacheControl<SystemPrompt>]) -> [[String: Any]] {
+    private static func explicitSystemInput(_ system: [ContentOrCacheControl<SystemPrompt>]) -> [[String: Any]] {
         var blocks: [[String: Any]] = []
         for segment in system {
             switch segment {
@@ -43,8 +71,9 @@ enum OpenAIResponsesMapper {
         return blocks.isEmpty ? [] : [["role": "developer", "content": blocks]]
     }
 
-    static func toInput(_ messages: [AIAgentMessage]) -> [[String: Any]] {
-        var result: [[String: Any]] = []
+    static func toInput(_ messages: [AIAgentMessage], prefix: [[String: Any]] = []) -> [[String: Any]] {
+        var result = prefix
+        result.reserveCapacity(prefix.count + messages.count)
         for message in messages {
             switch message.role {
             case .user:

@@ -8,10 +8,8 @@ import Foundation
 // MARK: - ContentOrCacheControl
 
 /// Sequence element: either actual content or a cache control marker.
-/// Used for system prompt arrays (T = String) and tools arrays (T = any ToolProtocol).
-///
-/// When a Provider serializes the array for an API request, `.cacheControl` causes
-/// `"cache_control": { "type": "ephemeral" }` to be added to the preceding content element.
+/// Shared by SystemPrompt and tool arrays. Providers map breakpoints independently
+/// of prompt meaning, or ignore them for automatic caching.
 public enum ContentOrCacheControl<T: Sendable>: Sendable {
     /// Actual content (prompt text or Tool).
     case content(T)

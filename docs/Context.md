@@ -13,14 +13,20 @@
 
 ## 请求布局与角色
 
-稳定前缀为 Agent 定义 → Host App 定义 → 当前工具用法与来源说明 → 缓存边界。Memory、动态规则与 Session promptParts 放后段。
+App Agent 按用途标记 `SystemPrompt.Kind`。宿主只提供定义、规则和事实来源，字段和消息角色由协议映射器选择。缓存标记只指定断点，不决定内容的用途。
 
-| 内容 | Anthropic Messages | OpenAI Chat | OpenAI Responses |
+- `sharedRules` 是可复用规则。依次包含 Agent 定义、宿主定义、当前可用工具的决策规则与来源说明。工具清单变化时重新组装。
+- `turnRules` 是当前请求适用的规则。包含 Profile 首个动态构造器及其后续内容、Agent Context 和会话附加规则。`SystemPrompt(text)` 默认属于这一类。会话规则由原来源管理有效期，每次请求重新读取。
+- `memory` 是带 `<memory-context>` 边界的参考资料。沿用原有包装和权限，仅供参考。宿主实时事实、用户原话、工具结果仍各走自己的消息通道。
+
+| 内容 | Anthropic Messages | OpenAI Chat Completions | OpenAI Responses |
 |---|---|---|---|
-| 固定定义、应用指令 | 顶层 system 文本块 | 前置 system 消息（兼容基线） | 每次发送 instructions；显式缓存端点改 developer input |
-| 动态指令 | system 的后段 | system 的后段 | instructions/developer 的后段 |
-| 动态事实 | messages 中独立 user 文本块，明确来源 | 独立 user 上下文消息 | 独立 user/input_text |
-| 工具返回 | user 的 tool_result，紧接工具调用 | tool 消息 | function_call_output |
+| 可复用规则 | 顶层 `system` 文本块 | 首条 `system` 消息 | 首条 `developer` 消息 |
+| 记忆参考、本轮规则 | 依次追加 `system` 块 | 接在同一条 `system` 后段 | 依次写入顶层 `instructions` |
+| 动态事实 | `messages` 中标明来源的 `user` 文本块 | 独立 `user` 上下文消息 | 独立 `user/input_text` |
+| 工具返回 | 紧随调用的 `user/tool_result` | `tool` 消息 | `function_call_output` |
+
+标准 Responses 每次请求只发送一份各类内容，空字段省略。开启显式缓存扩展的网关保持原有顺序，所有段落放入同一条 `developer` 消息，断点附在前一块，省略 `instructions`。两种方式都无须探测请求。
 
 动态不等于 user 权限。事实消息不能变成高优先级系统指令；更新应用规则也不能降成用户事实。Anthropic 已有 mid-conversation system 扩展，但通用 SDK 基线不自动启用这类模型/端点限定能力。
 
@@ -48,5 +54,6 @@ OpenAI 兼容端点默认不发送新模型专属字段。每模型端点配置 
 
 - [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
 - [Anthropic mid-conversation system](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
+- [OpenAI prompt engineering](https://developers.openai.com/api/docs/guides/prompt-engineering/)
 - [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 - [OpenAI prompt engineering](https://developers.openai.com/api/docs/guides/prompt-engineering)

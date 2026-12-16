@@ -194,7 +194,7 @@ public enum ContentOrCacheControl<T: Sendable>: Sendable {
 }
 ```
 
-For Anthropic, `.cacheControl` attaches ephemeral cache control to the previous serializable segment.
+Use `SystemPrompt.kind` for the meaning of each segment. Keep host facts in messages. A cache marker only indicates a breakpoint. For Anthropic it attaches ephemeral cache control to the previous serializable segment. See [Context](Context.md) for protocol mappings.
 
 ## Custom Provider Skeleton
 

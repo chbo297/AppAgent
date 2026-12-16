@@ -358,7 +358,7 @@ public final class LLMExecutor: @unchecked Sendable {
             if runtimeTailStarted {
                 runtimeBuilders.append(builder)
             } else if case .text(let text) = builder.content {
-                result.append(.content(SystemPrompt(text)))
+                result.append(.content(SystemPrompt(text, kind: .sharedRules)))
             }
         }
 
@@ -381,13 +381,13 @@ public final class LLMExecutor: @unchecked Sendable {
         let matchedToolPrompts = resolvedTools.compactMap { mergedToolPrompts[$0.name] }
         if !matchedToolPrompts.isEmpty {
             let toolSection = "# Using your tools\n\n" + matchedToolPrompts.joined(separator: "\n\n")
-            result.append(.content(SystemPrompt(toolSection)))
+            result.append(.content(SystemPrompt(toolSection, kind: .sharedRules)))
         }
         if let sources = await session.agentMask?.toolCentral.toolSourcesPrompt() {
-            result.append(.content(SystemPrompt(sources)))
+            result.append(.content(SystemPrompt(sources, kind: .sharedRules)))
         }
 
-        // The fixed prefix ends here. Changing inputs do not invalidate it.
+        // Cache placement is independent of the purpose of each segment.
         result.append(.cacheControl)
 
         if let memoryStore = mask.agent?.memoryStore {
@@ -399,10 +399,10 @@ public final class LLMExecutor: @unchecked Sendable {
         for builder in runtimeBuilders {
             switch builder.content {
             case .text(let text):
-                result.append(.content(SystemPrompt(text)))
+                result.append(.content(SystemPrompt(text, kind: .turnRules)))
             case .closure(let resolver):
                 if let text = await resolver(session) {
-                    result.append(.content(SystemPrompt(text)))
+                    result.append(.content(SystemPrompt(text, kind: .turnRules)))
                 }
             }
         }

@@ -140,8 +140,14 @@ final class RequestContextTests: XCTestCase {
         XCTAssertEqual(fixed(before), fixed(after))
         XCTAssertTrue(fixed(after).joined().contains("fixed host"))
         XCTAssertFalse(fixed(after).joined().contains("dynamic rule"))
-        XCTAssertTrue(OpenAIResponsesMapper.toInstructions(after).contains("dynamic rule two"))
-        XCTAssertTrue(OpenAIResponsesMapper.toInstructions(after).contains("local two"))
+
+        let fields = OpenAIResponsesMapper.promptFields(
+            system: after, messages: [.user("current")], explicitCaching: false
+        )
+        let input = try XCTUnwrap(fields["input"] as? [[String: Any]])
+        XCTAssertEqual(input.count, 2)
+        XCTAssertEqual(input.first?["content"] as? String, fixed(after).joined(separator: "\n\n"))
+        XCTAssertEqual(fields["instructions"] as? String, "dynamic rule two\n\nlocal two")
     }
 
     func testRestorePreservesHostDefinitionAndReconnectsCurrentContext() async throws {
@@ -168,7 +174,7 @@ final class RequestContextTests: XCTestCase {
         XCTAssertEqual(restored.agentMask?.executionPolicy.maxIterations, 7)
         XCTAssertTrue(restored.context.defaultContext === context)
         let parts = await restored.executor.assembleSystemPrompt(session: restored, tools: [])
-        let prompt = OpenAIResponsesMapper.toInstructions(parts)
+        let prompt = SystemPrompt.joinedText(parts)
         XCTAssertTrue(prompt.contains("current host"))
         XCTAssertTrue(prompt.contains("current runtime rule"))
         XCTAssertFalse(prompt.contains("original host"))
@@ -787,14 +793,6 @@ final class RequestContextTests: XCTestCase {
     }
 
     func testAnthropicCacheBudgetAndResponsesOptInBoundary() {
-        let parts: [ContentOrCacheControl<SystemPrompt>] = [
-            .content(.init("fixed")), .cacheControl, .content(.init("changing"))
-        ]
-        let explicit = OpenAIResponsesMapper.toSystemInput(parts)
-        XCTAssertEqual(explicit.first?["role"] as? String, "developer")
-        let content = explicit.first?["content"] as? [[String: Any]]
-        XCTAssertNotNil(content?.first?["prompt_cache_breakpoint"])
-        XCTAssertNil(content?.last?["prompt_cache_breakpoint"])
         XCTAssertFalse(ModelSpec(id: "compatible").supportsExplicitPromptCaching)
         var system = (0..<6).map { index -> [String: Any] in
             ["type": "text", "text": String(index), "cache_control": ["type": "ephemeral"]]

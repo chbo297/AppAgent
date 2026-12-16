@@ -521,26 +521,16 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             request.setValue(value, forHTTPHeaderField: key)
         }
 
-        var body: [String: Any] = [
-            "model": modelId,
-            "max_output_tokens": maxTokens,
-            "stream": true,
-            "input": OpenAIResponsesMapper.toInput(messages)
-        ]
-
-        let instructions = OpenAIResponsesMapper.toInstructions(system)
         let model = configuration.models.first { model in
             model.id == modelId
         }
-        if model?.supportsExplicitPromptCaching == true {
-            // prompt_cache_options / prompt_cache_breakpoint 是显式缓存扩展字段，仅对实现了
-            // 该扩展的网关生效（不是 OpenAI Responses 官方字段；官方缓存是自动的，无需传参）。
-            // 只对声明支持显式缓存的模型下发，与 Anthropic 侧的开关语义一致。
-            body["input"] = OpenAIResponsesMapper.toSystemInput(system) + OpenAIResponsesMapper.toInput(messages)
-            body["prompt_cache_options"] = ["mode": "explicit"]
-        } else if !instructions.isEmpty {
-            body["instructions"] = instructions
-        }
+        var body = OpenAIResponsesMapper.promptFields(
+            system: system, messages: messages,
+            explicitCaching: model?.supportsExplicitPromptCaching == true
+        )
+        body["model"] = modelId
+        body["max_output_tokens"] = maxTokens
+        body["stream"] = true
 
         let toolDefinitions = OpenAIResponsesMapper.toTools(tools)
         if !toolDefinitions.isEmpty {

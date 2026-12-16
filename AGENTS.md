@@ -95,7 +95,7 @@ AISession 通过 `agentMask?.toolCentral` 访问工具注册中心。Session 直
 | `AIAgentMessage` | `Core/Message/AIAgentMessage.swift` | 消息 (role, content: text/toolUse/toolResult) |
 | `AIAgentEvent` | `Core/Message/AIAgentEvent.swift` | 流式事件 (streamingContent, toolCall*, completed, error) |
 | `AIAgentError` / `ModelError` | `Core/Message/AIAgentError.swift` | 错误类型 |
-| `SystemPrompt` | `Core/Model/SystemPrompt.swift` | 简单 text wrapper |
+| `SystemPrompt` | `Core/Model/SystemPrompt.swift` | 按用途标记可复用规则、本轮规则和记忆参考，协议映射见 `docs/Context.md` |
 | `ContentOrCacheControl<T>` | `Core/Model/ModelProvider.swift` | .content(T) \| .cacheControl 缓存标记 |
 | `JSONValue` | `Core/Foundation/JSONValue.swift` | 类型安全 JSON (string/number/bool/null/array/object) |
 

@@ -102,7 +102,7 @@ public actor MemoryStore {
                     \(sanitizeMemoryContent(summary))
                     </memory-context>
                     """
-                prompts.append(SystemPrompt(fenced))
+                prompts.append(SystemPrompt(fenced, kind: .memory))
             }
         }
 
@@ -126,7 +126,7 @@ public actor MemoryStore {
                     \(lines.joined(separator: "\n"))
                     </memory-context>
                     """
-                prompts.append(SystemPrompt(fenced))
+                prompts.append(SystemPrompt(fenced, kind: .memory))
             }
         }
 

@@ -826,12 +826,24 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertTrue(responseJSON.contains("open-detail"))
     }
 
-    func testOpenAIResponsesToolsAndInstructions() {
-        let instructions = OpenAIResponsesMapper.toInstructions([
-            .content(SystemPrompt("You are a map agent.")),
-            .content(SystemPrompt("Be concise."))
-        ])
-        XCTAssertEqual(instructions, "You are a map agent.\n\nBe concise.")
+    func testResponsesScopesDoNotDependOnCacheMarkers() throws {
+        let rules = SystemPrompt("shared", kind: .sharedRules)
+        let memory = SystemPrompt("<memory-context>reference</memory-context>", kind: .memory)
+        let turn = SystemPrompt("current")
+        let shared = OpenAIResponsesMapper.promptFields(
+            system: [.cacheControl, .content(rules)], messages: [], explicitCaching: false
+        )
+        XCTAssertNil(shared["instructions"])
+        let prefix = try XCTUnwrap(shared["input"] as? [[String: String]])
+        XCTAssertEqual(prefix, [["role": "developer", "content": rules.text]])
+
+        let local = OpenAIResponsesMapper.promptFields(
+            system: [.content(memory), .cacheControl, .content(turn)], messages: [.user("ask")], explicitCaching: false
+        )
+        XCTAssertEqual(local["instructions"] as? String, memory.text + "\n\n" + turn.text)
+        let input = try XCTUnwrap(local["input"] as? [[String: Any]])
+        XCTAssertEqual(input.count, 1)
+        XCTAssertEqual(input.first?["role"] as? String, "user")
     }
 
     func testOpenAIChatCompletionsToolResultsUseStringContentAndPreserveOrder() throws {
@@ -1778,6 +1790,9 @@ final class AppAgentCoreTests: XCTestCase {
 
         let prompts = await store.assembleMemoryPrompts()
         XCTAssertEqual(prompts.count, 2) // hot memory + long-term memory
+        XCTAssertTrue(prompts.allSatisfy { prompt in
+            prompt.kind == .memory && prompt.text.contains("<memory-context")
+        })
 
         let texts = prompts.map { $0.text }
         XCTAssertTrue(texts.contains(where: { $0.contains("Tokyo") }))
