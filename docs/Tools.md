@@ -4,6 +4,11 @@ AppAgent tools conform to `ToolProtocol`. Tools are registered in `ToolCentral` 
 
 ## Host inspection boundary
 
+Hosts can opt into on-demand patch management with
+`HotfixTool(provider: provider, deferredGroup: "maintenance")`. Register a
+summary for the group in the same tool central. Omitting the group keeps the
+tool available immediately. Loading a group does not grant runtime permissions.
+
 `app_runtime_inspect`, `app_hotfix`, `app_user_defaults` and host
 resources accessed through `file` default to `scope: "host"`. Omit the parameter
 for normal work.

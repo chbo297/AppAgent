@@ -55,8 +55,11 @@ public struct HotfixTool: ToolProtocol {
 
     private let provider: HotfixProvider
 
-    public init(provider: HotfixProvider) {
+    public let deferredGroup: String?
+
+    public init(provider: HotfixProvider, deferredGroup: String? = nil) {
         self.provider = provider
+        self.deferredGroup = deferredGroup
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {

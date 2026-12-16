@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hosts can optionally defer the hotfix tool to a named tool group.
 - Tools can verify single actions and two-step results locally before replying, with explicit model opt-in and automatic fallback.
 - 后台任务到期后在执行检查点暂停，等待界面或决策时释放后台任务。宿主可用 `BackgroundActivity.installExpiring` 提供执行机会和到期信号。
 - 宿主工具可通过 `SessionUIBoundTool` 分开数据准备和界面提交。等待原场景不消耗工具超时，同会话按提交顺序执行。界面失活期间合并对话刷新。

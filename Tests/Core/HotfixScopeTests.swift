@@ -2,6 +2,30 @@ import XCTest
 @testable import AppAgent
 
 final class HotfixScopeTests: XCTestCase {
+    func testHostCanDeferHotfixWithoutInvokingProvider() async throws {
+        let provider = RecordingHotfixScopeProvider()
+        XCTAssertNil(HotfixTool(provider: provider).deferredGroup)
+        let central = ToolCentral()
+        await central.register(LoadToolsTool())
+        await central.register(HotfixTool(provider: provider, deferredGroup: "maintenance"))
+        await central.registerDeferredGroup("maintenance", summary: "Manage patches")
+        let agent = makeIsolatedAgent(
+            profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            toolCentral: central
+        )
+        let session = await agent.createSession(title: "deferred")
+        let initial = await session.executor.availableTools(session: session)
+        XCTAssertEqual(initial.map(\.name), ["load_tools"])
+        _ = try await LoadToolsTool().execute(arguments: ["group": .string("maintenance")], session: session)
+        let loaded = await session.executor.availableTools(session: session)
+        XCTAssertTrue(loaded.map(\.name).contains("app_hotfix"))
+        let other = await agent.createSession(title: "independent")
+        let fresh = await other.executor.availableTools(session: other)
+        XCTAssertEqual(fresh.map(\.name), ["load_tools"])
+        let calls = await provider.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testEveryHotfixOperationReceivesHostContextByDefault() async throws {
         let provider = RecordingHotfixScopeProvider()
         let tool = HotfixTool(provider: provider)
