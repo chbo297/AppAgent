@@ -463,7 +463,7 @@ extension AppAgentWorkspaceTool {
           want to present again. To switch the foreground UI immediately, use trigger now. This shows the whole workspace
           and temporarily hides the conversation panel. Target chatPanel with trigger now restores the previous chat detent.
         - The workspace sits above the App's windows and below the chat panel. Use action receipts for confirmation.
-          For requested visual checks, screenshot target workspace includes the slot. Target app excludes it.
+          On request or for unresolved visual questions, screenshot target workspace includes the slot. Target app excludes it.
           For key local behavior, verify in an isolated WebKit copy of the visible H5 page with its current files,
           state and layout. Each step needs action (tap/input/dragUp/dragDown), target (unique CSS selector),
           optional observe selector, property (text/value/checked/open/visible/height/aria-selected/aria-expanded),

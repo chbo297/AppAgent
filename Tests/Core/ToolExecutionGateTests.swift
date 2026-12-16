@@ -5,6 +5,24 @@ import UIKit
 @testable import AppAgent
 
 final class ToolExecutionGateTests: XCTestCase {
+    func testReadsDoNotCrossWritesOrUIActions() {
+        let calls = ["read1", "read2", "write", "read3", "ui", "write", "read4", "read5"]
+        let batches = LLMExecutor.executionBatches(calls) {
+            $0.hasPrefix("read")
+        }
+        XCTAssertEqual(batches, [["read1", "read2"], ["write"], ["read3"], ["ui"], ["write"], ["read4", "read5"]])
+        XCTAssertEqual(batches.flatMap(\.self), calls)
+    }
+
+    func testOrderingAndVisualEvidenceGuidance() throws {
+        let profile = AIAgentProfile()
+        XCTAssertNil(profile.toolInstructions(for: []))
+        let instructions = try XCTUnwrap(profile.toolInstructions(for: [ScreenshotTool()])).text
+        XCTAssertTrue(instructions.contains("independent reads"))
+        XCTAssertTrue(instructions.contains("approval pauses"))
+        XCTAssertTrue(instructions.contains("ambiguous or conflicting"))
+    }
+
     func testRejectionSkipsExecutionAndAuthorizationWithFullArguments() async throws {
         let gate = GateProbe()
         let tool = GateTool()

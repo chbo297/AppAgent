@@ -188,9 +188,13 @@ public enum Tool.Output: Sendable {
 
 The executor records the tool result beside its call and normally returns it to the model.
 
+### Ordering calls
+
+The model can group independent reads or prepare work early when the order of a list has no effect on the result. Respect dependencies, requested timing, visible stages and approval pauses. For a sequence of calls in one response, only consecutive safe, non-UI reads can run together. A mutation or UI action separates those groups so that later reads see the updated state. The executor returns results in the original order.
+
 ### Confirmed actions
 
-Prefer structured receipts and observed host state. Distinguish submission, arrival at a destination, and completion of the action. A screenshot is useful when requested or for a specific unresolved visual question. A display receipt alone cannot establish visual quality.
+Prefer structured receipts and observed host state. Distinguish submission, arrival at a destination, and completion of the action. If the user requests a screenshot, or missing, conflicting or unreliable evidence leaves an important visual question open, inspect the relevant layer. Prefer a cheaper state check when it answers the question. A display receipt alone cannot establish visual quality.
 
 An automatic retry after an empty response consumes the normal request budget but preserves the position in a single or paired tool sequence. A discarded partial reply or tool call does not qualify for this exception.
 

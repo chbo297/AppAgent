@@ -35,6 +35,21 @@ public struct AIAgentProfile: Sendable {
     /// in a "# Using your tools" section of the system prompt.
     public var toolPrompts: [String: String]
 
+    func toolInstructions(for offered: [any ToolProtocol]) -> SystemPrompt? {
+        let rules = offered.compactMap { tool in
+            toolPrompts[tool.name] ?? Self.defaultBuiltInToolPrompts[tool.name]
+        }
+        guard !offered.isEmpty else {
+            return nil
+        }
+        let order = """
+            Plan by dependencies and user-visible effects. Treat a list as flexible unless the order matters. \
+            Batch independent reads in parallel. Wait for prerequisites, keep conflicting changes in order, \
+            and honor explicit timing, visible stages and approval pauses. Prepare independent work early.
+            """
+        return SystemPrompt("# Using your tools\n\n" + ([order] + rules).joined(separator: "\n\n"), kind: .sharedRules)
+    }
+
     // MARK: - Execution
 
     /// Execution and safety settings copied into each newly created session.
@@ -217,11 +232,10 @@ public struct AIAgentProfile: Sendable {
             when needed. If delivery fails, provide the complete answer in chat.
             """,
         "screenshot": """
-            Use tool receipts or observed host state to confirm outcomes. Report only what they establish: \
-            submission, arrival at a page, and completion of the underlying action are separate facts. \
-            Do not take a screenshot just to reconfirm a receipt. Capture only on request or when a specific \
-            visual question remains. Use target workspace for this conversation's workspace and native slot, \
-            target app for the App's pages, or target screen for the whole screen.
+            Prefer reliable receipts or observed host state. Distinguish submission, page arrival and completion. \
+            If the user requests a screenshot or material visual evidence is missing, ambiguous or conflicting, \
+            inspect the relevant layer once. Use target workspace for its page and slot, app for host pages, \
+            screen for the whole display. Do not infer a business outcome from appearance alone.
             """
     ]
 

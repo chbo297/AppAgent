@@ -378,14 +378,8 @@ public final class LLMExecutor: @unchecked Sendable {
         } else {
             resolvedTools = await self.availableTools(session: session)
         }
-        var mergedToolPrompts = AIAgentProfile.defaultBuiltInToolPrompts
-        for (key, value) in profile.toolPrompts {
-            mergedToolPrompts[key] = value
-        }
-        let matchedToolPrompts = resolvedTools.compactMap { mergedToolPrompts[$0.name] }
-        if !matchedToolPrompts.isEmpty {
-            let toolSection = "# Using your tools\n\n" + matchedToolPrompts.joined(separator: "\n\n")
-            result.append(.content(SystemPrompt(toolSection, kind: .sharedRules)))
+        if let rules = profile.toolInstructions(for: resolvedTools) {
+            result.append(.content(rules))
         }
         if let sources = await session.agentMask?.toolCentral.toolSourcesPrompt() {
             result.append(.content(SystemPrompt(sources, kind: .sharedRules)))
@@ -1478,6 +1472,21 @@ public final class LLMExecutor: @unchecked Sendable {
 
     // MARK: - Parallel Tool Execution
 
+    static func executionBatches<Element>(_ calls: [Element], canOverlap: (Element) -> Bool) -> [[Element]] {
+        var batches: [[Element]] = []
+        var reading = false
+        for call in calls {
+            let read = canOverlap(call)
+            if reading && read {
+                batches[batches.count - 1].append(call)
+            } else {
+                batches.append([call])
+            }
+            reading = read
+        }
+        return batches
+    }
+
     /// Execute tool calls concurrently via TaskGroup.
     ///
     /// Phase 1: Sequential loop detection (ToolLoopDetector is a value type)
@@ -1528,50 +1537,49 @@ public final class LLMExecutor: @unchecked Sendable {
             // Freeze the original owner for the whole batch, including calls not yet started.
             let uiCalls = Set(executableCalls.filter { Self.usesUI($0, session: session) }.map(\.id))
             let binding = uiCalls.isEmpty ? nil : await SessionUIOperationBinding.capture(session)
-            var concurrentCalls: [AIAgentMessage.ToolCall] = []
-            var serialCalls: [AIAgentMessage.ToolCall] = []
-            for call in executableCalls {
-                let level = session.tool(named: call.name)?.safetyLevel(for: Self.executableArguments(call.arguments)) ?? .safe
-                if level == .safe && !uiCalls.contains(call.id) { concurrentCalls.append(call) } else { serialCalls.append(call) }
+            // A read after a mutation must observe its result. Only group adjacent safe, non-UI calls.
+            let batches = Self.executionBatches(executableCalls) { call in
+                let arguments = Self.executableArguments(call.arguments)
+                return !uiCalls.contains(call.id) && session.tool(named: call.name)?.safetyLevel(for: arguments) == .safe
             }
-            if !serialCalls.isEmpty {
-                Logger.info("LLMExecutor",
-                            "toolExecutionSplit: concurrent=\(concurrentCalls.count), serial=\(serialCalls.count)")
-            }
+            var priorUIFailed = false
+            for batch in batches {
+                if batch.count > 1 {
+                    await withTaskGroup(of: (String, AIAgentMessage.Content, AIAgentEvent?).self) { group in
+                        for call in batch {
+                            group.addTask { [weak session] in
+                                guard let session else {
+                                    let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
+                                        toolCallId: call.id,
+                                        content: "Error: Session released during tool execution",
+                                        isError: true
+                                    ))
+                                    return (call.id, content, AIAgentEvent.toolCallFailed(
+                                        toolCallId: call.id, name: call.name,
+                                        error: AIAgentError.sessionReleased
+                                    ))
+                                }
 
-            await withTaskGroup(of: (String, AIAgentMessage.Content, AIAgentEvent?).self) { group in
-                for call in concurrentCalls {
-                    group.addTask { [weak session] in
-                        guard let session else {
-                            let content = AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
-                                toolCallId: call.id,
-                                content: "Error: Session released during tool execution",
-                                isError: true
-                            ))
-                            return (call.id, content, AIAgentEvent.toolCallFailed(
-                                toolCallId: call.id, name: call.name,
-                                error: AIAgentError.sessionReleased
-                            ))
+                                return await Self.executeSingleTool(
+                                    call: call,
+                                    session: session,
+                                    toolTimeout: toolTimeout
+                                )
+                            }
                         }
 
-                        return await Self.executeSingleTool(
-                            call: call,
-                            session: session,
-                            toolTimeout: toolTimeout
-                        )
+                        for await result in group {
+                            executionResults[result.0] = (result.1, result.2)
+                            if let event = result.2 {
+                                recordToolEvent(event, journal: journal)
+                            }
+                        }
                     }
+                    continue
                 }
-
-                for await result in group {
-                    executionResults[result.0] = (result.1, result.2)
-                    if let event = result.2 {
-                        recordToolEvent(event, journal: journal)
-                    }
+                guard let call = batch.first else {
+                    continue
                 }
-            }
-
-            var priorUIFailed = false
-            for call in serialCalls {
                 let usesUI = uiCalls.contains(call.id)
                 let result = await Self.executeSingleTool(
                     call: call, session: session, toolTimeout: toolTimeout,
