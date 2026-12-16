@@ -9,6 +9,12 @@ iOS/macOS AIAgent SDK，为应用提供嵌入式 AI AIAgent 能力。Core 零第
 > `Sources/Core/HostCapability/` 放的是宿主能力的**协议 + 默认实现 + 装配**（运行时内省 / 热修复 / 网页内省），
 > 通用；`Sources/Core/Model/EndpointProviderFactory.swift` 按端点参数造 Provider，也不绑定任何宿主配置类型。
 
+## 通用设计与宿主扩展
+
+跨宿主适用的行为由 SDK 定义。结果呈现按内容结构和用户指定的格式决定，复杂规划、多项建议和分组对比默认使用 Workspace，具体契约见 `docs/Workspace.md`。
+评审新增规则时，先判断换一个宿主是否仍然成立。只有依赖该宿主的数据语义、原生能力或产品流程，且影响结果正确性或可用性时，才由宿主补充，范围限定在该依赖上。
+个案优先用于回归验收；可复用的失败模式归纳为通用规则。
+
 ## 开发与同步
 
 日常开发和修复直接在 GitHub 主库完成，再将同一提交的源码、测试和文档同步到发布镜像。镜像中发现的改进先合入主库。校验同步结果时，单独保留发布渠道所需的打包清单和依赖配置。
@@ -101,7 +107,7 @@ AISession 通过 `agentMask?.toolCentral` 访问工具注册中心。Session 直
 
 ## System Prompt 组装顺序
 
-`LLMExecutor.assembleSystemPrompt(session:tools:)`：固定 Agent/Host 定义 → 工具用法 → `.cacheControl` → Memory/动态规则 → Session Context promptParts。
+`LLMExecutor.assembleSystemPrompt(session:offer:)`：固定 Agent/Host 定义 → 工具用法 → `.cacheControl` → Memory/动态规则 → Session Context promptParts。
 事实 Context 单独进入请求消息；首帧全量，后续变化，完整响应后才保留基线与隐藏历史帧。完整契约见 `docs/Context.md`。
 
 ## 内置工具

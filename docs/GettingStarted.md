@@ -135,6 +135,30 @@ for await event in events {
 
 The same state is also reflected on `session.uiState`, including `isStreaming`, `streamingText`, and `lastError`.
 
+### Attach an explicit result selection
+
+Use a result reference when a host list offers **Continue with this item** or **Reply to this list**. The host captures the item key at selection time or resolves the ordinal against the explicitly selected list version.
+
+```swift
+let reference = AIAgentResultReference(
+    sessionID: session.id,
+    listID: "saved-places",
+    version: displayedVersion,
+    itemKey: selectedItemKey,
+    expiresAt: versionExpiration,
+    ordinal: 2
+)
+let events = session.sendMessage("Show details for the second result", resultReference: reference)
+```
+
+| Owner | Responsibility |
+| --- | --- |
+| AppAgent | Validate session, expiration and reference format at admission. Store the reference with the original message, send its compact form during this turn, and expose it to the executing tool while the turn and reference remain active. |
+| Host and SDK contract | Use an opaque, non-secret item key that will never be reused for a different object. Supply a list identifier, a version, an expiration and, when relevant, a 1-based ordinal. Use an identifier of at most 128 UTF-8 bytes for the list and item key. |
+| Host | Render and retain list versions as needed. Decide what the user referred to and how to handle ambiguity, filters and expiration. Recheck current object identity, visibility as applicable and permissions at the point of execution. |
+
+If the referenced version is unclear or unavailable, ask the user to choose again. A tool acting on the selection should obtain the key from `session.activeResultReference` inside `execute`. Treat the value as a target and apply the host's normal authorization and confirmation process. The iOS Demo's **Browse** tab exercises the flow with an isolated local provider and a harmless mark operation. Choose a version, swap the two parks, then tap **标记第二个**.
+
 ## Cancellation
 
 The session owns the run. Cancel the consumer to stop observing, or call the session to stop execution:

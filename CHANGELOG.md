@@ -8,16 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
-- Hosts can forward local reminder notifications to AppReminderNotificationHandler. Deferred taps resolve the current reminder when the host can present it, including after a cold launch.
-- Saved reminders appear in chat as soon as they are attached. Tap to edit the activity, notes, date, alert time, notification settings and host choices, including place lookup when available.
 - Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.
 - Model request diagnostics report provider and tool timings, network transaction sizes and durations, and token usage including reported cache reads, writes and reasoning.
 - Multi-operation tools can send a guide with the first result of each operation, keeping follow-up details out of initial tool definitions.
 - Consecutive safe reads can run together without crossing mutations or UI actions. Tool guidance distinguishes flexible task lists from required sequencing and supports visual checks when receipts are inconclusive.
+- Hosts can forward local reminder notifications to AppReminderNotificationHandler. Deferred taps resolve the current reminder when the host can present it, including after a cold launch.
+- Saved reminders appear in chat as soon as they are attached. Tap to edit the activity, notes, date, alert time, notification settings and host choices, including place lookup when available.
 - Tool confirmation survives automatic retries with no reply or tool calls. Built-in guidance prefers host receipts to routine screenshots.
-
 - Hosts can optionally defer the hotfix tool to a named tool group.
 - Tools can verify single actions and two-step results locally before replying, with explicit model opt-in and automatic fallback.
+- Workspace 桥 v6 增加 `hostApp.requestChanges`。宿主可接入用户确认后执行的变更，页面可保留草稿。
+- Workspace 支持原子批量编辑、长文件续读和随写入验证，可检查提交前输入与多行结果。
+- Workspace 支持滚动到验证目标、检查输入有效性和报告待真机验证的原生动作。独立数字输入在提交时遵循页面声明的上下限。
+- Workspace 手册仅在存在同时提供命令与事件的插槽时提示双向选择，具体的对象绑定由宿主提供。
+- 宿主网页、原生插槽和对话操作可共用开页入口，确认目标页打开后按前台会话绑定收起工作区和对话面板。
+- 新增无需配置模型的 iOS 权限界面回归，覆盖免确认、始终允许、重启保留和撤销后重新确认。
+- 诊断包加入可离线逐步查看的工具事件摘要，记录轮次、调用 ID、发起与返回顺序及终止原因。
+- 可选的历史截图试点。普通跨轮请求只发送会话引用。当轮截图和明确指定的旧图可直传，旧图可用 `session.read_image` 按需读取。
+- 宿主可在诊断会话的首条消息前用 `AISession.preloadToolGroups(_:)` 预加载指定工具组，省去一次模型加载请求。
+- Workspace 首屏只为默认左上角的浮动开关避让一次。卡片内重叠的标题或内容行局部缩进，滚动和拖动开关期间保持排版。
+- 会话工作区增加可选的只读指标插槽。固定副本可追溯工具原消息并撤销增删，同一来源共享订阅，过期和实时读数只更新内存中的展示。
+- 本地报错演示加入并发工具逆序返回和收到部分结果后自动停止两个场景。
+- 宿主可把已解析的列表引用随用户消息提交。引用随会话保存，仅随所属轮次发送给模型和宿主工具。Demo 的 Browse 页可离线验证同名项重排、旧版本回复和失效拦截。
+- 增加模型工具引据回归，覆盖结论正确但引用错对象、错日期或错条件的情况，支持离线回放和按配置运行真实模型基线。
 - 后台任务到期后在执行检查点暂停，等待界面或决策时释放后台任务。宿主可用 `BackgroundActivity.installExpiring` 提供执行机会和到期信号。
 - 宿主工具可通过 `SessionUIBoundTool` 分开数据准备和界面提交。等待原场景不消耗工具超时，同会话按提交顺序执行。界面失活期间合并对话刷新。
 - 工具可根据实际回执保存手动重开的参数，例如锁定已经选中的对象，并跳过待选择的结果。
@@ -30,13 +43,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 模型配置页提供 OpenAI、Claude 与自定义接口三种入口，可直接探测和测速，模型列表标明默认与备选。
 - 宿主可通过 AppAgentUIDelegate 限制浮层的屏幕方向。长按语音面板从出现到关闭始终保持打开时的界面方向。
 - Workspace 支持在临时 WebKit 页面中检查交互前后的状态。通用滑动面板支持正文拖动、嵌套滚动和自适应收起高度。
-- Workspace 可在写入首屏时将聊天收成小球。绘制期间，H5 右上角同步显示本轮聊天摘要和实时输出，生成时标题显示「正在生成」和循环的三个点，结束后自动消失。
+- Workspace 默认浏览保留输入栏和对话拖拽条。全屏浏览可用 `fullscreen: true` 将输入栏收成小球，工作区保持可操作，点小球恢复原对话档位。绘制期间，H5 右上角同步显示本轮聊天摘要和实时输出，生成时标题显示「正在生成」和循环的三个点，结束后自动消失。
 - 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
 
 ### Changed
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。
+- 决策请求通过 `allowsCustomInput` 明确声明是否提供「自定义输入」。模型的 `clarify` 工具继续接收自由文本。
+- Workspace 收放使用圆形裁剪。圆心随按钮移动，页面内容保持原位置和尺寸。输入栏和对话面板随宿主底部预留同步移动，按钮落在更新后的停靠位置。
+- 对话面板顶栏长按收起按钮进入会话设置。快捷菜单也可只提供选项，锚点主操作可选。Workspace 使用固定顶栏槽，并随对话面板实际高度在顶栏和输入栏之间连续交接。 输入栏内收紧 Workspace 图标与语音按钮的视觉间距。
+- Workspace 在页面、对话面板顶栏与输入栏之间复用同一枚收放图标。圆形磨砂背景只在 Workspace 停靠位置淡入淡出。回复下方的蓝色或灰色实心块用于选择工作区内容，保留会话的工作区显隐和按钮停靠位置。
+- Workspace 区分就绪结果和提前预览。就绪后切换不再显示进行中提示，预览仅显示当前步骤，工具返回后即时更新。
+- Workspace 页面桥升至 v5。输入栏、小球及附件面板的拖动只发布最终遮挡。带原生插槽的 H5 在滚动和拖动页内面板停稳后刷新自动触摸穿透，网页内容更新独立于原生布局事件。
+- 复杂规划、多项建议和分组对比默认通过会话 Workspace 交付，包含只请求查看或建议的任务。快速结果一次交付，耗时结果可先展示已核实的首屏再分批补充，聊天保留简短摘要。
+- 悬浮球首次默认停在右下方，拖动后记住用户选定的位置。长按菜单的展开箭头指向屏幕中间，收起箭头指向小球落点所在的一侧。
+- 流式回复独立调整尾部高度，回复变长时保留历史阅读位置和贴底跟随，避免逐条查询历史行高。
+- 模型请求只列尚待加载的工具组。没有可加载的组时，省略加载入口和相关说明。
+- 精简 Workspace 的常驻工具说明，保留首帧、更新、显示和交接规则。
+- 组装模型请求时优先复用会话已安装的工具实例，减少重复构造。
+- Workspace 系统提示在首次生成页面前就要求图例或卡片保持正常边距，给受遮挡的文本行声明局部横向避让。
+- Debug Demo 首次启动时使用本地 `config.json` 指定的模型。已保存的接口设置和显式清除优先。
+- 长对话从列表尾部按消息 ID 定位当前回复。首段正文即时显示，后续至少间隔 0.4 秒再在显示帧应用最新正文，完成、失败和停止立即按会话记录收尾。
+- 最新一条助手回复用同一份 Markdown 富文本测高和显示，正文或样式变化才重新解析。
 - 小球态可提交已授权的宿主和会话界面操作。目标窗口场景暂时失活时，已准备的界面操作等原场景恢复后再复核并提交。取消、切换会话或隐藏整套界面会丢弃待提交操作。多场景宿主可从 provider 接口接收目标场景标识。
 - 宿主开页受理后收起对话面板、工作区和键盘，保留输入栏。回复中的操作链接和摘要卡沿用工作区入口的正文间距。
 - 会话回复下的纯标题操作使用蓝色文字和箭头。有副标题或缩略图的操作显示摘要卡，历史回复会使用宿主当前提供的操作标题。
@@ -370,11 +399,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Hostless UI tests now pass the correct arguments to control actions, including a nil event for the send button. This fixes a crash when testing drafts with attachments.
-- 同一次模型响应含重复的工具调用 ID 时，执行前拒绝整批并进入格式错误重试，防止重复执行和工具结果串配。
+- 长按语音时，底部弧形面板和松手发送区域跟随输入栏高度，适配宿主底栏预留。
+- 同名工具分属不同组时，模型调用和历史操作会遵守当前会话的分组策略。
+- Windows 换行的助手回复正确保留代码行间距，并识别 Markdown 表格。
+- 缺少相册读取权限时，输入栏加号面板只展开拍照、图片、文件这一行和底部安全区，上滑保持原高度。
 - `app_action` 的界面改动、`app_ui` 的点按／导航／滚动和 Workspace 切换在提交前校验原会话绑定。小球态仍可操作，后台数据继续写回原会话。`AppActionProvider` 改用 `prepareAction` 区分数据和 UI，运行时 UI 操作改为主线程同步接口。
+- 取消一轮后，处理过程对缺少回执的工具显示「未收到结果」，原有成功和失败回执照常显示。
+- 输入栏收成小球时保留已显示的 Workspace 页面及其交互。工作区按钮和显式隐藏命令仍可单独收起页面。
+- 悬浮球的默认位置避开宿主的底部预留区域。用户可以拖入预留区域，手动落点会保留。
 - `open_entry` 在主线程提交宿主导航前检查会话绑定和取消，收成小球时仍可跳转。切走后结果留在原会话，切回不补跳。宿主改用 `AppEntryOpeningProvider.prepareEntry` 异步准备并返回同步导航闭包。
-- 修复工作区截图等待宿主门禁或网页快照时可能交付错误画面的问题。会话、答案、文档或插槽绑定失效时丢弃截图，H5 快照缺失或请求取消时返回错误。
+- 会话可读出部分损坏的消息和有效轮次。使用新版格式或部分无法解码的历史以只读打开并保留原文件；已提交的永久删除会在重开后继续清理独立交付文件。
+- 会话可恢复归档、待办更新和授权范围内的路径查询免默认确认。仍需确认的工具操作支持本机「始终允许」，可在会话设置撤销。
 - 模型流只接收首个结束信号，保留尾部用量。断流时先交付已解码的尾帧正文，再报告流错误。
+- 纯文本模型的正式请求和回退探测均省略会话图片，保留历史原图和工具回执。
+- 助手回复中紧跟在竖线文本后的普通行会保留原文，只有分隔线格式正确且列数匹配的内容才会转成表格条目。
+- 保留助手回复中围栏代码的原文。代码里的不同围栏符号、较短标记或带正文的标记不会提前结束代码块。
+- 按需工具组只通告和回传当前会话允许且启用的工具。恢复历史时，失败或没有回执的调用不会把组标为已加载。
+- 旧会话插槽缺少 `content` 时按空内容恢复，保留工作区网页、页面状态和插槽状态。已提交的永久删除若被中断，重新读取会话列表时会清空标记文件内的剩余会话内容，并保留标记以阻止旧保存写回。
+- 会话文件记录格式版本，当前 SDK 拒绝覆盖更高版本或只恢复了部分数据的文件。损坏的工作区插槽单独跳过，其余插槽和网页可继续浏览。
+- 从废纸篓恢复或永久删除单条会话时按 ID 读取目标文件，在同一存储事务内校验归属并提交。
+- 会话快照中的执行策略损坏时按只读恢复聊天，避免恢复成允许写入的会话。缺少策略字段的旧会话沿用宿主配置。
+- 同一次模型响应含重复的工具调用 ID 时，执行前拒绝整批并进入格式错误重试，防止重复执行和工具结果串配。
+- 工作区在同一次调用中启动网页取图和原生取图，网页按输出宽度限制取图。两层就绪后合成，等待期间换页或换绑会丢弃截图。
 - 修复 SSE 字段值以 Unicode 组合符开头时丢失数据或多留分隔空格的问题，保留上游纯文本错误正文。
 - 修复部分 iPad 上 AppAgent 透明浮层拦截宿主触摸的问题。助手的可交互区域和弹窗继续由浮层处理。
 - OpenAI Responses 保留工具的可选参数，避免模型补填无关字段并使业务写入失败。
