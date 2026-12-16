@@ -44,7 +44,7 @@ enum OpenAIChatCompletionsMapper {
                     "function": [
                         "name": tool.name,
                         "description": tool.description,
-                        "parameters": ToolSchemaMapper.inputSchema(tool.parameters)
+                        "parameters": ToolSchemaMapper.inputSchema(tool.modelParameters)
                     ]
                 ])
             }

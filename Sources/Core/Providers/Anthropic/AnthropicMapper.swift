@@ -143,7 +143,7 @@ enum AnthropicMapper {
                 let toolDict: [String: Any] = [
                     "name": tool.name,
                     "description": tool.description,
-                    "input_schema": ToolSchemaMapper.inputSchema(tool.parameters)
+                    "input_schema": ToolSchemaMapper.inputSchema(tool.modelParameters)
                 ]
                 tools.append(toolDict)
 

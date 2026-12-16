@@ -176,13 +176,16 @@ public final class LLMExecutor: @unchecked Sendable {
 
             let turnID: Int
             let selectedName: String?
+            let isPlainRequest: Bool
             switch request {
             case .user(let text, let attachments, let skillName):
                 selectedName = skillName
+                isPlainRequest = attachments.isEmpty && skillName == nil && session.decisionParent == nil
                 turnID = session.addUserMessage(text, attachments: attachments)
                 Logger.info("LLMExecutor", "run: sessionId=\(session.id), text=\"\(text.prefix(100))\(text.count > 100 ? "..." : "")\", attachments=\(attachments.count), messageCount=\(session.messages.count)")
             case .app(let text, let trigger):
                 selectedName = nil
+                isPlainRequest = false
                 turnID = session.addAppRequest(text, trigger: trigger)
                 Logger.info("LLMExecutor", "run(app): sessionId=\(session.id), trigger=\(trigger ?? "-"), chars=\(text.count), messageCount=\(session.messages.count)")
             }
@@ -238,6 +241,7 @@ public final class LLMExecutor: @unchecked Sendable {
                                     runID: runID,
                                     turnID: turnID,
                                     initialMessages: session.messages,
+                                    isPlainRequest: isPlainRequest,
                                     model: model,
                                     modelSelectionGeneration: modelSelection.generation,
                                     maxIterations: maxIter,
@@ -741,6 +745,7 @@ public final class LLMExecutor: @unchecked Sendable {
         runID: UUID,
         turnID: Int,
         initialMessages: [AIAgentMessage],
+        isPlainRequest: Bool,
         model: ResolvedModel,
         modelSelectionGeneration: UInt64,
         maxIterations: Int,
@@ -801,6 +806,7 @@ public final class LLMExecutor: @unchecked Sendable {
         var didPrepareSkills = false
 
         // 每次请求都占用会话的总预算。传输重试沿用当前展示轮次，独立记录尝试次数。
+        var preparation: Tool.PreviousResult?
         var round = 0
         var retryingTransport = false
         while state.iteration < maxIterations {
@@ -1349,7 +1355,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 state.continuedText = ""
                 // 工具阶段：卡在这里要么是工具自己慢/挂住，要么是在等用户拍板。
                 setStage(.tooling)
-                let (toolResultParts, terminalError) = await executeToolsConcurrently(
+                // Each step must be a single intact call, with no partial answer or discarded work.
+                let eligible = isPlainRequest && stopReason == .toolUse && toolCalls.count == 1
+                    && assistantText.isEmpty && discardedToolNames.isEmpty
+                let (toolResultParts, terminalError, output) = await executeToolsConcurrently(
                     calls: toolCalls,
                     session: session,
                     loopDetector: &state.loopDetector,
@@ -1372,6 +1381,31 @@ public final class LLMExecutor: @unchecked Sendable {
                     role: .user, content: toolResultParts, turnID: turnID
                 )
                 state.currentMessages.append(toolResultMessage)
+                let previous = preparation
+                preparation = nil
+                var completion: Tool.Completion?
+                if eligible, let output, let call = toolCalls.first, let tool = session.tool(named: call.name) {
+                    let arguments = Self.executableArguments(call.arguments)
+                    let flag = call.arguments[Tool.completionKey]
+                    if flag == .bool(true) {
+                        if state.iteration == 1 {
+                            completion = tool.directCompletion?(arguments, output)
+                        } else if state.iteration == 2, let previous, previous.origin == tool.origin {
+                            completion = tool.completionAfterResult?(previous, arguments, output)
+                        }
+                    } else if state.iteration == 1, flag == nil || flag == .bool(false),
+                              case .json(let receipt) = output {
+                        preparation = Tool.PreviousResult(origin: tool.origin, localName: tool.localName,
+                                                          arguments: arguments, receipt: receipt)
+                    }
+                }
+                if case .confirmed(let reply) = completion,
+                   !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, self.isActiveRun(runID) {
+                    state.currentMessages.append(AIAgentMessage(role: .assistant, content: [.text(reply)], turnID: turnID))
+                    journal.contentDelta(reply)
+                    journal.answered(AIAgentFinish(text: reply, updatedMessages: state.currentMessages))
+                    return
+                }
                 state.providerMessages.append(toolResultMessage)
                 // Only persist tool calls together with their adjacent results.
                 journal.commitMessages(state.currentMessages)
@@ -1447,7 +1481,7 @@ public final class LLMExecutor: @unchecked Sendable {
         session: AISession,
         loopDetector: inout ToolLoopDetector,
         journal: TurnJournal
-    ) async -> (results: [AIAgentMessage.Content], terminalError: Error?) {
+    ) async -> (results: [AIAgentMessage.Content], terminalError: Error?, singleOutput: Tool.Output?) {
 
         // Phase 1: Sequential loop detection
         var preResults: [String: (content: AIAgentMessage.Content, event: AIAgentEvent?)] = [:]
@@ -1463,7 +1497,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 Logger.error("LLMExecutor", "toolLoopCritical: \(message)")
                 let error = AIAgentError.toolLoopDetected(call.name)
                 journal.toolFailed(id: call.id, name: call.name, error: error)
-                return (results: [], terminalError: error)
+                return (results: [], terminalError: error, singleOutput: nil)
             case .warning(let message):
                 Logger.warning("LLMExecutor", "toolLoopWarning: \(message)")
                 let output = Tool.Output.text(message)
@@ -1490,7 +1524,7 @@ public final class LLMExecutor: @unchecked Sendable {
             var concurrentCalls: [AIAgentMessage.ToolCall] = []
             var serialCalls: [AIAgentMessage.ToolCall] = []
             for call in executableCalls {
-                let level = session.tool(named: call.name)?.safetyLevel(for: call.arguments) ?? .safe
+                let level = session.tool(named: call.name)?.safetyLevel(for: Self.executableArguments(call.arguments)) ?? .safe
                 if level == .safe && !uiCalls.contains(call.id) { concurrentCalls.append(call) } else { serialCalls.append(call) }
             }
             if !serialCalls.isEmpty {
@@ -1548,6 +1582,7 @@ public final class LLMExecutor: @unchecked Sendable {
 
         // Phase 3: Reconstruct results in original call order
         var orderedResults: [AIAgentMessage.Content] = []
+        var singleOutput: Tool.Output?
 
         for call in calls {
             if let pre = preResults[call.id] {
@@ -1561,16 +1596,20 @@ public final class LLMExecutor: @unchecked Sendable {
                 let arguments = Self.executableArguments(call.arguments)
                 if case .toolResult(let result) = exec.content, !result.isError,
                    case .toolCallCompleted(_, let output) = exec.event,
-                   let tool = session.tool(named: call.name),
-                   let replay = tool.chatActionArguments(for: arguments, result: output),
-                   let presentation = tool.chatAction(for: replay) {
-                    journal.attachChatAction(ChatAction(toolName: call.name, arguments: replay,
-                                                        presentation: presentation))
+                   let tool = session.tool(named: call.name) {
+                    if let replay = tool.chatActionArguments(for: arguments, result: output),
+                       let presentation = tool.chatAction(for: replay) {
+                        journal.attachChatAction(ChatAction(toolName: call.name, arguments: replay,
+                                                            presentation: presentation))
+                    }
+                    if calls.count == 1 {
+                        singleOutput = output
+                    }
                 }
             }
         }
 
-        return (results: orderedResults, terminalError: nil)
+        return (results: orderedResults, terminalError: nil, singleOutput: singleOutput)
     }
 
     private func recordToolEvent(_ event: AIAgentEvent, journal: TurnJournal) {
@@ -1680,7 +1719,8 @@ public final class LLMExecutor: @unchecked Sendable {
             try requireEnabled(tool)
 
             // Per-call safety level: a multi-op tool reports `list` and `delete` differently.
-            let level = tool.safetyLevel(for: call.arguments)
+            let toolArguments = Self.executableArguments(call.arguments)
+            let level = tool.safetyLevel(for: toolArguments)
 
             // Mutation boundary. Refused outright rather than prompted — an out-of-bounds
             // call should fail like a sandbox violation, not become a dialog.
@@ -1699,7 +1739,6 @@ public final class LLMExecutor: @unchecked Sendable {
 
             // `_why` 是元参数：模型用它说明为什么需要这次危险操作，卡片才能给出有意义的
             // 提示。它不属于工具的入参，执行前剥掉（循环检测那边也用同一份）。
-            let toolArguments = Self.executableArguments(call.arguments)
             let justification = call.arguments["_why"]?.stringValue
             // 静态判定就能确定失败的调用，在弹授权卡之前拒掉。放在授权之前而不是执行之前是
             // 关键：否则用户会为一个不可能成功的操作点「允许」（真机实测一次 4.9 秒），
@@ -1965,12 +2004,15 @@ public final class LLMExecutor: @unchecked Sendable {
         }
     }
 
-    /// 递给工具执行的参数：剥掉 `_why` 这类只给授权卡片看的元参数。
+    /// 递给工具执行的参数：剥掉授权说明和任务完整性标记。
     /// 执行、循环检测、授权记忆键都必须用这一份，三处口径才一致。
     static func executableArguments(_ arguments: [String: JSONValue]) -> [String: JSONValue] {
-        guard arguments["_why"] != nil else { return arguments }
+        guard arguments["_why"] != nil || arguments[Tool.completionKey] != nil else {
+            return arguments
+        }
         var stripped = arguments
         stripped.removeValue(forKey: "_why")
+        stripped.removeValue(forKey: Tool.completionKey)
         return stripped
     }
 

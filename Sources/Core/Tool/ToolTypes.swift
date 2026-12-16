@@ -13,6 +13,28 @@ import Foundation
 /// tool conformance is `ToolProtocol`.
 public enum Tool {
 
+    public enum Completion: Sendable {
+        case continueWithModel
+        case confirmed(reply: String)
+    }
+
+    /// Decide from the executed arguments and receipt alone. Never perform additional I/O.
+    public typealias CompletionHandler = @Sendable ([String: JSONValue], Output) -> Completion
+
+    /// A successful preparatory call from the same origin in this turn.
+    public struct PreviousResult: Sendable {
+        let origin: ToolOrigin
+        public let localName: String
+        public let arguments: [String: JSONValue]
+        public let receipt: JSONValue
+    }
+
+    /// Confirm the entire request only if the final result matches the preparation.
+    public typealias FollowUpHandler = @Sendable (PreviousResult, [String: JSONValue], Output) -> Completion
+
+    static let completionKey = "_completesTask"
+
+
     /// Describes the input parameters of a tool (maps to a JSON Schema object type).
     public struct Schema: Sendable {
         public let properties: [String: JSONSchema]
@@ -78,7 +100,11 @@ public enum Tool {
         /// For a reread, the session already owns these bytes in the original user message.
         var sourceAttachmentID: String?
 
-        public init(data: Data, mediaType: String = "image/png", caption: String) {
+        /// Local evidence for completion handlers. Never parsed from model-visible text.
+        public let receipt: JSONValue?
+
+        public init(data: Data, mediaType: String = "image/png", caption: String, receipt: JSONValue? = nil) {
+            self.receipt = receipt
             self.data = data
             self.mediaType = mediaType
             self.caption = caption
@@ -208,6 +234,16 @@ public protocol ToolProtocol: Sendable {
     /// Return nil when the result is intermediate, or pin a target selected during execution.
     func chatActionArguments(for arguments: [String: JSONValue], result: Tool.Output) -> [String: JSONValue]?
 
+    /// Only tools with a reliable confirmation policy offer single-action completion.
+    var directCompletion: Tool.CompletionHandler? {
+        get
+    }
+
+    /// Independent opt-in for a final action following one verified JSON result.
+    var completionAfterResult: Tool.FollowUpHandler? {
+        get
+    }
+
     /// Logical grouping for batch enable/disable and UI organization.
     /// SDK built-in groups: "core", "file", "skills", "media", "web", "system", "custom".
     /// Host apps can use any string (e.g., "commerce", "social").
@@ -262,6 +298,26 @@ extension ToolProtocol {
     public var outputMaxBytes: Int? { nil }
     public var waitsForUser: Bool {
         false
+    }
+
+    public var directCompletion: Tool.CompletionHandler? {
+        nil
+    }
+
+    public var completionAfterResult: Tool.FollowUpHandler? {
+        nil
+    }
+
+    /// Provider-facing schema. SDK metadata is never a business argument.
+    public var modelParameters: Tool.Schema {
+        let schema = parameters
+        guard directCompletion != nil || completionAfterResult != nil else {
+            return schema
+        }
+        var fields = schema.properties
+        fields[Tool.completionKey] = .boolean(description:
+            "Set true if success of this final action completes the entire user request. Omit if explanation, comparison, other work or uncertainty remains.")
+        return Tool.Schema(properties: fields, required: schema.required)
     }
 
     public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {

@@ -109,6 +109,14 @@ struct HostTool: ToolProtocol {
         base.waitsForUser
     }
 
+    var directCompletion: Tool.CompletionHandler? {
+        base.directCompletion
+    }
+
+    var completionAfterResult: Tool.FollowUpHandler? {
+        base.completionAfterResult
+    }
+
     func chatActionArguments(for arguments: [String: JSONValue], result: Tool.Output) -> [String: JSONValue]? {
         base.chatActionArguments(for: arguments, result: result)
     }
