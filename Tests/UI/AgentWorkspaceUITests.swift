@@ -463,10 +463,15 @@ final class AgentWorkspaceUITests: XCTestCase {
         let guide = "Use data-appagent-sheet over the canvas"
         let slot = AppAgentWorkspaceSlot(name: "canvas", summary: "Native canvas", designGuide: guide)
         let standalone = AppAgentWorkspaceTool()
-        XCTAssertFalse(standalone.description.contains("data-appagent-sheet"))
+        let withSlot = AppAgentWorkspaceTool(slots: [slot])
+
+        // 首次写入就能使用通用面板，宿主的布局说明只随对应插槽的详细指南提供。
+        XCTAssertTrue(standalone.description.contains("data-appagent-sheet"))
+        XCTAssertTrue(withSlot.description.contains("data-appagent-sheet"))
+        XCTAssertFalse(withSlot.description.contains(guide))
         XCTAssertTrue(try XCTUnwrap(standalone.usageGuide).contains("data-appagent-sheet"))
         XCTAssertFalse(try XCTUnwrap(standalone.usageGuide).contains(guide))
-        XCTAssertTrue(try XCTUnwrap(AppAgentWorkspaceTool(slots: [slot]).usageGuide).contains(guide))
+        XCTAssertTrue(try XCTUnwrap(withSlot.usageGuide).contains(guide))
 
         let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
         let page = AppAgentWorkspacePageVC()
