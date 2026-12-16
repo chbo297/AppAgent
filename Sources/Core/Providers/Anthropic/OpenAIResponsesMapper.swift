@@ -255,6 +255,11 @@ enum OpenAIResponsesMapper {
         case "response.completed", "response.incomplete":
             var events: [ProviderStreamEvent] = []
             if let usage = event.response?.usage {
+                StreamIdleGuard.Activity.current?.recordUsage(
+                    input: usage.inputTokens, output: usage.outputTokens,
+                    cached: usage.inputDetails?.cached, reasoning: usage.outputDetails?.reasoning,
+                    cacheWrite: usage.inputDetails?.cacheWrite, longWrite: usage.inputDetails?.longWrite
+                )
                 events.append(.usage(
                     inputTokens: usage.inputTokens ?? 0,
                     outputTokens: usage.outputTokens ?? 0
@@ -420,13 +425,41 @@ private struct ResponsesResponseObject: Decodable {
     }
 }
 
+/// Optional diagnostics from compatible providers must never invalidate a usable response.
+struct OpenAITokenDetails: Decodable {
+    let cacheWrite: Int?
+    let longWrite: Int?
+    let cached: Int?
+    let reasoning: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case cacheWrite = "cache_write_tokens"
+        case writeDetails = "cache_write_tokens_details"
+        case cached = "cached_tokens"
+        case reasoning = "reasoning_tokens"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try? decoder.container(keyedBy: CodingKeys.self)
+        cacheWrite = try? values?.decode(Int.self, forKey: .cacheWrite)
+        let details = try? values?.decode([String: Int].self, forKey: .writeDetails)
+        longWrite = details?["ttl_12h_tokens"]
+        cached = try? values?.decode(Int.self, forKey: .cached)
+        reasoning = try? values?.decode(Int.self, forKey: .reasoning)
+    }
+}
+
 private struct ResponsesUsage: Decodable {
     let inputTokens: Int?
     let outputTokens: Int?
+    let inputDetails: OpenAITokenDetails?
+    let outputDetails: OpenAITokenDetails?
 
     enum CodingKeys: String, CodingKey {
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
+        case inputDetails = "input_tokens_details"
+        case outputDetails = "output_tokens_details"
     }
 }
 

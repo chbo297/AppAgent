@@ -176,6 +176,9 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                         }
                         try Task.checkCancellation()
                         let requestMaxTokens = min(spec.maxTokens, configuration.defaultRequestMaxTokens)
+                        StreamIdleGuard.Activity.current?.state.mutate {
+                            $0.metrics.buildStarted = ProcessInfo.processInfo.systemUptime
+                        }
                         let request = try self.buildRequest(
                             messages: messages,
                             system: system,
@@ -250,8 +253,33 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     private final class UploadObserver: NSObject, URLSessionTaskDelegate {
         let activity: StreamIdleGuard.Activity
 
-        init(_ activity: StreamIdleGuard.Activity) {
+        let requestID: String
+
+        init(_ activity: StreamIdleGuard.Activity, requestID: String) {
+            self.requestID = requestID
             self.activity = activity
+        }
+
+        // Skip empty cache probes. Each real transaction can include both server work and network time.
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            for (index, item) in metrics.transactionMetrics.enumerated() {
+                guard item.countOfRequestBodyBytesSent > 0 || item.countOfResponseBodyBytesReceived > 0 else {
+                    continue
+                }
+                var timing = ""
+                for (name, start, end) in [
+                    ("connectMs", item.connectStartDate, item.connectEndDate),
+                    ("uploadMs", item.requestStartDate, item.requestEndDate),
+                    ("waitMs", item.requestEndDate, item.responseStartDate)
+                ] {
+                    if let start, let end, end >= start {
+                        timing += " \(name)=\(Int(end.timeIntervalSince(start) * 1000))"
+                    }
+                }
+                Logger.debug("ModelHTTP", "transferMetrics request=\(requestID) transaction=\(index) "
+                             + "sentBytes=\(item.countOfRequestBodyBytesSent) receivedBytes=\(item.countOfResponseBodyBytesReceived) "
+                             + "reused=\(item.isReusedConnection ? 1 : 0)" + timing)
+            }
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
@@ -274,10 +302,14 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
         let activity = StreamIdleGuard.Activity.current
-        let observer = request.httpBody?.isEmpty == false ? activity.map(UploadObserver.init) : nil
+        let observer = request.httpBody?.isEmpty == false ? activity.map {
+            UploadObserver($0, requestID: trace.requestID)
+        } : nil
         activity?.state.mutate {
             $0.networkStarted = true
             $0.uploadPendingSince = observer == nil ? nil : Date()
+            $0.metrics.networkStarted = ProcessInfo.processInfo.systemUptime
+            $0.metrics.requestBytes = request.httpBody?.count
         }
         let (bytes, response) = try await session.bytes(for: request, delegate: observer)
         activity?.state.mutate {

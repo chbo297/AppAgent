@@ -186,6 +186,10 @@ enum OpenAIChatCompletionsMapper {
         var events: [ProviderStreamEvent] = []
 
         if let usage = chunk.usage {
+            StreamIdleGuard.Activity.current?.recordUsage(
+                input: usage.promptTokens, output: usage.completionTokens,
+                cached: usage.inputDetails?.cached, reasoning: usage.outputDetails?.reasoning
+            )
             events.append(.usage(
                 inputTokens: usage.promptTokens ?? 0,
                 outputTokens: usage.completionTokens ?? 0
@@ -372,9 +376,13 @@ private struct OpenAIFunctionDelta: Decodable {
 private struct OpenAIUsage: Decodable {
     let promptTokens: Int?
     let completionTokens: Int?
+    let inputDetails: OpenAITokenDetails?
+    let outputDetails: OpenAITokenDetails?
 
     enum CodingKeys: String, CodingKey {
         case promptTokens = "prompt_tokens"
         case completionTokens = "completion_tokens"
+        case inputDetails = "prompt_tokens_details"
+        case outputDetails = "completion_tokens_details"
     }
 }

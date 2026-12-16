@@ -248,6 +248,7 @@ enum AnthropicMapper {
             // 两半都拿到才发一次 .usage（此前要求同帧双非空，usage 永远发不出去）。
             let input = parsed.usage?.inputTokens ?? inputTokens
             let output = parsed.usage?.outputTokens
+            StreamIdleGuard.Activity.current?.recordUsage(input: input, output: output)
             if let input, let output {
                 Logger.debug("AnthropicMapper", "SSE message_delta: usage inputTokens=\(input), outputTokens=\(output)")
                 events.append(.usage(inputTokens: input, outputTokens: output))

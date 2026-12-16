@@ -88,6 +88,30 @@ enum StreamIdleGuard {
 
         let state = Locked(wrappedValue: Snapshot())
 
+        func recordUsage(input: Int?, output: Int?, cached: Int? = nil, reasoning: Int? = nil,
+                         cacheWrite: Int? = nil, longWrite: Int? = nil) {
+            state.mutate { snapshot in
+                if let input {
+                    snapshot.metrics.inputTokens = input
+                }
+                if let output {
+                    snapshot.metrics.outputTokens = output
+                }
+                if let cached {
+                    snapshot.metrics.cachedTokens = cached
+                }
+                if let cacheWrite, cacheWrite >= 0 {
+                    snapshot.metrics.cacheWriteTokens = cacheWrite
+                }
+                if let longWrite, longWrite >= 0 {
+                    snapshot.metrics.longWriteTokens = longWrite
+                }
+                if let reasoning {
+                    snapshot.metrics.reasoningTokens = reasoning
+                }
+            }
+        }
+
         func receivedLine() {
             state.mutate {
                 let now = Date()
@@ -102,6 +126,9 @@ enum StreamIdleGuard {
                 return
             }
             state.mutate {
+                if $0.argumentFragments == 0 {
+                    $0.metrics.firstArguments = ProcessInfo.processInfo.systemUptime
+                }
                 $0.argumentFragments += 1
                 let now = Date()
                 $0.firstContentAt = $0.firstContentAt ?? now
@@ -181,7 +208,55 @@ enum StreamIdleGuard {
 
 }
 
+/// One request attempt. Monotonic times only, separate from stream timeout and turn state.
 struct RequestMetrics: Sendable {
+    let started = ProcessInfo.processInfo.systemUptime
+    var buildStarted: TimeInterval?
+    var networkStarted: TimeInterval?
     var firstUpload: TimeInterval?
     var headersReceived: TimeInterval?
+    var firstArguments: TimeInterval?
+    var cacheWriteTokens: Int?
+    var longWriteTokens: Int?
+    var requestBytes: Int?
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var cachedTokens: Int?
+    var reasoningTokens: Int?
+
+    func summary(iterationStarted: TimeInterval, firstText: TimeInterval?,
+                 streamEnded: TimeInterval?, toolBatchMs: Int?) -> String {
+        var fields: [String] = []
+
+        func add(_ key: String, _ value: Int?) {
+            if let value {
+                fields.append("\(key)=\(value)")
+            }
+        }
+
+        func interval(_ key: String, _ from: TimeInterval?, _ to: TimeInterval?) {
+            if let from, let to {
+                add(key, Int((to - from) * 1000))
+            }
+        }
+
+        add("iterationStartMs", Int(iterationStarted * 1000))
+        interval("prepareMs", iterationStarted, started)
+        interval("providerWaitMs", started, buildStarted)
+        interval("buildMs", buildStarted, networkStarted)
+        interval("firstUploadMs", networkStarted, firstUpload)
+        interval("headersMs", networkStarted, headersReceived)
+        interval("firstTextMs", started, firstText)
+        interval("firstArgumentsMs", started, firstArguments)
+        interval("providerMs", started, streamEnded)
+        add("toolBatchMs", toolBatchMs)
+        add("cacheWriteTokens", cacheWriteTokens)
+        add("cacheWrite12hTokens", longWriteTokens)
+        add("requestBytes", requestBytes)
+        add("inputTokens", inputTokens)
+        add("outputTokens", outputTokens)
+        add("cachedTokens", cachedTokens)
+        add("reasoningTokens", reasoningTokens)
+        return fields.joined(separator: " ")
+    }
 }

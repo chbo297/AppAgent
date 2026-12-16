@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- Model request diagnostics report provider and tool timings, network transaction sizes and durations, and token usage including reported cache reads, writes and reasoning.
 - Multi-operation tools can send a guide with the first result of each operation, keeping follow-up details out of initial tool definitions.
 - Consecutive safe reads can run together without crossing mutations or UI actions. Tool guidance distinguishes flexible task lists from required sequencing and supports visual checks when receipts are inconclusive.
 - Tool confirmation survives automatic retries with no reply or tool calls. Built-in guidance prefers host receipts to routine screenshots.

@@ -823,6 +823,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 return
             }
 
+            let iterationStarted = ProcessInfo.processInfo.systemUptime
             state.iteration += 1
             currentIteration = state.iteration
             if !retryingTransport {
@@ -955,6 +956,15 @@ public final class LLMExecutor: @unchecked Sendable {
             Self.insertObservations(observations, into: &messagesForProvider)
             let requestID = UUID().uuidString
             let activity = StreamIdleGuard.Activity()
+            var firstText: TimeInterval?
+            var streamEnded: TimeInterval?
+            var toolBatchMs: Int?
+            defer {
+                let metrics = activity.state.wrappedValue.metrics
+                Logger.info("LLMExecutor", "requestMetrics request=\(requestID) iteration=\(state.iteration) round=\(round) "
+                            + metrics.summary(iterationStarted: iterationStarted, firstText: firstText,
+                                              streamEnded: streamEnded, toolBatchMs: toolBatchMs))
+            }
             let providerStream = StreamIdleGuard.Activity.$current.withValue(activity) {
                 ModelRequestLogContext.$requestID.withValue(requestID) {
                     state.provider.streamCompletion(
@@ -1013,10 +1023,18 @@ public final class LLMExecutor: @unchecked Sendable {
             var receivedStopReason = false
 
             do {
+                defer {
+                    if streamEnded == nil {
+                        streamEnded = ProcessInfo.processInfo.systemUptime
+                    }
+                }
                 for try await event in stream {
                     try await BackgroundActivity.checkpoint()
                     switch event {
                     case .textDelta(let delta):
+                        if firstText == nil && !delta.isEmpty {
+                            firstText = ProcessInfo.processInfo.systemUptime
+                        }
                         assistantText += delta
                         journal.contentDelta(delta)
 
@@ -1040,6 +1058,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         continuation.yield(.usage(inputTokens: input, outputTokens: output))
                     }
                 }
+                streamEnded = ProcessInfo.processInfo.systemUptime
                 guard receivedStopReason else {
                     await discardPreparedHostContext(preparedHostContext)
                     if Task.isCancelled {
@@ -1355,6 +1374,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 state.continuedText = ""
                 // 工具阶段：卡在这里要么是工具自己慢/挂住，要么是在等用户拍板。
                 setStage(.tooling)
+                let batchStart = ProcessInfo.processInfo.systemUptime
                 // Each step must be a single intact call, with no partial answer or discarded work.
                 let eligible = isPlainRequest && stopReason == .toolUse && toolCalls.count == 1
                     && assistantText.isEmpty && discardedToolNames.isEmpty
@@ -1364,6 +1384,8 @@ public final class LLMExecutor: @unchecked Sendable {
                     loopDetector: &state.loopDetector,
                     journal: journal
                 )
+
+                toolBatchMs = Int((ProcessInfo.processInfo.systemUptime - batchStart) * 1000)
 
                 if let terminalError {
                     finishWithError(terminalError, messages: state.currentMessages)
