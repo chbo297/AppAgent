@@ -212,6 +212,32 @@ public final class AgentUI {
         viewController.switchSession(to: session.id)
     }
 
+    /// 用户选中宿主提供的建议后填入当前输入栏，发送仍由用户确认。
+    /// 必须传入展示建议时的会话，避免等待选择期间切换会话或丢失草稿。
+    public func prepareDraft(_ text: String, for session: AISession) throws {
+        guard Self.foreground === self, isVisible, self.session === session,
+              agent.sessionManager.isActive(session) else {
+            throw AgentUIError(message: "当前会话已切换或关闭，请重新选择")
+        }
+        guard !session.isRunning, session.uiState.pendingDecision == nil else {
+            throw AgentUIError(message: "请先完成当前任务，再试一次")
+        }
+        let bar = viewController.inputBar
+
+        // 刚选中的照片可能还在读取，不能等附件列表有值才保护已有输入。
+        guard bar.text.isEmpty, bar.textView.markedTextRange == nil, bar.attachments.isEmpty,
+              viewController.recentPhotoSelections.isEmpty, !bar.isShowingAttachmentPanel,
+              viewController.voiceInputOrientation == nil else {
+            throw AgentUIError(message: "已保留当前输入，请先处理草稿或附件")
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AgentUIError(message: "草稿内容不能为空")
+        }
+        bar.setInputSource(.keyboard, animated: false)
+        bar.text = text
+        setDisplayState(.expanded)
+    }
+
     /// 将当前输入栏、小球和面板的可见遮挡转换到宿主网页视口坐标。
     public func workspaceOverlays(in view: UIView) -> [[String: Any]] {
         state.workspaceOverlays(in: view, from: viewController.viewIfLoaded?.window)

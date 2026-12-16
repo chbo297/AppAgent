@@ -659,6 +659,55 @@ final class AgentUITests: XCTestCase {
         }
     }
 
+    func testPrepareDraftExpandsWithoutSendingAndPreservesEdits() async throws {
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        let ui = makeUI(agent: agent, session: session, displayState: .collapsed)
+        defer {
+            dispose(ui)
+        }
+        XCTAssertThrowsError(try ui.prepareDraft("Hidden", for: session))
+        ui.show()
+        let bar = ui.viewController.inputBar
+        bar.setInputSource(.voice, animated: false)
+        XCTAssertThrowsError(try ui.prepareDraft("  ", for: session))
+        try ui.prepareDraft("Preview", for: session)
+        XCTAssertEqual(ui.displayState, .expanded)
+        XCTAssertEqual(bar.inputSource, .keyboard)
+        XCTAssertEqual(bar.text, "Preview")
+        XCTAssertEqual(bar.trailingAction, .send)
+        XCTAssertTrue(session.messages.isEmpty)
+        XCTAssertFalse(session.isRunning)
+        bar.text = "My edit"
+        XCTAssertThrowsError(try ui.prepareDraft("Replace", for: session))
+        XCTAssertEqual(bar.text, "My edit")
+    }
+
+    func testPrepareDraftRejectsStaleSessionAndAttachments() async throws {
+        let agent = makeAgent()
+        let first = try await agent.prepareInitialSession()
+        let ui = makeUI(agent: agent, session: first)
+        defer {
+            dispose(ui)
+        }
+        ui.show()
+        let second = await agent.createSession()
+        try ui.setSession(second)
+        XCTAssertThrowsError(try ui.prepareDraft("Old", for: first))
+        let bar = ui.viewController.inputBar
+        second.uiState.setPendingDecision(.clarification(question: "Confirm", choices: [], allowsCustomInput: true))
+        XCTAssertThrowsError(try ui.prepareDraft("New", for: second))
+        second.uiState.clearPendingDecision()
+        ui.viewController.recentPhotoSelections = [("loading", nil)]
+        XCTAssertThrowsError(try ui.prepareDraft("New", for: second))
+        ui.viewController.recentPhotoSelections.removeAll()
+        bar.addAttachments([.init(id: "a", kind: .file, name: "a.txt", mediaType: "text/plain", byteCount: 1)])
+        XCTAssertThrowsError(try ui.prepareDraft("New", for: second))
+        XCTAssertTrue(bar.text.isEmpty)
+        XCTAssertEqual(bar.attachments.first?.id, "a")
+        XCTAssertTrue(second.messages.isEmpty)
+    }
+
     func testSendButtonSubmitsDraftWithoutSecondaryMenu() async throws {
         let agent = makeAgent()
         let session = try await agent.prepareInitialSession()
