@@ -28,7 +28,7 @@ public struct FileTool: ToolProtocol {
             "name": .string(description: "Optional delivered file name."),
             "archive": .boolean(description: "ZIP the selected input. For one file, keep the same uri and set archive=true. Directories and multiple items are zipped automatically."),
             "pattern": .string(
-                description: "Content substring or filename glob for search."
+                description: "Literal substring for content. Use target=files for filename globs. Narrow the URI when partial=true."
             ),
             "target": .string(
                 description: "Search target.",
@@ -81,6 +81,7 @@ public struct FileTool: ToolProtocol {
         arguments: [String: JSONValue],
         session: AISession
     ) async throws -> Tool.Output {
+        try Task.checkCancellation()
         let op = arguments["op"]?.stringValue ?? "catalog"
         if op == "catalog" {
             return catalog()
@@ -160,7 +161,7 @@ public struct FileTool: ToolProtocol {
                 arguments: arguments
             )
         case "search":
-            return search(
+            return try search(
                 resource: resolved.descriptor,
                 relativePath: resolved.relativePath,
                 arguments: arguments,
@@ -410,7 +411,7 @@ public struct FileTool: ToolProtocol {
         relativePath: String,
         arguments: [String: JSONValue],
         gate: HostStorageGate?
-    ) -> Tool.Output {
+    ) throws -> Tool.Output {
         guard let pattern = arguments["pattern"]?.stringValue, !pattern.isEmpty else {
             return .error("'pattern' is required for search.")
         }
@@ -428,7 +429,7 @@ public struct FileTool: ToolProtocol {
         let candidates: AnySequence<URL>
         guard let type = try? paths.resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey]),
               type.isRegularFile == true || type.isDirectory == true else {
-            return .error("Search requires an existing file or directory.")
+            return .error("The search URI does not exist. List its parent first and use a listed URI, with globs only in pattern.")
         }
         if type.isRegularFile == true {
             enumerator = nil
@@ -448,9 +449,23 @@ public struct FileTool: ToolProtocol {
         let resolver = SandboxPathResolver(sandboxRoot: resource.rootURL)
         var matches: [JSONValue] = []
         let loweredPattern = pattern.lowercased()
-        for fileURL in candidates {
+        // 大目录先返回已找到的结果，给调用方留出缩小范围重查的时间。
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        var partial = false
+        scan: for fileURL in candidates {
+            try Task.checkCancellation()
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                partial = true
+                break
+            }
             guard matches.count < limit else {
                 break
+            }
+            // 只跳过确定不匹配的普通文件。目录仍逐级校验，受保护的子树不能进入。
+            if target == "files", enumerator != nil,
+               (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+               !matchGlob(fileURL.lastPathComponent.lowercased(), pattern: loweredPattern) {
+                continue
             }
             let suffix = fileURL.pathComponents.dropFirst(paths.resolved.pathComponents.count)
             let logical = suffix.reduce(paths.logical) {
@@ -489,6 +504,13 @@ public struct FileTool: ToolProtocol {
                 guard matches.count < limit else {
                     break
                 }
+                if lineNumber.isMultiple(of: 256) {
+                    try Task.checkCancellation()
+                    if ProcessInfo.processInfo.systemUptime >= deadline {
+                        partial = true
+                        break scan
+                    }
+                }
                 if line.lowercased().contains(loweredPattern) {
                     matches.append(.object([
                         "uri": .string(resource.logicalURI(for: relative)),
@@ -498,10 +520,15 @@ public struct FileTool: ToolProtocol {
                 }
             }
         }
-        return .json(.object([
+        var result: [String: JSONValue] = [
             "matches": .array(matches),
             "count": .number(Double(matches.count))
-        ]))
+        ]
+        if partial {
+            result["partial"] = .bool(true)
+            result["hint"] = .string("Time budget reached. Results are incomplete. Narrow the directory before retrying.")
+        }
+        return .json(.object(result))
     }
 
     private func write(

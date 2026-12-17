@@ -51,7 +51,13 @@ public final class AISession: @unchecked Sendable {
     /// sessions created explicitly for tests or utility code use the SDK
     /// defaults.
     public var executionPolicy: AIAgentExecutionPolicy {
-        agentMask?.executionPolicy ?? .default
+        var policy = agentMask?.executionPolicy ?? .default
+
+        // 委派会话只在本次任务内存活，未在会话仓库注册。进度和终局都不写盘。
+        if delegationDepth > 0 {
+            policy.autoPersist = false
+        }
+        return policy
     }
 
     /// The model provider for this session. Resolved at creation time; can be re-pointed at

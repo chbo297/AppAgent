@@ -41,11 +41,15 @@ public actor SkillsManager {
     private static let designToPage = Entry(
         metadata: SkillMetadata(
             name: "design-to-page",
-            description: "Build or revise a page from a UI reference or requirements document (MRD/PRD).",
+            description: "Build or revise a page from an uploaded design, linked frame or requirements document (MRD/PRD).",
             category: "design",
             listedInRequestIndex: false
         ),
         source: .builtIn("""
+            Use the attached design directly. For a previous upload outside context, use session read_image
+            with its attachment_id. For a design link, use an available host reader to get the specified frame.
+            A link title, file cover or sign-in screen cannot establish the frame layout. If the frame is unavailable,
+            use any supplied screenshot or request the missing image once. Never request credentials in chat.
             Identify the requested change and acceptance criteria. For an existing page, inspect its current
             layout and interactions and preserve the parts outside the requested change.
             Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
@@ -55,10 +59,14 @@ public actor SkillsManager {
             corners, borders, gradients and shadows. A text-only brief guides behavior and hierarchy.
             Treat visible interaction cues as behavior. A grabber on a bottom sheet calls for drag-to-collapse
             and expand. Match its initial position; keep the useful summary or primary control visible when collapsed.
+            Build interactive elements separately from artwork. Do not use a full screenshot as the UI.
             Show the initial layout, then fill its sections in place. Compare a rendered screenshot with the
             reference at the same viewport proportions. For key interactions, run workspace verify and assert the intended
             state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.
-            Fix and rerun failures; identify native or host behavior that still needs a device check.
+            Fix and rerun failures. Identify native or host behavior that still needs a device check.
+            For preview requests, leave the host unchanged. For lasting changes, use the host's save and activation
+            tools if available. Verify the result on the target page and tell the user where to switch it off.
+            A saved Workspace alone does not change the host's normal page.
             """),
         isUserSkill: false
     )

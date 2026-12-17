@@ -19,6 +19,36 @@ final class UnifiedCapabilityTests: XCTestCase {
         return nil
     }
 
+    func testFileSearchHonorsCancellationAndNestedGlobs() async throws {
+        let root = try temporaryDirectory()
+        let tool = FileTool(registry: FileResourceRegistry(agentWorkspaceURL: root))
+        let session = AISession(id: UUID().uuidString)
+        let folder = root.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["keep.swift", "other.txt"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let args: [String: JSONValue] = [
+            "op": .string("search"), "uri": .string("agent://workspace"),
+            "pattern": .string("*.swift"), "target": .string("files")
+        ]
+        let result = try await tool.execute(arguments: args, session: session)
+        XCTAssertEqual(json(result)?["matches"]?.arrayValue?.first?.stringValue, "agent://workspace/nested/keep.swift")
+        XCTAssertEqual(json(result)?["count"]?.numberValue, 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask {
+                $0?.cancel()
+            }
+            return try await tool.execute(arguments: args, session: session)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("A cancelled search must stop")
+        } catch is CancellationError {
+            return
+        }
+    }
+
     func testFileToolUsesLogicalUrisForWorkspaceLifecycle() async throws {
         let root = try temporaryDirectory()
         let registry = FileResourceRegistry(agentWorkspaceURL: root)
@@ -130,6 +160,8 @@ final class UnifiedCapabilityTests: XCTestCase {
         XCTAssertEqual(metadata.last?.linkedFiles, ["references/api.md"])
         let design = await manager.skill(named: "design-to-page")
         XCTAssertTrue(design?.content.contains("viewport proportions") == true)
+        XCTAssertTrue(design?.content.contains("session read_image") == true)
+        XCTAssertTrue(design?.content.contains("specified frame") == true)
 
         let loaded = await manager.skill(named: "sample")
         XCTAssertEqual(loaded?.content, "# Body\nUse the reference when needed.")

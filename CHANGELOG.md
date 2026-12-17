@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- The design-to-page skill can reuse earlier uploads and host-provided frame images. It distinguishes Workspace previews from lasting host changes.
 - Support preparing reusable native slots at the start of a user turn and checking when a single tool action can provide a verified reply.
 - Explain app behavior in plain language by default and expand technical details on request.
 - Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.

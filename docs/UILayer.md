@@ -158,6 +158,14 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 
 `Tests/UI/AppAgentMarkdownTests.swift` 断言的就是渲染出来的字符串（块要各占一行、表格不粘连），改渲染逻辑先跑它。
 
+### 网页与新窗口
+
+聊天正文中的网页链接、Workspace 本地文档中用户点击的 HTTP(S) 链接由 `AppAgentWebBrowser` 打开。原有工作区文档继续留在自己的 WebView，脚本自动导航、iframe 和本地锚点仍由原文档策略判断。长按链接的选择、拷贝和预览保留系统行为。
+
+独立页面用 `AppAgentWebBrowser.open(_:from:)`。需要在浏览器内完成选取时，创建实例，配置右上角操作并展示 `container()`。宿主已有网页容器时，可在 `WKUIDelegate` 的新建窗口回调里调用 `openWindow(configuration:from:externalURL:)`，返回得到的 WebView。使用 WebKit 传入的配置保留 opener，并用空的内容控制器隔离宿主脚本。外部链接始终使用显式传入的原始入口，避免交接验证流程里的临时地址。
+
+后退优先返回当前 WebView 历史，无历史的子窗口返回父窗口。页面可以通过 postMessage 向 opener 返回数据，再调用 window.close()。支持网页提示、确认和文本输入。Google 账号登录引导系统浏览器打开原链接，外部登录结果不会自动交回应用。
+
 ## 输入栏多行草稿：按行长高，7 行封顶
 
 输入区是 `AppAgentTextView`（`UITextView`），键盘「发送」键产出的 `\n` 被拦下当发送，粘贴的多行文字照常写入。

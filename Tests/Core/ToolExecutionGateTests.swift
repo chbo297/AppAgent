@@ -208,6 +208,13 @@ final class ToolExecutionGateTests: XCTestCase {
         XCTAssertEqual(checks.count, 2)
     }
 
+    func testTemporaryDelegationDoesNotPersistItsOwnTurn() {
+        let parent = AISession(id: "parent")
+        let child = AISession(id: "child", agentMask: parent.agentMask, delegationDepth: 1)
+        XCTAssertFalse(child.executionPolicy.autoPersist)
+        XCTAssertTrue(parent.executionPolicy.autoPersist)
+    }
+
     func testDelegationInheritsGateAndPreparesBeforeGeneratedUserTurn() async throws {
         let gate = GateProbe()
         let tool = GateTool()

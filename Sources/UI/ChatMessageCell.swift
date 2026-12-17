@@ -84,6 +84,7 @@ public final class ChatMessageCell: UITableViewCell {
 
         messageTextView.isEditable = false
         messageTextView.isSelectable = true
+        messageTextView.delegate = self
         // 关键：关掉滚动，UITextView 才能参与 self-sizing，也才不会被 BODragScroll
         // 当成内部可滚动 participant 抢走面板手势。
         messageTextView.isScrollEnabled = false
@@ -465,6 +466,23 @@ public final class ChatMessageCell: UITableViewCell {
             width: Self.caretWidth,
             height: max(caret.height - 2, 1)
         )
+    }
+}
+
+extension ChatMessageCell: UITextViewDelegate {
+    public func textView(_ textView: UITextView, shouldInteractWith url: URL, in characterRange: NSRange,
+                         interaction: UITextItemInteraction) -> Bool {
+        guard interaction == .invokeDefaultAction, AppAgentWebBrowser.accepts(url) else {
+            return true
+        }
+        var owner = textView.window?.rootViewController
+        while let presented = owner?.presentedViewController {
+            owner = presented
+        }
+        guard let owner else {
+            return true
+        }
+        return !AppAgentWebBrowser.open(url, from: owner)
     }
 }
 

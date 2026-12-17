@@ -993,6 +993,15 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
         return isCurrent() ? image : nil
+        // 只转交用户点击的网页链接。外部页面不得取代本地文档或继承其宿主桥。
+        if webView === self.webView, navigationAction.navigationType == .linkActivated,
+           navigationAction.sourceFrame.isMainFrame, navigationAction.targetFrame?.isMainFrame != false,
+           isDocumentURL(webView.url), let url = navigationAction.request.url,
+           AppAgentWebBrowser.accepts(url) {
+            decisionHandler(.cancel)
+            AppAgentWebBrowser.open(url, from: self)
+            return
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
