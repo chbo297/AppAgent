@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 热修复安装回执列出已注册事件，事件派发可通过 `onFailure` 接收回调异常，只有显式返回 `false` 才请求重试。调用标准属性 setter 前校验运行时可识别的对象类型。
+
 - Model discovery accepts more catalog formats and distinguishes malformed responses from empty lists.
 - Hosts can select the fastest tool-capable model with bounded text probes followed by tool checks in latency order. Failed selections can report a safe failure category.
 - The design-to-page skill can reuse earlier uploads and host-provided frame images. It distinguishes Workspace previews from lasting host changes.

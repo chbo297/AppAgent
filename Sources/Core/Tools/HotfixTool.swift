@@ -22,7 +22,7 @@ public struct HotfixTool: ToolProtocol {
         hook(className, selector, 'before'|'after'|'instead', fn) / hookClass(...) to intercept ObjC or @objc dynamic methods \
         (fn gets inv: target, args, setArg(i, v), getReturnValue(), setReturnValue(v), and invokeOriginal() in instead; \
         an instead fn's return value is the method's), call(target, selector, args) / callClass(className, selector, args) / \
-        newObject(className). Structs are objects with named fields (x, y, width, height; top, left, bottom, right; location, length). One hook per selector per class hierarchy; \
+        newObject(className). Pass native objects returned by these calls directly. A JS dictionary cannot construct a native object. Structs are objects with named fields (x, y, width, height; top, left, bottom, right; location, length). One hook per selector per class hierarchy; \
         toggling off or removing a patch restores hooked methods.
         """
     public let parameters = Tool.Schema(

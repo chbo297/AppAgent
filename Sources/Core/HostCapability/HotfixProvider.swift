@@ -32,11 +32,15 @@ public struct HotfixApplyResult: Sendable, Codable {
     /// 是否需要重启 app 才能完全生效。
     public var needsRestart: Bool
 
-    public init(success: Bool, applyMode: String, message: String, needsRestart: Bool) {
+    /// Events registered during this evaluation. Nil when a provider cannot report registrations.
+    public var registeredEvents: [String]?
+
+    public init(success: Bool, applyMode: String, message: String, needsRestart: Bool, registeredEvents: [String]? = nil) {
         self.success = success
         self.applyMode = applyMode
         self.message = message
         self.needsRestart = needsRestart
+        self.registeredEvents = registeredEvents
     }
 }
 

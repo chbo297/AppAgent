@@ -96,7 +96,8 @@ public actor DefaultHotfixProvider: HotfixProvider {
             success: !output.hasPrefix("JS error"),
             applyMode: applyMode,
             message: output,
-            needsRestart: applyMode == "restart"
+            needsRestart: applyMode == "restart",
+            registeredEvents: hooks.registeredEvents
         )
     }
 
@@ -176,7 +177,8 @@ public actor DefaultHotfixProvider: HotfixProvider {
         let slot = Slot(javascript: javascript, enabled: true, summary: summary, applyMode: applyMode,
                         context: context, hooks: hooks)
         syncInbox.pending.append((name: name, slot: slot))
-        return HotfixApplyResult(success: !failed, applyMode: applyMode, message: output, needsRestart: false)
+        return HotfixApplyResult(success: !failed, applyMode: applyMode, message: output, needsRestart: false,
+                                 registeredEvents: hooks.registeredEvents)
     }
 
     private func adoptSyncSlots() async {
@@ -202,7 +204,16 @@ public actor DefaultHotfixProvider: HotfixProvider {
     /// Deliver a host event only to its installed patch. An explicit false requests a later retry.
     @MainActor
     public func deliverEvent(_ event: String, toPatch name: String) -> Bool {
-        syncInbox.eventSlots.object(forKey: name as NSString)?.deliver(event) ?? true
+        deliverEvent(event, toPatch: name, onFailure: Self.logRuntimeFailure)
+    }
+
+    /// Report an uncaught exception to the sender. Only an explicit false requests redelivery.
+    @MainActor
+    public func deliverEvent(_ event: String, toPatch name: String, onFailure: (String) -> Void) -> Bool {
+        guard let hooks = syncInbox.eventSlots.object(forKey: name as NSString) else {
+            return true
+        }
+        return hooks.deliver(event, onFailure: onFailure)
     }
 
     @MainActor
@@ -586,6 +597,14 @@ final class HotfixHookSet: @unchecked Sendable {
         }
     }
 
+    var registeredEvents: [String] {
+        lock.lock()
+        defer {
+            lock.unlock()
+        }
+        return callbacks.keys.sorted()
+    }
+
     func register(_ callback: JSValue, for event: String) {
         lock.lock()
         if !removed && evaluating {
@@ -595,14 +614,32 @@ final class HotfixHookSet: @unchecked Sendable {
     }
 
     @MainActor
-    func deliver(_ event: String) -> Bool {
+    func deliver(_ event: String, onFailure: (String) -> Void) -> Bool {
         lock.lock()
         let callback = callbacks[event]
         lock.unlock()
-        guard let result = callback?.call(withArguments: []), result.isBoolean else {
+        guard let callback else {
             return true
         }
-        return result.toBool()
+        guard let context = callback.context, let vm = context.jsGlobalContextRef,
+              let function = callback.jsValueRef, JSObjectIsFunction(vm, function) else {
+            onFailure("Invalid event callback")
+            return true
+        }
+
+        // Capture this invocation's exception without changing the context-wide handler used by hooks.
+        var exception: JSValueRef?
+        let result = JSObjectCallAsFunction(vm, function, nil, 0, nil, &exception)
+        if let exception {
+            let message = JSValue(jsValueRef: exception, in: context)?.toString()
+            onFailure(message ?? "Event callback threw an exception")
+            return true
+        }
+        guard let result else {
+            onFailure("Event callback returned no result")
+            return true
+        }
+        return !JSValueIsBoolean(vm, result) || JSValueToBoolean(vm, result)
     }
 
     func finishEvaluation() {

@@ -125,6 +125,63 @@ final class HotfixMethodHookTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testEventFailureIsScopedAndOnlyFalseRetries() {
+        let provider = DefaultHotfixProvider()
+        let script = """
+            appagent.onEvent("enter", function () {
+                var view = appagent.newObject("UILabel");
+                appagent.call(view, "setTextColor:", [
+                    {
+                        class: "UIColor", selector: "whiteColor", args: []
+                    }
+                ]);
+            });
+            appagent.onEvent("throw", function () {
+                throw new Error("invalid view");
+            });
+            appagent.onEvent("wait", function () {
+                return false;
+            });
+            appagent.onEvent("ok", function () {
+                var view = appagent.newObject("UILabel");
+                var color = appagent.callClass("UIColor", "whiteColor", []);
+                appagent.call(view, "setTextColor:", [color]);
+                appagent.call(view, "setText:", ["text"]);
+                appagent.call(view, "setText:", [null]);
+            });
+            """
+        let applied = provider.applySynchronously(name: "events", javascript: script, applyMode: "instant", summary: "")
+        XCTAssertTrue(applied.success, applied.message)
+        XCTAssertEqual(applied.registeredEvents, ["enter", "ok", "throw", "wait"])
+        let unused = provider.applySynchronously(name: "unused", javascript: """
+            (function () {
+                return {
+                    enter: function () {
+                        return true;
+                    }
+                };
+            })();
+            """, applyMode: "instant", summary: "")
+        XCTAssertEqual(unused.registeredEvents, [])
+        var errors: [String] = []
+
+        func send(_ event: String) -> Bool {
+            provider.deliverEvent(event, toPatch: "events") { message in
+                errors.append(message)
+            }
+        }
+
+        XCTAssertTrue(send("enter"))
+        XCTAssertTrue(errors.first?.contains("setTextColor: expects UIColor") == true)
+        XCTAssertTrue(send("throw"))
+        XCTAssertTrue(errors.last?.contains("invalid view") == true)
+        XCTAssertTrue(send("ok"))
+        XCTAssertTrue(send("missing"))
+        XCTAssertFalse(send("wait"))
+        XCTAssertEqual(errors.count, 2)
+    }
+
     func testSynchronousSlotIsManagedLikeAnyOtherSlot() async {
         let provider = DefaultHotfixProvider()
         let probe = AppAgentHookSlotProbe()

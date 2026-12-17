@@ -730,6 +730,40 @@ static NSString *HookRejection(NSString *selector) {
     [lock unlock];
 }
 
+// Method signatures erase object types to id. Check concrete property types before invoking
+// standard setters so a malformed value cannot enter UIKit or partially change the property.
+static Class SetterObjectClass(Class cls, NSString *selector) {
+    if (![selector hasPrefix:@"set"] || ![selector hasSuffix:@":"] || selector.length < 5) {
+        return Nil;
+    }
+    NSString *stem = [selector substringWithRange:NSMakeRange(3, selector.length - 4)];
+    NSString *key = [[[stem substringToIndex:1] lowercaseString] stringByAppendingString:[stem substringFromIndex:1]];
+    objc_property_t property = class_getProperty(cls, key.UTF8String);
+    if (!property) {
+        return Nil;
+    }
+    char *custom = property_copyAttributeValue(property, "S");
+    if (custom) {
+        BOOL matches = strcmp(custom, selector.UTF8String) == 0;
+        free(custom);
+        if (!matches) {
+            return Nil;
+        }
+    }
+    char *type = property_copyAttributeValue(property, "T");
+    if (!type) {
+        return Nil;
+    }
+    Class expected = Nil;
+    if (strncmp(type, "@\"", 2) == 0) {
+        char *name = type + 2;
+        name[strcspn(name, "<\"")] = '\0';
+        expected = objc_lookUpClass(name);
+    }
+    free(type);
+    return expected;
+}
+
 + (id)invokeTarget:(id)target selector:(NSString *)selector arguments:(NSArray *)arguments error:(NSError **)error {
     if (!target || target == [NSNull null]) {
         HookFail(error, @"target is null");
@@ -759,6 +793,15 @@ static NSString *HookRejection(NSString *selector) {
         HookFail(error, [NSString stringWithFormat:@"%@ takes %lu arguments, got %lu",
                          selector, (unsigned long)expected, (unsigned long)arguments.count]);
         return nil;
+    }
+    if (expected == 1 && !object_isClass(target) && arguments.firstObject != [NSNull null]
+        && [signature getArgumentTypeAtIndex:2][0] == '@') {
+        Class required = SetterObjectClass(object_getClass(target), selector);
+        if (required && ![arguments.firstObject isKindOfClass:required]) {
+            HookFail(error, [NSString stringWithFormat:@"%@ expects %@, got %@. Pass the object returned by callClass or newObject.",
+                             selector, NSStringFromClass(required), NSStringFromClass(object_getClass(arguments.firstObject))]);
+            return nil;
+        }
     }
     NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
     invocation.target = target;
