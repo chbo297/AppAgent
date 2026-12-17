@@ -22,9 +22,13 @@ final class PromptCachingConfigurationTests: XCTestCase {
                 modelId: " configured ", apiProtocol: .openaiResponses,
                 supportsExplicitPromptCaching: enabled
             )
+            let duplicate = AppAgentModelRef(
+                modelId: "configured", apiProtocol: .openaiResponses,
+                supportsExplicitPromptCaching: !enabled
+            )
             let settings = AppAgentEndpointSettings(
                 baseURL: " https://prompt-caching-config.invalid/v1 ",
-                apiKey: "synthetic-cache-test-key", enabledModels: [ref]
+                apiKey: "synthetic-cache-test-key", enabledModels: [ref, duplicate]
             )
             XCTAssertTrue(AppAgentSettingsStore.persist(settings, defaults: defaults) { key in
                 key == "synthetic-cache-test-key"
@@ -32,6 +36,7 @@ final class PromptCachingConfigurationTests: XCTestCase {
             let data = try XCTUnwrap(defaults.data(forKey: AppAgentSettingsStore.storageKey))
             XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(settings.apiKey))
             let decoded = try JSONDecoder().decode(AppAgentEndpointSettings.self, from: data)
+            XCTAssertEqual(decoded.enabledModels.count, 1)
             XCTAssertEqual(decoded.enabledModels.first?.modelId, "configured")
             XCTAssertEqual(decoded.enabledModels.first?.supportsExplicitPromptCaching, enabled)
             XCTAssertEqual(decoded.enabledModels, settings.normalized.enabledModels)
@@ -53,6 +58,7 @@ final class PromptCachingConfigurationTests: XCTestCase {
                 AppAgentModelRef(modelId: " declared ", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true),
                 AppAgentModelRef(modelId: "declared", apiProtocol: .openaiCompletions),
                 AppAgentModelRef(modelId: "compatible", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: false),
+                AppAgentModelRef(modelId: "declared", apiProtocol: .openaiResponses),
                 AppAgentModelRef(modelId: "undeclared", apiProtocol: .openaiResponses)
             ],
             contextWindow: 20_000, maxTokens: 777

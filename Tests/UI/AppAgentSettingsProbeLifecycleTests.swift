@@ -209,6 +209,64 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
     }
 
+    func testSavedModelsKeepFirstConfigurationPerProtocolWhenOpenedAndSaved() throws {
+        let primary = AppAgentModelRef(
+            modelId: "shared", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true
+        )
+        let fallback = AppAgentModelRef(modelId: "other", apiProtocol: .anthropicMessages)
+        let chat = AppAgentModelRef(modelId: "shared", apiProtocol: .openaiCompletions)
+        let duplicate = AppAgentModelRef(modelId: " shared ", apiProtocol: .openaiResponses)
+        let controller = makeController(models: [primary, fallback, duplicate, chat, chat])
+        XCTAssertEqual(modelNames(controller), ["shared", "other", "shared"])
+
+        var saved: AppAgentEndpointSettings?
+        controller.saveConfiguration = {
+            saved = $0
+            return true
+        }
+        let save = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+        let target = try XCTUnwrap(save.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(saved?.enabledModels, [primary, fallback, chat])
+    }
+
+    func testDiscoveryMergesEachModelAndProtocolOnceWithoutChangingSelection() async throws {
+        let primary = AppAgentModelCandidate(modelId: "primary", apiProtocol: .openaiResponses)
+        let backup = AppAgentModelCandidate(modelId: "backup", apiProtocol: .anthropicMessages)
+        let chat = AppAgentModelCandidate(modelId: "shared", apiProtocol: .openaiCompletions)
+        let responses = AppAgentModelCandidate(modelId: "shared", apiProtocol: .openaiResponses)
+        let controller = makeController(models: [primary, backup].map {
+            AppAgentModelRef(modelId: $0.modelId, apiProtocol: $0.apiProtocol)
+        })
+        controller.discoverModelCandidates = { _, _ in
+            [backup, chat, primary, chat, responses, responses]
+        }
+        controller.probeModelAvailability = { candidates, _, _ in
+            XCTAssertEqual(candidates, [primary, backup])
+        }
+        for _ in 0..<2 {
+            controller.runProbe(refetchList: true)
+            let task = try XCTUnwrap(controller.probeTask)
+            await task.value
+            XCTAssertEqual(modelNames(controller), ["primary", "backup", "shared", "shared"])
+        }
+
+        controller.probeModelAvailability = { candidates, _, report in
+            XCTAssertEqual(candidates, [primary, backup, chat, responses])
+            for candidate in candidates {
+                report(.init(candidate: candidate, isAvailable: true, firstTokenLatency: 0.1))
+            }
+        }
+        controller.runProbe(refetchList: false)
+        let retest = try XCTUnwrap(controller.probeTask)
+        await retest.value
+        for row in 2...3 {
+            let cell = controller.tableView(table(controller), cellForRowAt: IndexPath(row: row, section: 1))
+            XCTAssertTrue(cell.accessibilityLabel?.hasSuffix("未启用") == true)
+            XCTAssertTrue(cell.accessibilityLabel?.contains("文本可用") == true)
+        }
+    }
+
     func testProbeKeepsSelectedPriorityAndSortsUnselectedByMeasuredLatency() async throws {
         let names = ["primary", "fallback", "slow", "fast", "failed", "unknown", "tied"]
         let candidates = names.map {

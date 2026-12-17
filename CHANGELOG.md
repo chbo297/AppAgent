@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+
+- Model discovery accepts more catalog formats and distinguishes malformed responses from empty lists.
+- Hosts can select the fastest tool-capable model with bounded text probes followed by tool checks in latency order. Failed selections can report a safe failure category.
 - The design-to-page skill can reuse earlier uploads and host-provided frame images. It distinguishes Workspace previews from lasting host changes.
 - Support preparing reusable native slots at the start of a user turn and checking when a single tool action can provide a verified reply.
 - Explain app behavior in plain language by default and expand technical details on request.
@@ -50,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
 
 ### Changed
+- Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。
@@ -402,6 +406,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Endpoint settings preserve the first entry and its capabilities when a model and protocol pair appears more than once.
+- The model settings page now lists each newly discovered model and protocol pair once, preserving existing selections and priority.
 - Workspace screenshots wait for web and slot updates and recapture both layers if drawing resumes. They support explicit foreground sessions and immediate diagnostics, and preserve transparent top insets on iOS 26.
 - Workspace 截图在发起网页截图时同步获取宿主位图，页面切换、隐藏或尺寸变化时丢弃失效截图。
 - Hostless UI tests now pass the correct arguments to control actions, including a nil event for the send button. This fixes a crash when testing drafts with attachments.

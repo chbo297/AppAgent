@@ -86,12 +86,14 @@ public struct AppAgentEndpointSettings: Codable, Sendable, Equatable {
         var settings = self
         settings.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         settings.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.enabledModels = enabledModels.map { ref in
-            AppAgentModelRef(
-                modelId: ref.modelId.trimmingCharacters(in: .whitespacesAndNewlines),
-                apiProtocol: ref.apiProtocol,
-                supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching
-            )
+
+        // 同一模型和协议只保留首次出现的配置，沿用其优先级与能力声明。
+        var seen = Set<AppAgentModelCandidate>()
+        settings.enabledModels = enabledModels.compactMap { ref in
+            var model = ref
+            model.modelId = ref.modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = AppAgentModelCandidate(modelId: model.modelId, apiProtocol: model.apiProtocol)
+            return seen.insert(candidate).inserted ? model : nil
         }
         return settings
     }
@@ -144,7 +146,12 @@ public struct AppAgentEndpointSettings: Codable, Sendable, Equatable {
         guard isUsable else {
             return []
         }
-        return normalized.enabledModels.map { ref in
+        return normalized.referencesForEnabledModels
+    }
+
+    // 供已规范化的配置生成引用，沿用同一套协议名与模型 ID 拼接规则。
+    var referencesForEnabledModels: [String] {
+        enabledModels.map { ref in
             "\(providerName(for: ref.apiProtocol))/\(ref.modelId)"
         }
     }

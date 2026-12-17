@@ -15,12 +15,14 @@ public extension AppAgentEndpointSettings {
         guard isUsable else {
             return []
         }
-        let settings = normalized
+        return normalized.providersForEnabledModels()
+    }
 
+    fileprivate func providersForEnabledModels() -> [(name: String, provider: any ModelProvider)] {
         // 保序分组：protocol -> [模型引用及其能力声明]
         var order: [APIProtocol] = []
         var grouped: [APIProtocol: [AppAgentModelRef]] = [:]
-        for ref in settings.enabledModels {
+        for ref in enabledModels {
             if grouped[ref.apiProtocol] == nil {
                 grouped[ref.apiProtocol] = []
                 order.append(ref.apiProtocol)
@@ -42,8 +44,8 @@ public extension AppAgentEndpointSettings {
                 )
             }
             let provider = AnthropicProvider(
-                baseURL: settings.baseURL,
-                apiKey: settings.apiKey,
+                baseURL: baseURL,
+                apiKey: apiKey,
                 apiProtocol: proto,
                 customHeaders: customHeaders,
                 models: specs,
@@ -55,7 +57,14 @@ public extension AppAgentEndpointSettings {
 
     /// 由启用模型顺序构造 ModelPolicy（`[0]` primary，其余 fallbacks）。
     var modelPolicy: ModelPolicy? {
-        let refs = orderedModelRefs
+        guard isUsable else {
+            return nil
+        }
+        return normalized.policyForEnabledModels
+    }
+
+    fileprivate var policyForEnabledModels: ModelPolicy? {
+        let refs = referencesForEnabledModels
         guard let primary = refs.first else {
             return nil
         }
@@ -188,10 +197,14 @@ extension ModelProviderCentral {
     // Registration, resolution and publication share one actor turn with no suspension.
     // An earlier valid apply cannot resume after a clear and republish its provider.
     func applyEndpointSettings(_ settings: AppAgentEndpointSettings, to agent: AIAgent) {
-        replaceEndpointProviders(settings)
-        agent.setEndpointConfigurationCleared(!settings.isUsable)
-        agent.modelPolicy = settings.modelPolicy
-        guard settings.isUsable else {
+        let settings = settings.normalized
+        let usable = settings.isUsable
+        let providers = usable ? settings.providersForEnabledModels() : []
+        let policy = usable ? settings.policyForEnabledModels : nil
+        replaceEndpointProviders(providers, for: settings)
+        agent.setEndpointConfigurationCleared(!usable)
+        agent.modelPolicy = policy
+        guard let policy else {
             for session in agent.sessionManager.allSessions {
                 session.resetModelSelection()
                 session.cancel()
@@ -199,16 +212,12 @@ extension ModelProviderCentral {
             Logger.info("AIAgent", "applyEndpointSettings: model configuration cleared")
             return
         }
-        if let reference = settings.primaryModelRef,
-           let resolved = resolve(modelReference: reference) {
-            _ = agent.applyProviderUpdate(
-                resolved,
-                modelPolicy: settings.modelPolicy
-            )
+        if let resolved = resolve(modelReference: policy.primary) {
+            _ = agent.applyProviderUpdate(resolved, modelPolicy: policy)
         }
         Logger.info(
             "AIAgent",
-            "applyEndpointSettings: providers=\(Set(settings.enabledModels.map(\.apiProtocol)).count), primary=\(settings.primaryModelRef ?? "nil")"
+            "applyEndpointSettings: providers=\(providers.count), primary=\(policy.primary)"
         )
     }
 }
@@ -216,13 +225,14 @@ extension ModelProviderCentral {
 public extension ModelProviderCentral {
     /// 替换 Settings 管理的 Provider；无效配置移除旧项，保留宿主自行注册的 Provider。
     func register(settings: AppAgentEndpointSettings) async {
-        replaceEndpointProviders(settings)
+        replaceEndpointProviders(settings.makeProviders(), for: settings)
     }
 }
 
 private extension ModelProviderCentral {
-    func replaceEndpointProviders(_ settings: AppAgentEndpointSettings) {
-        let entries = settings.makeProviders()
+    func replaceEndpointProviders(
+        _ entries: [(name: String, provider: any ModelProvider)], for settings: AppAgentEndpointSettings
+    ) {
         let desiredNames = Set(entries.map(\.name))
         let managedNames = Set(APIProtocol.allCases.map {
             settings.providerName(for: $0)

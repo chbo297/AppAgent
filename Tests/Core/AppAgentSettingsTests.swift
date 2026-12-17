@@ -5,6 +5,159 @@ import XCTest
 /// 协议分组建 Provider、按序 ModelPolicy、模型引用。不触碰 UserDefaults/Keychain/网络。
 final class AppAgentSettingsTests: XCTestCase {
 
+    func testModelCatalogKeepsUsableEntriesInResponseOrder() throws {
+        let mixed: [Any] = [NSNull(), "  a ", 7, ["id": " "], ["id": "b/c"], ["id": "d", "model": "other"]]
+        let formats: [Any] = [mixed, ["data": mixed], ["models": mixed], ["data": ["models": mixed]]]
+        for payload in formats {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let ids = try AppAgentModelDiscovery.parseModelIDs(from: data)
+            XCTAssertEqual(ids, ["a", "b/c", "d"])
+        }
+        let aliases = #"{"data":[],"models":[{"model_id":"a"},{"id":" ","modelId":"b"},{"model":"c"}]}"#
+        XCTAssertEqual(try AppAgentModelDiscovery.parseModelIDs(from: Data(aliases.utf8)), ["a", "b", "c"])
+    }
+
+    func testModelCatalogDistinguishesEmptyAndUnrecognizedResponses() throws {
+        for payload in ["[]", #"{"data":[]}"#, #"{"models":[]}"#, #"{"data":{"models":[]}}"#] {
+            XCTAssertEqual(try AppAgentModelDiscovery.parseModelIDs(from: Data(payload.utf8)), [])
+        }
+        let invalid = [
+            "", "<html>login</html>", "[", #"{"data":null}"#, #"{"other":["a"]}"#,
+            #"{"error":{"message":"private detail"},"data":[]}"#, #"[null," ",{"id":""},{"unknown":"x"}]"#
+        ]
+        for payload in invalid {
+            XCTAssertThrowsError(try AppAgentModelDiscovery.parseModelIDs(from: Data(payload.utf8))) { error in
+                guard case AppAgentModelDiscovery.DiscoveryError.invalidCatalog = error else {
+                    return XCTFail("Expected a catalog parsing error")
+                }
+                XCTAssertFalse(error.localizedDescription.contains("private detail"))
+            }
+        }
+    }
+
+    func testAutomaticSelectionQueuesTextThenStopsAtFirstVerifiedModel() async throws {
+        actor Measurements {
+            var peak = 0
+            var running = 0
+            var finished = 0
+
+            func measure(_ candidate: AppAgentModelCandidate) async -> TimeInterval? {
+                running += 1
+                peak = max(peak, running)
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                running -= 1
+                finished += 1
+                switch candidate.modelId {
+                case "1": return nil
+                case "2": return .nan
+                case "3": return -1
+                default: return Double(candidate.modelId)
+                }
+            }
+        }
+        let measurements = Measurements()
+        let candidates = (1...21).reversed().map { index in
+            AppAgentModelCandidate(modelId: String(index), apiProtocol: .openaiResponses)
+        }
+        var checks = [String]()
+        let selected = try await AppAgentModelDiscovery.selectFastest(candidates: candidates, maxConcurrent: 3) { item in
+            await measurements.measure(item)
+        } verify: { item in
+            let finished = await measurements.finished
+            XCTAssertEqual(finished, candidates.count)
+            checks.append(item.modelId)
+            return item.modelId == "5"
+        }
+        let peak = await measurements.peak
+        XCTAssertEqual(peak, 3)
+        XCTAssertEqual(checks, ["4", "5"])
+        XCTAssertEqual(selected?.modelId, "5")
+    }
+
+    func testAutomaticSelectionReportsOnlyTheFinalFailedStage() async throws {
+        let a = AppAgentModelCandidate(modelId: "a", apiProtocol: .openaiResponses)
+        let b = AppAgentModelCandidate(modelId: "b", apiProtocol: .openaiCompletions)
+        var failures = [AppAgentModelDiscovery.SelectionFailure]()
+        func record(_ failure: AppAgentModelDiscovery.SelectionFailure) {
+            failures.append(failure)
+        }
+
+        let limited = try await AppAgentModelDiscovery.selectFastest(
+            candidates: [a, b], maxConcurrent: 2, onFailure: record
+        ) { _ in
+            throw ModelError.httpError(statusCode: 429, body: "private detail")
+        } verify: { _ in
+            XCTFail("Text failures cannot reach tool verification")
+            return false
+        }
+        XCTAssertNil(limited)
+        XCTAssertEqual(failures, [.request(.rateLimited)])
+
+        let offline = try await AppAgentModelDiscovery.selectFastest(
+            candidates: [a, b], maxConcurrent: 2, onFailure: record
+        ) { item in
+            item == a ? 1 : nil
+        } verify: { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertNil(offline)
+        XCTAssertEqual(failures.last, .request(.offline))
+
+        let mixed = try await AppAgentModelDiscovery.selectFastest(
+            candidates: [a, b], maxConcurrent: 2, onFailure: record
+        ) { item in
+            item == a ? 1 : 2
+        } verify: { item in
+            if item == a {
+                throw ModelError.httpError(statusCode: 403, body: "private detail")
+            }
+            return false
+        }
+        XCTAssertNil(mixed)
+        XCTAssertEqual(failures.last, .noToolCall)
+
+        let selected = try await AppAgentModelDiscovery.selectFastest(
+            candidates: [a, b], maxConcurrent: 2, onFailure: record
+        ) { item in
+            item == a ? 1 : 2
+        } verify: { item in
+            if item == a {
+                throw AppAgentModelDiscovery.DiscoveryError.timeout
+            }
+            return true
+        }
+        XCTAssertEqual(selected, b)
+        XCTAssertEqual(failures.count, 3)
+    }
+
+    func testCancellingSelectionStopsQueuedTextAndToolProbes() async throws {
+        let candidates = (1...5).map { index in
+            AppAgentModelCandidate(modelId: String(index), apiProtocol: .openaiCompletions)
+        }
+        let started = AsyncStream<Void>.makeStream()
+        let task = Task {
+            try await AppAgentModelDiscovery.selectFastest(candidates: candidates, maxConcurrent: 1) { item in
+                XCTAssertEqual(item.modelId, "1")
+                started.continuation.yield(())
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                return 1
+            } verify: { _ in
+                XCTFail("Cancelled measurement cannot start tool checks")
+                return true
+            }
+        }
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        started.continuation.finish()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Selection should throw on cancellation")
+        } catch is CancellationError {
+            return
+        }
+    }
+
     func testDefaultIsUnconfigured() {
         let s = AppAgentEndpointSettings()
         XCTAssertEqual(s.baseURL, "")
@@ -163,6 +316,17 @@ final class AppAgentSettingsTests: XCTestCase {
         await central.register(settings: settings)
         let resolved = await central.resolve(modelReference: try XCTUnwrap(settings.primaryModelRef))
         XCTAssertEqual(resolved?.modelId, "model/a")
+
+        settings.enabledModels.append(.init(modelId: "model/a", apiProtocol: .openaiCompletions))
+        settings.enabledModels.append(.init(modelId: "model/a", apiProtocol: .openaiResponses))
+        let agent = makeAgent()
+        let session = await agent.createSession()
+        await agent.applyEndpointSettings(settings)
+        XCTAssertEqual(agent.modelPolicy, settings.modelPolicy)
+        XCTAssertEqual(agent.modelPolicy?.fallbacks, ["appagent-openai-responses/model/a"])
+        XCTAssertEqual(session.modelId, "model/a")
+        XCTAssertEqual(session.provider?.apiProtocol, .openaiCompletions)
+        XCTAssertEqual(session.provider?.models.map(\.id), ["model/a"])
     }
 
     /// 无效配置沿用同一协议时，也必须移除旧 provider；两个注册入口都锁住这个行为。

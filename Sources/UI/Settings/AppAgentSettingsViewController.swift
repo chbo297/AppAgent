@@ -100,7 +100,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private static func rows(for settings: AppAgentEndpointSettings) -> [ModelRow] {
-        settings.enabledModels.map {
+        settings.normalized.enabledModels.map {
             ModelRow(candidate: .init(modelId: $0.modelId, apiProtocol: $0.apiProtocol),
                      enabled: true, supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
         }
@@ -536,8 +536,8 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     /// 合并探查结果：已有条目保留用户勾选，新条目默认未勾选。
     private func mergeCandidates(_ candidates: [AppAgentModelCandidate]) {
-        let known = Set(modelRows.map { $0.candidate })
-        for candidate in candidates where !known.contains(candidate) {
+        var known = Set(modelRows.map(\.candidate))
+        for candidate in candidates where known.insert(candidate).inserted {
             modelRows.append(ModelRow(candidate: candidate, enabled: false))
         }
     }

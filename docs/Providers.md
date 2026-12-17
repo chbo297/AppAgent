@@ -55,8 +55,16 @@ await agent.applyEndpointSettings(settings)
 The settings UI, discovery and provider construction share validation: an absolute HTTP(S) base URL
 with a host and no embedded credentials, query or fragment; a nonblank API key; and at least one
 enabled model, with every model ID nonblank. Leading/trailing whitespace is removed for requests
-and model references. Context and output token limits must both be positive. Discovery of the
+and model references. After trimming IDs, the first occurrence of each model and protocol pair
+determines its priority and capabilities. The same model on a different protocol remains a separate
+choice. Context and output token limits must both be positive. Discovery of the
 model list only requires the URL and key; availability probes also validate token limits and timeout.
+
+Model catalogs accept a top-level array or an array under `data`, `models` or `data.models`.
+String IDs and objects with `id`, `model_id`, `modelId` or `model` are read in order. Discovery keeps
+usable entries even when others are malformed. An explicitly empty list yields `emptyResult`.
+Unrecognized responses and nonempty lists without usable IDs yield `invalidCatalog`. A usable
+catalog from any requested protocol still takes precedence over failures.
 
 Invalid settings yield no providers, model references or policy. Both `applyEndpointSettings` and
 `ModelProviderCentral.register(settings:)` remove stale settings registrations, including when the
@@ -104,7 +112,14 @@ The built-in overlay applies save and clear to existing sessions without replaci
 
 Discovery and retesting put selected models first without changing their primary/fallback order.
 After all results arrive, unselected models sort by measured first-token latency, fastest first;
-ties retain their order and failures or unknown timings follow. Discovery does not auto-select a model.
+ties retain their order and failures or unknown timings follow. The settings page leaves selection to the user.
+
+Hosts can explicitly call `AppAgentModelDiscovery.fastestToolCapableModel` with a candidate list and
+endpoint settings. Each call queues text probes with up to three running by default. Only complete
+replies qualify. Tool checks run one at a time in order of increasing first-text latency and stop at
+the first verified call. The method returns nil if none qualify and throws on cancellation. It does
+not save settings or change the manual checks. An optional `onFailure` callback reports a shared
+request failure or the last unsuccessful probe stage once per unsuccessful group, without response bodies.
 
 `session(op: models)` reports `current_endpoint` from the session's current provider configuration,
 with `base_url`, `request_url`, `api_protocol` and `credentials_exposed: false`. URLs strip user

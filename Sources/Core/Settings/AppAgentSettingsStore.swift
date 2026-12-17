@@ -63,9 +63,8 @@ public enum AppAgentSettingsStore {
     /// 保存设置：apiKey 写 Keychain，其余字段（apiKey 清空后）写 UserDefaults。
     @discardableResult
     public static func save(_ settings: AppAgentEndpointSettings) -> Bool {
-        let normalized = settings.normalized
         configurationLock.lock()
-        let saved = persist(normalized, defaults: defaults) { key in
+        let saved = persist(settings, defaults: defaults) { key in
             AppAgentKeychain.set(key, account: apiKeyAccount)
         }
         configurationLock.unlock()
@@ -74,7 +73,7 @@ public enum AppAgentSettingsStore {
         }
         Logger.info(
             "AppAgentSettings",
-            "configuration saved: usable=\(normalized.isUsable), hasKey=\(normalized.hasUsableAPIKey)"
+            "configuration saved: usable=\(settings.isUsable), hasKey=\(settings.hasUsableAPIKey)"
         )
         NotificationCenter.default.post(name: didChangeNotification, object: nil)
         return true
