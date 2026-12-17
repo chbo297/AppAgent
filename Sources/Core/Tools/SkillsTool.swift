@@ -17,7 +17,7 @@ public struct SkillTool: ToolProtocol {
     public let description = """
         Discover and load AppAgent skills progressively. \
         Use op='catalog' for compact category summaries, op='list' to expand one category, \
-        and op='load' to read one skill's SKILL.md or a linked resource. \
+        and op='load' to read a skill's full SKILL.md and linked_files. Reuse that body. Load references with this same tool and the owning skill's name. \
         Use op='create' or 'delete' only when managing user skills.
         """
     public let parameters = Tool.Schema(
@@ -163,7 +163,13 @@ public struct SkillTool: ToolProtocol {
 
         if let filePath {
             guard let content = manager.linkedFile(skillName: name, filePath: filePath) else {
-                return .error("Linked file '\(filePath)' is unavailable.")
+                let owners = manager.listSkills().filter {
+                    $0.modelInvocable && $0.name != name && $0.linkedFiles.contains(filePath)
+                }.prefix(3).map(\.name)
+                let hint = owners.isEmpty
+                    ? "Use only paths in this skill's linked_files."
+                    : "For this path use skill op='load' with name from: " + owners.joined(separator: ", ")
+                return .error("Linked file '\(filePath)' is unavailable in '\(name)'. " + hint)
             }
             return .json(.object([
                 "name": .string(skill.name),

@@ -36,6 +36,7 @@ enum StreamIdleGuard {
             let startedAt = Date()
             var metrics = RequestMetrics()
             var networkStarted = false
+            var retryAfterFirstContentStall = false
             var uploadPendingSince: Date?
 
             // 只对能够报告上传进度的请求启用短连接预算。收到任何响应即退出这个阶段。
@@ -68,7 +69,8 @@ enum StreamIdleGuard {
                 }
                 let firstContentLimit = max(idleLimit, min(90, 4 * idleLimit))
                 guard let firstContentAt else {
-                    return firstContentLimit
+                    // 上次已完整等过首内容。重试仍无内容时给两个空闲周期，避免反复等满四个周期。
+                    return retryAfterFirstContentStall ? min(firstContentLimit, 2 * idleLimit) : firstContentLimit
                 }
                 // A slow first content event can be followed by another buffered tool delta.
                 let measuredLatency = firstContentAt.timeIntervalSince(startedAt)

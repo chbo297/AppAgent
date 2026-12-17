@@ -869,6 +869,7 @@ public final class LLMExecutor: @unchecked Sendable {
         var emptyRetries = 0
         var round = 0
         var retryingTransport = false
+        var retryAfterFirstContentStall = false
         while state.iteration < maxIterations {
             await BackgroundActivity.current?.checkpoint()
             guard !Task.isCancelled else {
@@ -1021,6 +1022,12 @@ public final class LLMExecutor: @unchecked Sendable {
             Self.insertObservations(observations, into: &messagesForProvider)
             let requestID = UUID().uuidString
             let activity = StreamIdleGuard.Activity()
+            if retryAfterFirstContentStall {
+                activity.state.mutate {
+                    $0.retryAfterFirstContentStall = true
+                }
+                retryAfterFirstContentStall = false
+            }
             var firstText: TimeInterval?
             var streamEnded: TimeInterval?
             var toolBatchMs: Int?
@@ -1043,26 +1050,7 @@ public final class LLMExecutor: @unchecked Sendable {
             let stream = StreamIdleGuard.wrap(
                 providerStream,
                 idleLimit: session.executionPolicy.streamIdleTimeout,
-                activity: activity,
-                onStall: { [sessionId = session.id, provider = state.provider, providerName = state.model.providerName,
-                            modelId = state.modelId, iteration = state.iteration,
-                            idleLimit = session.executionPolicy.streamIdleTimeout] idle in
-                    let snapshot = activity.state.wrappedValue
-                    let phase = snapshot.firstContentAt == nil ? "firstContent" : "streaming"
-                    let timing = "phase=\(phase) idlePolicy=\(idleLimit)s deadline=\(snapshot.deadlineInterval(idleLimit: idleLimit))s \(snapshot.diagnostic)"
-                    Logger.error("LLMExecutor", "streamStalled: request=\(requestID), iteration=\(iteration), idle=\(String(format: "%.1f", idle))s \(timing)")
-                    AppAgentDebugLog.shared.record(
-                        .failure,
-                        message: String(format: "模型响应中断：%.1fs 没有新内容，按可重试错误处理", idle) + " " + timing,
-                        sessionId: sessionId,
-                        requestId: requestID,
-                        provider: providerName,
-                        apiProtocol: provider.apiProtocol.rawValue,
-                        modelId: modelId,
-                        iteration: iteration,
-                        reason: FailoverReason.transport.rawValue
-                    )
-                }
+                activity: activity
             )
             // 请求已发出，等首个内容：卡在这一步基本是网络 / 鉴权 / 网关问题。
             setStage(.requesting)
@@ -1190,12 +1178,26 @@ public final class LLMExecutor: @unchecked Sendable {
                     secrets: [state.provider.apiKey] + Array(state.provider.customHeaders.values)
                 ) ?? error
                 let classified = ErrorClassifier.classify(error)
-                let connecting = activity.state.wrappedValue.waitingForConnection
+                let snapshot = activity.state.wrappedValue
+                let connecting = snapshot.waitingForConnection
                 let retryLimit = retryPolicy.limit(for: classified, waitingForConnection: connecting)
-                Logger.error("LLMExecutor", "streamError: iteration=\(state.iteration), reason=\(classified.reason), retryable=\(classified.retryable), retryCount=\(state.retryCount)/\(retryLimit), error=\(error.localizedDescription)")
+                var diagnostic = classified.message
+                var stallReason: String?
+                if case ModelError.streamStalled(let idle) = error {
+                    let waiting = snapshot.firstContentAt == nil
+                    let phase = waiting ? "firstContent" : "streaming"
+                    let limit = session.executionPolicy.streamIdleTimeout
+                    diagnostic += " phase=\(phase) idlePolicy=\(limit)s deadline=\(snapshot.deadlineInterval(idleLimit: limit))s \(snapshot.diagnostic)"
+                    stallReason = String(format: waiting ? "%.0f 秒未收到模型内容" : "模型已 %.0f 秒没有新内容", idle)
+                } else if connecting {
+                    diagnostic += " phase=connecting"
+                }
+
+                // 同一次超时只记一次失败，保留请求标识、超时阶段及流进度。
+                Logger.error("LLMExecutor", "streamError: request=\(requestID), iteration=\(state.iteration), reason=\(classified.reason), retryable=\(classified.retryable), retryCount=\(state.retryCount)/\(retryLimit), error=\(diagnostic)")
                 AppAgentDebugLog.shared.record(
                     .failure,
-                    message: classified.message,
+                    message: diagnostic,
                     sessionId: session.id,
                     requestId: requestID,
                     provider: state.model.providerName,
@@ -1228,6 +1230,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         .retry,
                         message: String(format: "%.1fs 后重试（%d/%d）", delay, state.retryCount, retryLimit),
                         sessionId: session.id,
+                        requestId: requestID,
                         provider: state.model.providerName,
                         apiProtocol: state.provider.apiProtocol.rawValue,
                         modelId: state.modelId,
@@ -1237,8 +1240,11 @@ public final class LLMExecutor: @unchecked Sendable {
                     )
                     if classified.isTransportFailure {
                         retryingTransport = true
-                        let reason = connecting ? "尚未连上模型服务" : "模型请求中断"
-                        journal.notice("\(reason)，正在重试（\(state.retryCount)/\(retryLimit)）")
+                        if case ModelError.streamStalled = error {
+                            retryAfterFirstContentStall = snapshot.networkStarted && snapshot.firstContentAt == nil
+                        }
+                        let reason = stallReason ?? (connecting ? "尚未连上模型服务" : "模型请求中断")
+                        journal.notice("第 \(round) 轮 · \(reason)，重试 \(state.retryCount)/\(retryLimit)")
                     }
                     do {
                         try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))

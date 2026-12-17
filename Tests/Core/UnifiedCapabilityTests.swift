@@ -156,6 +156,51 @@ final class UnifiedCapabilityTests: XCTestCase {
         }
     }
 
+    func testMissingReferenceSuggestsOnlyInvocableOwners() async throws {
+        let root = try temporaryDirectory()
+        for name in ["current", "other", "private-skill"] {
+            let folder = root.appendingPathComponent(name)
+            let references = folder.appendingPathComponent("references")
+            try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
+            try """
+            ---
+            name: \(name)
+            description: Sample
+            disable-model-invocation: \(name == "private-skill")
+            ---
+            Body
+            """.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            if name != "current" {
+                try "Reference body".write(to: references.appendingPathComponent("api.md"), atomically: true, encoding: .utf8)
+            }
+        }
+        let tool = SkillTool(manager: SkillsManager(userSkillsURL: root))
+        let result = try await tool.execute(arguments: [
+            "op": .string("load"), "name": .string("current"), "file_path": .string("references/api.md")
+        ], session: AISession(id: UUID().uuidString))
+        guard case .error(let hint) = result else {
+            return XCTFail("A different skill's resource must require an explicit load.")
+        }
+        XCTAssertTrue(hint.contains("other"))
+        XCTAssertFalse(hint.contains("private-skill"))
+        XCTAssertFalse(hint.contains("Reference body"))
+    }
+
+    func testMissingFileReportsLogicalRootOnly() async throws {
+        let root = try temporaryDirectory()
+        let tool = FileTool(registry: FileResourceRegistry(agentWorkspaceURL: root))
+        for op in ["read", "list"] {
+            let result = try await tool.execute(arguments: [
+                "op": .string(op), "uri": .string("agent://workspace/unknown")
+            ], session: AISession(id: UUID().uuidString))
+            guard case .error(let hint) = result else {
+                return XCTFail("Missing resource must report a failure.")
+            }
+            XCTAssertTrue(hint.contains("agent://workspace"))
+            XCTAssertFalse(hint.contains(root.path))
+        }
+    }
+
     func testSkillCatalogDoesNotLoadLinkedResourceContents() async throws {
         let root = try temporaryDirectory()
         let skillRoot = root.appendingPathComponent("skills/sample", isDirectory: true)

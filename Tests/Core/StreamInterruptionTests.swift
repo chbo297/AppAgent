@@ -210,7 +210,7 @@ final class StreamInterruptionTests: XCTestCase {
             XCTAssertEqual(provider.attempts, min(limit, 2))
             XCTAssertEqual(errors.count, 1)
             XCTAssertEqual(ErrorClassifier.classify(try XCTUnwrap(errors.first)).reason, .timeout)
-            XCTAssertEqual(notices.contains("尚未连上模型服务，正在重试（1/1）"), limit > 1)
+            XCTAssertEqual(notices.contains("第 1 轮 · 尚未连上模型服务，重试 1/1"), limit > 1)
         }
     }
 
@@ -225,6 +225,68 @@ final class StreamInterruptionTests: XCTestCase {
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 25)
         snapshot.firstContentAt = snapshot.startedAt.addingTimeInterval(32)
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 64)
+    }
+
+    func testOnlySilentNetworkRetriesShortenTheFirstContentWait() {
+        var sample = StreamIdleGuard.Activity.Snapshot()
+        sample.retryAfterFirstContentStall = true
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 25)
+        sample.networkStarted = true
+        sample.uploadPendingSince = sample.startedAt
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 15)
+        sample.metrics.headersReceived = 0.8
+        sample.lineCount = 6
+        sample.lastLineAt = sample.startedAt.addingTimeInterval(1)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 50)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 60), 90)
+        sample.firstContentAt = sample.startedAt.addingTimeInterval(32)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 64)
+    }
+
+    func testSilentRetriesReportEachFailureOnceAndFinishInOneRound() async throws {
+        for stalls in [2, 3] {
+            let provider = StallingProvider(stallAttempts: stalls, silent: true)
+            let central = ModelProviderCentral()
+            await central.register(name: "p", provider: provider)
+            var profile = AIAgentProfile(autoPersist: false, registerBuiltInTools: false)
+            profile.streamIdleTimeout = 0.1
+            let agent = AIAgent(
+                id: "silent-\(UUID().uuidString)", profile: profile,
+                toolCentral: ToolCentral(), providerCentral: central, modelPolicy: ModelPolicy(primary: "p/m"),
+                memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage()
+            )
+            let session = await agent.createSession(title: "等待首内容")
+            let executor = LLMExecutor(session: session, retryPolicy: RetryPolicy(maxRetries: 2, baseDelay: 0))
+            var terminals = 0
+            for await event in executor.run("测试") {
+                switch event {
+                case .completed, .error:
+                    terminals += 1
+                default:
+                    break
+                }
+            }
+            let record = try XCTUnwrap(session.turnRecord(turnID: 1))
+            XCTAssertEqual(terminals, 1)
+            XCTAssertEqual(provider.attempts, 3)
+            XCTAssertEqual(record.roundCount, 1)
+            XCTAssertEqual(record.notices?.count, 2)
+            let failures = AppAgentDebugLog.shared.failures().filter {
+                $0.sessionId == session.id && $0.kind == .failure
+            }
+            XCTAssertEqual(failures.count, stalls)
+            XCTAssertEqual(failures.map(\.iteration), (1...stalls).map(Optional.some))
+            XCTAssertTrue(failures.first?.message.contains("deadline=0.4s") == true)
+            XCTAssertTrue(failures.last?.message.contains("deadline=0.2s") == true)
+            XCTAssertTrue(failures.last?.message.contains("lines=6") == true)
+            if stalls == 2 {
+                XCTAssertEqual(record.outcome, .answered)
+                XCTAssertEqual(session.messages.last?.text, "完整回答")
+            } else {
+                let failure = try XCTUnwrap(record.failureMessage)
+                XCTAssertFalse(failure.contains("正在重试"))
+            }
+        }
     }
 
     func testIdleGuardTurnsSilenceIntoStreamStalled() async throws {
@@ -560,7 +622,10 @@ private final class StallingProvider: ModelProvider, @unchecked Sendable {
     /// 由测试注入，读的是 session 的 uiState；provider 本身不认识 session。
     var readStreamingText: (@Sendable () -> String)?
 
-    init(stallAttempts: Int) {
+    private let silent: Bool
+
+    init(stallAttempts: Int, silent: Bool = false) {
+        self.silent = silent
         self.stallAttempts = stallAttempts
     }
 
@@ -579,7 +644,18 @@ private final class StallingProvider: ModelProvider, @unchecked Sendable {
 
         return AsyncThrowingStream { continuation in
             if attempt <= stallAttempts {
-                continuation.yield(.textDelta("半截回答"))
+                if silent {
+                    let activity = StreamIdleGuard.Activity.current
+                    activity?.state.mutate {
+                        $0.networkStarted = true
+                        $0.metrics.headersReceived = ProcessInfo.processInfo.systemUptime
+                    }
+                    for _ in 0..<6 {
+                        activity?.receivedLine()
+                    }
+                } else {
+                    continuation.yield(.textDelta("半截回答"))
+                }
                 // 不 finish：模拟连接已断但 URLSession 不通知的状态。
                 // 下游判死后会取消，届时这条流被 onTermination 收掉。
             } else {

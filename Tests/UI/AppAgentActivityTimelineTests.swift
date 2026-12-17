@@ -88,6 +88,26 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.elapsed(), 18)
     }
 
+    func testRetryHistoryDoesNotReplaceLiveProgress() {
+        let start = Date(timeIntervalSince1970: 200)
+        var record = AIAgentTurnRecord(turnID: 1, startedAt: start, stage: .requesting,
+                                       roundCount: 13, notices: ["模型请求中断，正在重试（1/3）"])
+        var timeline = AppAgentActivityTimeline()
+        record.requestStartedAt = start.addingTimeInterval(92)
+        ChatMessageAssembler.apply(record, to: &timeline)
+        XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(99)),
+                       "第 13 轮 · 等待模型响应 · 已等 7 秒")
+        record.stage = .streaming
+        ChatMessageAssembler.apply(record, to: &timeline)
+        XCTAssertEqual(timeline.headerTitle(), "第 13 轮 · 正在输出…")
+
+        var rebuilt = AppAgentActivityTimeline()
+        rebuilt.appendThinking("分析")
+        ChatMessageAssembler.apply(record, to: &rebuilt)
+        XCTAssertEqual(rebuilt.headerTitle(), "第 13 轮 · 思考中…")
+        XCTAssertEqual(rebuilt.noticeCount, 1)
+    }
+
     /// 摘要取最新一段思考的最后一行；没有思考时退化成工具名序列。
     func testHeaderSummaryPrefersLatestThinkingLine() {
         var timeline = AppAgentActivityTimeline()

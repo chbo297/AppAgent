@@ -8,7 +8,7 @@ import Foundation
 public struct FileTool: ToolProtocol {
     public let name = "file"
     public let description = """
-        Start with op='catalog' to discover logical AppAgent and host resources, e.g. agent://workspace/notes.txt or host://source/.
+        Use op='catalog' to discover available roots. Use op='list' before reading an unknown path. Skill references use the skill tool.
         Use op='export' to attach files to the current reply automatically.
         """
     public let parameters = Tool.Schema(
@@ -299,7 +299,7 @@ public struct FileTool: ToolProtocol {
         }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: paths.resolved.path, isDirectory: &isDirectory) else {
-            return .error("Path does not exist.")
+            return .error("Path does not exist. Check the catalog root '\(resource.uri)' and use only listed paths.")
         }
         guard isDirectory.boolValue else {
             return .error("Path is not a directory.")
@@ -376,7 +376,7 @@ public struct FileTool: ToolProtocol {
             return .error("URI is a directory. Use op=list with offset and limit.")
         }
         guard let data = FileManager.default.contents(atPath: paths.resolved.path) else {
-            return .error("File does not exist or could not be read.")
+            return .error("File does not exist or could not be read. Check listed paths under '\(resource.uri)'. Skill references use the skill tool.")
         }
         guard let content = String(data: data, encoding: .utf8) else {
             return .json(.object([

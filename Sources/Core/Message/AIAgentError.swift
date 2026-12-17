@@ -170,7 +170,7 @@ public enum ModelError: Error, LocalizedError, Sendable {
             }
             return "模型服务上游错误：\(message)"
         case .streamStalled(let idleSeconds):
-            return String(format: "模型响应中断（%.0fs 没有新内容），正在重试。", idleSeconds)
+            return String(format: "模型响应中断（%.0f 秒没有新内容）。", idleSeconds)
         }
     }
 }

@@ -32,7 +32,7 @@
 - 每次请求都有 `request=<UUID>`，可从 `debug-log` 的 `requestId` 对应到原始报文；长正文按 `part=i/N` 分块，`payload=` 后是 JSON 字符串，逐块 JSON 解码后按序拼接即可还原脱敏后的全文。响应另按 `seq` 区分各文本行；`bytes` 是分块前原文的 UTF-8 字节数。**没有 800 字裁剪，但磁盘仍只保留最近 2MB × 3 个文件**，旧请求可能被轮转淘汰。
 - 报文日志强制遮盖 API Key、配置中的自定义请求头值及常见凭据字段，即使关闭普通日志脱敏也不放行凭据。其余业务正文会进入诊断包。协议终止缺失或 `unknown` 记为 failure，不再先记 SUCCESS；错误恢复策略不由日志层改变。
 - **OpenAI 兼容端点的三个坑**（都是排查的产物）：① 有的端点在流式分片里用 `message` 而不是 `delta`，`OpenAIChoice.delta` 必须是 Optional 并 `delta ?? message` 兜住——非 Optional 时这类分片整块解码失败被静默丢掉，工具调用就这么没了；② 老式 `function_call` 也要收，并到 0 号槽走同一套收尾。`finish_reason=tool_calls` 却 flush 出 0 个调用时会打 warning 并带上原始 chunk；③ **续传分片里 `id` / `name` 是空字符串而不是缺键**（GLM 系 OpenAI 兼容网关实测如此：首片给全名，后续每片都带 `"id":"","name":""`）。`if let` 挡不住空串，覆盖上去就把首片的工具名擦掉，`flushToolCalls` 再按「名字为空」整条丢掉 —— 现象正是 ② 那句 warning + 界面 loading 转一圈没结果。所以 `OpenAIChatCompletionsMapper` 合并分片一律走 `nonEmpty(_:)`：**空值只补不覆盖**；`OpenAIResponsesMapper` 的 `call_id` / `id` 同理。`Tests/Core/AppAgentCoreTests.swift` 用真实分片序列锁住这条。
-- **「切后台回来就不动了」在日志里长这样**：`phase=response_line` 在某个时刻停止，随后出现 `streamStalled: iteration=N, idle=…s` 与一条 reason=`transport`、文案「模型响应中断：Ns 没有新内容，按可重试错误处理」的 debug-log failure，紧跟着 `retry`。这说明空闲看门狗判死后重试，机制见 `docs/TurnLifecycle.md` → 打断与恢复；具体网络原因仍需结合原文和传输错误判断。
+- **模型长时间没有进展时**，按请求 ID 对照 `streamError` 和 `requestMetrics`。每次超时只记录一条失败。用 `phase=connecting` 区分等待建立连接，`phase=firstContent` 表示尚无有效内容，`phase=streaming` 表示已有内容后又停顿。检查 `deadline`、`lines`、`lastEvent` 和 `lastArguments`。有 SSE 行也可能没有可用内容。只有随后的 `retry` 事件才表示安排了重试。仅凭超时不能确定服务、网关或网络中的具体原因。
 - `Tests/Core/AppAgentDebugLogTests.swift` 验证长正文还原、强制脱敏、快速轮转及导出；`LLMStreamFailureTests.swift` 验证解析前记录、EOF 尾帧和失败摘要的请求关联。
 
 ## iOS 模拟器权限回归

@@ -348,7 +348,11 @@ public struct AppAgentActivityTimeline: Equatable {
             }) {
                 return round + "执行 \(tool.title)…"
             }
-            if stage == .tooling || stage == nil, let last = items.last, last.kind == .tool {
+            // 重建时历史通知追加在末尾，当前动作仍由执行阶段和最近的活动决定。
+            let latestActivity = items.last {
+                $0.kind != .notice
+            }
+            if stage == .tooling || stage == nil, let last = latestActivity, last.kind == .tool {
                 if last.state == .failed {
                     return round + "调用失败 · \(last.title)，继续处理…"
                 }
@@ -357,11 +361,11 @@ public struct AppAgentActivityTimeline: Equatable {
             if stage == .tooling {
                 return round + "执行工具…"
             }
+            if stage == .streaming {
+                return round + (latestActivity?.kind == .thinking ? "思考中…" : "正在输出…")
+            }
             if let last = items.last, last.kind == .notice {
                 return round + last.title
-            }
-            if stage == .streaming && items.last?.kind != .thinking {
-                return round + "正在输出…"
             }
             return round + "思考中…"
         }
