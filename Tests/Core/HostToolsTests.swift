@@ -66,7 +66,7 @@ final class HostToolsTests: XCTestCase {
             return { self.pendingRequests.append(Request(entryKey: entryKey, parameters: parameters)) }
         }
 
-        func finishPresentation() {
+        func finishOpening() {
             guard !pendingRequests.isEmpty else {
                 return
             }
@@ -81,7 +81,7 @@ final class HostToolsTests: XCTestCase {
     }
 
     @MainActor
-    func testEntryRequestIsSubmittedBeforePresentation() async throws {
+    func testEntryRequestIsSubmittedBeforeOpening() async throws {
         let provider = QueuedEntryProvider()
         let tool = makeEntryTool(provider: provider)
         let parameters: [String: JSONValue] = [
@@ -108,7 +108,7 @@ final class HostToolsTests: XCTestCase {
         XCTAssertEqual(pending, [.init(entryKey: "profile", parameters: parameters)])
         XCTAssertNil(presentedBeforeCompletion)
 
-        provider.finishPresentation()
+        provider.finishOpening()
         let presentedAfterCompletion = provider.presentedEntryKey
         XCTAssertEqual(presentedAfterCompletion, "profile")
     }

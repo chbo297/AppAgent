@@ -431,7 +431,7 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         XCTAssertTrue(allTree.contains("HOST-TEXT"))
     }
 
-    func testPageNamesFollowPresentation() {
+    func testPageNamesFollowDisplay() {
         defer {
             HostPageCatalog.describer = nil
         }

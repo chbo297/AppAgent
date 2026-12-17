@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Model discovery accepts more catalog formats and distinguishes malformed responses from empty lists.
 - Hosts can select the fastest tool-capable model with bounded text probes followed by tool checks in latency order. Failed selections can report a safe failure category.
 - The design-to-page skill can reuse earlier uploads and host-provided frame images. It distinguishes Workspace previews from lasting host changes.
+- Allow hosts to check reminder notification ownership on the delivery thread before dispatching UI work.
 - Support preparing reusable native slots at the start of a user turn and checking when a single tool action can provide a verified reply.
 - Explain app behavior in plain language by default and expand technical details on request.
 - Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.
@@ -54,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
+- Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Saved conversations keep their original field names.
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。

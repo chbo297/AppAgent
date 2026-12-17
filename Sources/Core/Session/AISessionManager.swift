@@ -515,7 +515,7 @@ public final class AISessionManager: @unchecked Sendable {
         var records = snapshot.turnRecords ?? []
         if !showWorkspace {
             for index in records.indices {
-                records[index].workspacePresentation = nil
+                records[index].workspaceSnapshot = nil
             }
         }
         let session = AISession(

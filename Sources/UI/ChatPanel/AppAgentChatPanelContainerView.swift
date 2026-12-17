@@ -122,10 +122,10 @@ final class AppAgentChatPanelContainerView: UIView {
 
     /// model alpha 在动画开始时就变成终值；只有屏幕上确实消失才算结束连续阅读。
     var isVisuallyHidden: Bool {
-        if let presentation = layer.presentation() {
-            return presentation.opacity <= 0.01
+        if let animatedLayer = layer.presentation() {
+            return animatedLayer.opacity <= 0.01
         }
-        // 尚未提交首帧时 presentation 可能为空，不能把正在淡出的目标值当成已隐藏。
+        // 尚未提交首帧时 animatedLayer 可能为空，不能把正在淡出的目标值当成已隐藏。
         return alphaAnimator == nil && alpha <= 0.01
     }
 
@@ -169,7 +169,7 @@ final class AppAgentChatPanelContainerView: UIView {
             return
         }
 
-        // 新手势或新动画必须先接管 presentation 状态，避免视图跳回旧 model 值。
+        // 新手势或新动画必须先接管 animatedLayer 状态，避免视图跳回旧 model 值。
         stopAnimationsAtCurrentState()
 
         let frameChanged = !frame.isApproximatelyEqual(to: layout.containerFrame)
@@ -223,7 +223,7 @@ final class AppAgentChatPanelContainerView: UIView {
             duration = 0.30
         }
 
-        // 抬手后的展开/收起落位也使用 easeOut，并可从 presentation 状态无缝接管。
+        // 抬手后的展开/收起落位也使用 easeOut，并可从 animatedLayer 状态无缝接管。
         let animator = UIViewPropertyAnimator(duration: duration, curve: .easeOut) { [weak self] in
             self?.alpha = targetAlpha
         }
@@ -253,10 +253,10 @@ final class AppAgentChatPanelContainerView: UIView {
     }
 
     private func stopAnimationsAtCurrentState() {
-        let containerPresentationFrame = layer.presentation()?.frame
-        let contentPresentationFrame = contentView?.layer.presentation()?.frame
-        let presentationAlpha = layer.presentation().map { presentation in
-            CGFloat(presentation.opacity)
+        let animatedContainerFrame = layer.presentation()?.frame
+        let animatedContentFrame = contentView?.layer.presentation()?.frame
+        let animatedAlpha = layer.presentation().map { animatedLayer in
+            CGFloat(animatedLayer.opacity)
         }
 
         if let layoutAnimator {
@@ -271,14 +271,14 @@ final class AppAgentChatPanelContainerView: UIView {
         layer.removeAllAnimations()
         contentView?.layer.removeAllAnimations()
 
-        if let containerPresentationFrame {
-            frame = containerPresentationFrame
+        if let animatedContainerFrame {
+            frame = animatedContainerFrame
         }
-        if let contentPresentationFrame {
-            contentView?.frame = contentPresentationFrame
+        if let animatedContentFrame {
+            contentView?.frame = animatedContentFrame
         }
-        if let presentationAlpha {
-            alpha = presentationAlpha
+        if let animatedAlpha {
+            alpha = animatedAlpha
         }
     }
 }

@@ -126,7 +126,7 @@ struct HostTool: ToolProtocol {
         base.chatActionArguments(for: arguments, result: result)
     }
 
-    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
         base.chatAction(for: arguments)
     }
 

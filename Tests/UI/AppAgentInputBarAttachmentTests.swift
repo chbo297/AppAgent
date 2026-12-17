@@ -377,7 +377,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         coordinator.updateLayout(frame: bounds, safeAreaInsets: .zero, scale: 3)
         coordinator.present(animated: false, startHeight: 0)
-        coordinator.dismissAfterKeyboardPresentation()
+        coordinator.dismissAfterKeyboardShown()
         coordinator.present(animated: false, startHeight: 0)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(coordinator.avoidsInputBar)

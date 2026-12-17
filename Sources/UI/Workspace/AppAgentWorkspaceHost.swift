@@ -111,13 +111,6 @@ public final class AppAgentWorkspaceSlotChannel {
     let id = UUID().uuidString
     var receive: ((String, JSONValue, HostEvent?) -> Void)?
 
-    var estimateHalfTop: (() -> CGFloat?)?
-
-    /// 标准半屏面板的预计顶边（插槽坐标）。仅用于提前准备，实际位置以面板布局回执为准。
-    public var estimatedHalfSheetTop: CGFloat? {
-        estimateHalfTop?()
-    }
-
     public func emit(_ name: String, payload: JSONValue, modelEvent: HostEvent? = nil) {
         receive?(name, payload, modelEvent)
     }

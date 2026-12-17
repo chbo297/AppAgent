@@ -433,9 +433,9 @@ private final class AppAgentQuickActionRowView: UIView {
 }
 /// 一次长按选项会话。锚点和业务动作由调用方提供，锚点本身可以没有默认操作。
 @MainActor
-final class AppAgentQuickActionsPresentation {
+final class AppAgentQuickActionsMenu {
     private(set) weak var anchor: UIView?
-    private(set) var menu: AppAgentQuickActionsView?
+    private(set) var view: AppAgentQuickActionsView?
     private var onDismiss: (() -> Void)?
 
     func show(
@@ -450,7 +450,7 @@ final class AppAgentQuickActionsPresentation {
         panel.onHighlightChange = onHighlight
         panel.show(anchorFrame: anchor.convert(anchor.bounds, to: host), in: host, below: anchor, animated: animated)
         self.anchor = anchor
-        menu = panel
+        view = panel
         self.onDismiss = onDismiss
     }
 
@@ -461,14 +461,14 @@ final class AppAgentQuickActionsPresentation {
         switch event.phase {
         case .began:
             opening()
-            if menu != nil {
+            if view != nil {
                 Self.makeImpactGenerator(in: host).impactOccurred()
             }
         case .moved:
-            menu?.highlightItem(at: event.locationInHost)
+            view?.highlightItem(at: event.locationInHost)
         case .ended:
-            menu?.highlightItem(at: event.locationInHost)
-            let action = menu?.highlightedAction
+            view?.highlightItem(at: event.locationInHost)
+            let action = view?.highlightedAction
             let selectedAt = Date()
             dismiss(animated: true)
             action?.handler(selectedAt)
@@ -478,8 +478,8 @@ final class AppAgentQuickActionsPresentation {
     }
 
     func dismiss(animated: Bool = false) {
-        menu?.dismiss(animated: animated)
-        menu = nil
+        view?.dismiss(animated: animated)
+        view = nil
         anchor = nil
         let cleanup = onDismiss
         onDismiss = nil

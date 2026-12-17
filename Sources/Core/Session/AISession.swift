@@ -331,10 +331,10 @@ public final class AISession: @unchecked Sendable {
             if isHistoryReadOnly {
                 record.chatAction = nil
             }
-            if let snapshot = record.workspacePresentation,
+            if let snapshot = record.workspaceSnapshot,
                record.outcome != .answered || record.runID == nil || !snapshot.hasContent
                 || SessionWorkspaceLimits.violation(in: snapshot) != nil {
-                record.workspacePresentation = nil
+                record.workspaceSnapshot = nil
             }
             records[record.turnID] = record
         }
@@ -351,7 +351,7 @@ public final class AISession: @unchecked Sendable {
             restoredWorkspace.isShown = false
         }
         self._displayedWorkspace = TrackedLocked(wrappedValue: restoredWorkspace, isEqual: ==)
-        let restoredSelection = selectedRecord?.workspacePresentation == nil ? nil : selectedWorkspaceRunID
+        let restoredSelection = selectedRecord?.workspaceSnapshot == nil ? nil : selectedWorkspaceRunID
         self._selectedWorkspaceRunID = TrackedLocked(wrappedValue: restoredSelection, isEqual: ==)
         self._toolPolicy = Locked(wrappedValue: nil)
         self._decisionResponders = Locked(wrappedValue: .default)
@@ -744,10 +744,10 @@ public final class AISession: @unchecked Sendable {
             }
             if let draft = workspaceDraft, draft.runID == runID {
                 var result = draft.detached ?? draft.pending ?? displayedWorkspace
-                if outcome == .answered || outcome == .empty, draft.hasPresentation, result.hasContent {
+                if outcome == .answered || outcome == .empty, draft.hasWorkspaceContent, result.hasContent {
                     result.isShown = !draft.keepHidden
                     result.togglePosition = displayedWorkspace.togglePosition
-                    record.workspacePresentation = result
+                    record.workspaceSnapshot = result
                     displayedWorkspace = result
                     selectedWorkspaceRunID = runID
                     published = true

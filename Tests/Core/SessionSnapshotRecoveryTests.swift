@@ -113,7 +113,7 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         """
         try await withHistoryFile(messages: "", extra: extra) { _, session, storage, file in
             XCTAssertTrue(session.isHistoryReadOnly)
-            XCTAssertTrue(session.selectWorkspacePresentation(turnID: 1, runID: runID))
+            XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 1, runID: runID))
             XCTAssertEqual(session.workspace.h5.files["index.html"], "<p>Saved answer</p>")
             XCTAssertTrue(session.workspace.slots.isEmpty)
             try await Self.assertOriginalProtected(storage, session: session, at: file)

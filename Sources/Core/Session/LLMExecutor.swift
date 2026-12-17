@@ -1737,9 +1737,9 @@ public final class LLMExecutor: @unchecked Sendable {
                    case .toolCallCompleted(_, let output) = exec.event,
                    let tool = session.tool(named: call.name) {
                     if let replay = tool.chatActionArguments(for: arguments, result: output),
-                       let presentation = tool.chatAction(for: replay) {
+                       let actionContent = tool.chatAction(for: replay) {
                         journal.attachChatAction(ChatAction(toolName: call.name, arguments: replay,
-                                                            presentation: presentation))
+                                                            content: actionContent))
                     }
                     if calls.count == 1 {
                         singleOutput = output

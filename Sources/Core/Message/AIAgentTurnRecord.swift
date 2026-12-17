@@ -40,7 +40,14 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     @TaskLocal static var executingRunID: UUID?
 
     /// 本轮交付时的工作区内容，随历史保存。HTML 和宿主插槽共用相同的表示。
-    public var workspacePresentation: SessionWorkspace?
+    public var workspaceSnapshot: SessionWorkspace?
+
+    // 保持已保存会话的字段名，历史回答仍可恢复对应工作区。
+    private enum CodingKeys: String, CodingKey {
+        case workspaceSnapshot = "workspacePresentation"
+        case reminderIDs, chatAction, turnID, startedAt, endedAt, requestStartedAt
+        case stage, outcome, modelRef, roundCount, notices, runID
+    }
 
     /// Links to saved reminders, including after this chat is restored.
     public internal(set) var reminderIDs: [UUID]?
@@ -49,7 +56,7 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     var chatAction: ChatAction?
 
     public var offersWorkspace: Bool {
-        workspacePresentation != nil
+        workspaceSnapshot != nil
     }
 
     public var turnID: Int

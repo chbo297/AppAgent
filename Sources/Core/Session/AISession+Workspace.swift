@@ -27,7 +27,7 @@ struct WorkspaceTurnDraft {
     var previous: (content: SessionWorkspace, runID: UUID?)?
     var pending: SessionWorkspace?
     var detached: SessionWorkspace?
-    var hasPresentation = false
+    var hasWorkspaceContent = false
     var resultIsReady = false
     var keepHidden = false
 }
@@ -151,7 +151,7 @@ extension AISession {
                     if workspaceDraft?.mode == nil {
                         workspaceDraft?.mode = WorkspaceMode.current
                     }
-                    workspaceDraft?.hasPresentation = true
+                    workspaceDraft?.hasWorkspaceContent = true
 
                     if !detached && !pending {
                         if workspaceDraft?.previous == nil {
@@ -236,16 +236,16 @@ extension AISession {
               !Task.isCancelled, workspace.hasContent else {
             return false
         }
-        workspaceDraft?.hasPresentation = true
+        workspaceDraft?.hasWorkspaceContent = true
         return true
     }
 
     /// Fill the session window with this answer while preserving the user's visibility and dock position.
     @discardableResult
-    func selectWorkspacePresentation(turnID: Int, runID: UUID) -> Bool {
+    func selectWorkspaceSnapshot(turnID: Int, runID: UUID) -> Bool {
         workspaceLock.lock()
         guard let record = turnRecord(turnID: turnID), record.runID == runID, record.outcome == .answered,
-              var content = record.workspacePresentation, content.hasContent,
+              var content = record.workspaceSnapshot, content.hasContent,
               SessionWorkspaceLimits.violation(in: content) == nil else {
             workspaceLock.unlock()
             return false

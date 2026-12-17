@@ -249,7 +249,7 @@ struct AppAgentChatPanelContentLayout: Equatable {
         // 背景与 viewport 的高度**只由展示高度决定**，和面板自身高度无关：面板高度恒定，
         // 键盘抬起只让展示高度变小，多出来那一段留在可见区下方被裁掉。
         // compact 过渡区间内锚在 A 点（transitionStart）上，再由 compactProgress 插到 B 点。
-        let presentationSourceHeight = min(
+        let sourceHeightForAnimation = min(
             contentAreaFrame.height,
             max(0, max(normalizedDisplayHeight, transitionStart) - dragHandleAreaHeight)
         )
@@ -257,7 +257,7 @@ struct AppAgentChatPanelContentLayout: Equatable {
             x: 0,
             y: 0,
             width: contentAreaFrame.width,
-            height: presentationSourceHeight
+            height: sourceHeightForAnimation
         )
 
         // B 状态：最小展示高度下，背景和 viewport 与展开态 inputBar 的背景区域对齐。
@@ -269,18 +269,18 @@ struct AppAgentChatPanelContentLayout: Equatable {
             height: min(compactHeight, contentAreaFrame.height)
         )
 
-        let presentationFrame = Self.interpolate(
+        let animatedFrame = Self.interpolate(
             from: sourceFrame,
             to: compactFrame,
             progress: compactProgress
         )
-        backgroundFrame = presentationFrame
-        viewportFrame = presentationFrame
+        backgroundFrame = animatedFrame
+        viewportFrame = animatedFrame
 
         // viewport 缩小时通过负 origin 保持内容在 contentArea 坐标系中的原始位置和完整尺寸。
         contentFrame = CGRect(
-            x: -presentationFrame.minX,
-            y: -presentationFrame.minY,
+            x: -animatedFrame.minX,
+            y: -animatedFrame.minY,
             width: contentAreaFrame.width,
             height: contentAreaFrame.height
         )
@@ -303,7 +303,7 @@ struct AppAgentChatPanelContentLayout: Equatable {
 
         // 四角始终同半径，高于 A 点也不变直角：宿主预留底部高度时面板底边可能离开屏幕底部，
         // 直角会在拉起途中突然露出来。
-        let maximumRadius = max(0, min(presentationFrame.width, presentationFrame.height) / 2)
+        let maximumRadius = max(0, min(animatedFrame.width, animatedFrame.height) / 2)
         cornerRadius = min(
             maximumRadius,
             Self.interpolate(

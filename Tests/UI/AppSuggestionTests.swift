@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class AppSuggestionTests: XCTestCase {
-    func testPresentationAndTapInBothDisplayStates() async throws {
+    func testDisplayAndTapInBothDisplayStates() async throws {
         let agent = AIAgent(id: UUID().uuidString,
                             profile: .init(autoPersist: false, registerBuiltInTools: false),
                             providerCentral: ModelProviderCentral(), memoryStorage: InMemoryMemoryStorage(),

@@ -110,7 +110,7 @@ public enum ChatMessageAssembler {
 
             // 已经结束、却既没正文也没过程的一轮：按终局给一句占位，否则界面上是彻底的
             // 静默（模型回了空内容 / 说要调工具却没给调用 / 用户按了停止，都会长这样）。
-            if text.isEmpty, !hasAttachments, record?.workspacePresentation == nil, !isStreamingTurn {
+            if text.isEmpty, !hasAttachments, record?.workspaceSnapshot == nil, !isStreamingTurn {
                 text = placeholder(for: record?.outcome, hasActivity: !timeline.isEmpty) ?? text
             }
 

@@ -285,7 +285,7 @@ public final class AgentWorkspaceUI: NSObject {
     }
 
     private func hasVisibleSessionContent(sessionId: String) -> Bool {
-        guard UIApplication.shared.applicationState == .active, let binding = presentationBinding(sessionId: sessionId) else {
+        guard UIApplication.shared.applicationState == .active, let binding = workspaceBinding(sessionId: sessionId) else {
             return false
         }
         return binding.isChatPanelVisible || (binding.isWorkspaceVisible && isWorkspaceOnScreen)
@@ -370,7 +370,7 @@ public final class AgentWorkspaceUI: NSObject {
 
     /// 当前显示的 AgentUI 持有这个会话时返回绑定。App 暂时失活仍保留页面。
     /// 状态由对话界面统一给出（`AppAgentViewController.uiBinding`），这里不另记一份。
-    private func presentationBinding(sessionId: String) -> SessionUIBinding? {
+    private func workspaceBinding(sessionId: String) -> SessionUIBinding? {
         guard Self.active === self, let controller = chatViewController, controller.allowsUIUpdates,
               !sessionId.isEmpty, currentSession()?.id == sessionId else {
             return nil
@@ -526,13 +526,13 @@ public final class AgentWorkspaceUI: NSObject {
         }
         // 整套界面显示时，按当前会话的工作区状态对齐页面。
         let session = currentSession()
-        let presentation = session.flatMap {
-            presentationBinding(sessionId: $0.id)
+        let activeBinding = session.flatMap {
+            workspaceBinding(sessionId: $0.id)
         }
         if let request, (!request.isCurrent || Task.isCancelled) {
             return false
         }
-        guard let session, let presentation, presentation.isWorkspaceExpanded else {
+        guard let session, let activeBinding, activeBinding.isWorkspaceExpanded else {
             if toggleOrigin == nil, container?.currentChild != nil, let controller = chatViewController {
                 toggleOrigin = captureToggleOrigin(controller.chatPanelView.navigationBar.workspaceButton, in: controller.view)
             }
@@ -540,7 +540,7 @@ public final class AgentWorkspaceUI: NSObject {
             chatViewController?.setWorkspaceFocus(nil, animated: false)
             return false
         }
-        guard presentation.isReadyForUI, UIApplication.shared.applicationState == .active else {
+        guard activeBinding.isReadyForUI, UIApplication.shared.applicationState == .active else {
             if let mounted = container?.currentChild, mounted.belongs(to: session) {
                 mounted.suspendInteraction()
             } else {
@@ -572,7 +572,7 @@ public final class AgentWorkspaceUI: NSObject {
             container.hidePage()
             return false
         }
-        guard presentationBinding(sessionId: session.id)?.isWorkspaceVisible == true,
+        guard workspaceBinding(sessionId: session.id)?.isWorkspaceVisible == true,
               currentSession() === session, UIApplication.shared.applicationState == .active,
               binding.map({
                   $0.isCurrent && !Task.isCancelled
@@ -829,7 +829,7 @@ public final class AgentWorkspaceUI: NSObject {
         let destination: UIView?
         let floatingPage: AppAgentWorkspacePageVC?
         if !isTornDown, isEnabled, let session = currentSession(),
-           presentationBinding(sessionId: session.id) != nil, hasDisplayableContent(session.displayedWorkspace) {
+           workspaceBinding(sessionId: session.id) != nil, hasDisplayableContent(session.displayedWorkspace) {
             floatingPage = isWorkspaceOnScreen && page?.isBound(to: session) == true ? page : nil
             if let floatingPage {
                 destination = floatingPage.view
@@ -955,18 +955,18 @@ public final class AgentWorkspaceUI: NSObject {
     func buttonState(for message: ChatMessage) -> (enabled: Bool, selected: Bool) {
         guard let session = currentSession(), let turnID = message.turnID, let runID = message.workspaceRunID,
               isEnabled, let record = session.turnRecord(turnID: turnID), record.runID == runID,
-              let content = record.workspacePresentation, hasDisplayableContent(content) else {
+              let content = record.workspaceSnapshot, hasDisplayableContent(content) else {
             return (false, false)
         }
         let selected = session.selectedWorkspaceRunID == runID
         return (true, selected)
     }
 
-    func selectPresentation(for message: ChatMessage) {
+    func selectWorkspaceAnswer(for message: ChatMessage) {
         let state = buttonState(for: message)
         guard state.enabled, !state.selected, let session = currentSession(), hasVisibleSessionContent(session: session),
               let turnID = message.turnID, let runID = message.workspaceRunID,
-              session.selectWorkspacePresentation(turnID: turnID, runID: runID) else {
+              session.selectWorkspaceSnapshot(turnID: turnID, runID: runID) else {
             return
         }
         render()

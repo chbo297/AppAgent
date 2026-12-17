@@ -724,7 +724,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(host.makeCount, 0)
     }
 
-    func testMountedSlotSurvivesInactivityAndUnbindsWhenItsPresentationEnds() async throws {
+    func testMountedSlotSurvivesInactivityAndUnbindsWhenItsDisplayEnds() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Slot UI lifecycle requires an active UIKit application")
         }
@@ -1180,7 +1180,7 @@ final class AgentWorkspaceUITests: XCTestCase {
             subview as? WKWebView
         }.first)
         let webSize = web.bounds.size
-        let presentationHost = try XCTUnwrap(container.view.superview)
+        let workspaceHostView = try XCTUnwrap(container.view.superview)
         let expandedWorkspaceInputBottom = controller.inputBar.frame.maxY
         XCTAssertEqual(controller.effectiveHostReservedBottomHeight, 0)
         try await Task.sleep(for: .milliseconds(450))
@@ -1192,7 +1192,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertTrue(button.superview === expectedDock)
         XCTAssertEqual(controller.effectiveHostReservedBottomHeight, hostBottomLift)
         XCTAssertEqual(controller.inputBar.frame.maxY, expandedWorkspaceInputBottom - hostBottomLift, accuracy: 0.1)
-        let snapshot = try XCTUnwrap(presentationHost.subviews.first { view in
+        let snapshot = try XCTUnwrap(workspaceHostView.subviews.first { view in
             view.layer.mask?.animation(forKey: animationKey) != nil
         })
         let closingMask = try XCTUnwrap(snapshot.layer.mask as? CAShapeLayer)
@@ -1550,13 +1550,13 @@ final class AgentWorkspaceUITests: XCTestCase {
     }
 
     func testFullscreenRequestDoesNotCollapseReplacementSession() async throws {
-        final class SwitchOnPresentation: AppAgentUIDelegate {
-            var onPresentation: (() -> Void)?
+        final class SwitchOnWorkspaceShow: AppAgentUIDelegate {
+            var onWorkspaceShow: (() -> Void)?
 
             func appAgentUIStateDidChange(_ state: AppAgentUIState) {
                 if state.isWorkspaceExpanded {
-                    let callback = onPresentation
-                    onPresentation = nil
+                    let callback = onWorkspaceShow
+                    onWorkspaceShow = nil
                     callback?()
                 }
             }
@@ -1580,8 +1580,8 @@ final class AgentWorkspaceUITests: XCTestCase {
                 ui.hide()
                 ui.workspace.tearDown()
             }
-            let observer = SwitchOnPresentation()
-            observer.onPresentation = {
+            let observer = SwitchOnWorkspaceShow()
+            observer.onWorkspaceShow = {
                 do {
                     try ui.setSession(next)
                     if returnBeforeCommit {

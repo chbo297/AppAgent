@@ -140,7 +140,7 @@ final class AgentUITests: XCTestCase {
         target.sceneActivationState = .background
         func submit(_ value: String) -> Task<String?, Never> {
             let action = ChatAction(toolName: "product_show", arguments: ["value": .string(value)],
-                                    presentation: .init(title: value))
+                                    content: .init(title: value))
             return Task { await LLMExecutor.performChatAction(action, session: session) }
         }
         let first = submit("first")
@@ -439,7 +439,7 @@ final class AgentUITests: XCTestCase {
         gate.expectedOrigin = .host(namespace: "product")
         defer { gate.preflight = nil }
         let action = ChatAction(toolName: "product_open_entry", arguments: ["entryKey": .string("profile")],
-                                presentation: .init(title: "Open profile"))
+                                content: .init(title: "Open profile"))
         let reopening = Task { await LLMExecutor.performChatAction(action, session: session) }
         defer {
             reopening.cancel()
@@ -1064,7 +1064,9 @@ private final class HostUIProbe: SessionUIBoundTool {
     @MainActor private(set) var scenes: [String?] = []
 
     func usesSessionUI(arguments: [String: JSONValue]) -> Bool { true }
-    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? { .init(title: name) }
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
+        .init(title: name)
+    }
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let value = arguments["value"]?.stringValue ?? ""
@@ -1131,7 +1133,7 @@ private final class SuspendedEntryProvider: AppEntryOpeningProvider {
 
     func availableEntries() async -> [AppEntry] { [] }
 
-    nonisolated func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation? {
+    nonisolated func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionContent? {
         .init(title: entryKey)
     }
 

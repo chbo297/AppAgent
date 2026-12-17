@@ -9,6 +9,9 @@ iOS/macOS AIAgent SDK，为应用提供嵌入式 AI AIAgent 能力。Core 零第
 > `Sources/Core/HostCapability/` 放的是宿主能力的**协议 + 默认实现 + 装配**（运行时内省 / 热修复 / 网页内省），
 > 通用；`Sources/Core/Model/EndpointProviderFactory.swift` 按端点参数造 Provider，也不绑定任何宿主配置类型。
 
+- 项目自定义文件名、类型、方法、属性和变量名避免使用 `Presentation`（含小写及复合命名），以免和 UIKit 转场、Core Animation 等系统接口混淆。按职责选用 `DisplayState`、`Layout`、`Menu`、`Content`、`Snapshot` 等具体名称。系统 API、协议要求的签名和已有外部数据字段保持原名。
+- Swift 文件仅扩展已有类型时，优先用 `类型名+职责.swift`。界面操作按实际行为用 `present`、`show`、`open` 或 `dismiss`。仅在确实负责启动时使用 `Launcher`，仅在独立协调多个对象或流程时使用 `Coordinator`。
+
 ## 通用设计与宿主扩展
 
 跨宿主适用的行为由 SDK 定义。结果呈现按内容结构和用户指定的格式决定，复杂规划、多项建议和分组对比默认使用 Workspace，具体契约见 `docs/Workspace.md`。

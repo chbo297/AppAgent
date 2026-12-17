@@ -145,10 +145,10 @@ public struct SessionSnapshot: Sendable, Codable {
         }
         let unreadableWorkspace = container.contains(.workspace) && (try? container.decodeNil(forKey: .workspace)) == false
             && (decodedWorkspace.map(lostWorkspaceData) ?? true)
-        let unreadablePresentation = decodedRecords?.contains { entry in
-            entry.value?.workspacePresentation.map(lostWorkspaceData) ?? false
+        let unreadableSnapshot = decodedRecords?.contains { entry in
+            entry.value?.workspaceSnapshot.map(lostWorkspaceData) ?? false
         } ?? false
-        let recoveredWorkspace = unreadableWorkspace || unreadablePresentation
+        let recoveredWorkspace = unreadableWorkspace || unreadableSnapshot
         self.isHistoryReadOnly = unreadableHistory || recoveredWorkspace
         self.allowsWorkspacePreview = !unreadableHistory && recoveredWorkspace
     }

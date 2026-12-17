@@ -1533,7 +1533,7 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
         XCTAssertEqual(collapseRequestCount, 1)
     }
 
-    func testSessionSidebarUsesHalfWidthAndSupportsImmediatePresentation() {
+    func testSessionSidebarUsesHalfWidthAndSupportsImmediateDisplay() {
         let sidebar = AppAgentSessionSidebarView(frame: bounds)
         let item = AppAgentSessionSidebarItem(
             sessionID: nil,

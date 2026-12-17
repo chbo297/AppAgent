@@ -303,8 +303,8 @@ public final class ChatMessageCell: UITableViewCell {
             for card in fileCards.arrangedSubviews {
                 card.removeFromSuperview()
             }
-            if let presentation = shownAction?.presentation {
-                let button = makeActionButton(presentation)
+            if let actionContent = shownAction?.content {
+                let button = makeActionButton(actionContent)
                 actionButton = button
                 fileCards.addArrangedSubview(button)
             }
@@ -334,10 +334,10 @@ public final class ChatMessageCell: UITableViewCell {
         bubbleRow.isHidden = hideEmptyStreamingBubble || (hasMedia && message.text.isEmpty)
     }
 
-    private func makeActionButton(_ presentation: ChatActionPresentation) -> UIButton {
+    private func makeActionButton(_ actionContent: ChatActionContent) -> UIButton {
         let button = UIButton(type: .system)
-        let subtitle = presentation.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let thumbnail = presentation.imageAsset.flatMap { asset in
+        let subtitle = actionContent.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thumbnail = actionContent.imageAsset.flatMap { asset in
             UIImage(named: asset)?.preparingThumbnail(of: CGSize(width: 44, height: 44))
         }
         let isLink = (subtitle ?? "").isEmpty && thumbnail == nil
@@ -356,7 +356,7 @@ public final class ChatMessageCell: UITableViewCell {
             }
             style.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption2)
         }
-        style.title = presentation.title
+        style.title = actionContent.title
         style.subtitle = isLink ? nil : subtitle
         style.titleAlignment = .leading
         style.titlePadding = 3
@@ -381,7 +381,7 @@ public final class ChatMessageCell: UITableViewCell {
             return
         }
         button.isEnabled = available
-        button.configuration?.title = available ? shownAction.presentation.title : "此入口已不可用"
+        button.configuration?.title = available ? shownAction.content.title : "此入口已不可用"
     }
 
     /// agent 的回复按 markdown 渲染；用户自己的话保持原样，不做任何解释。

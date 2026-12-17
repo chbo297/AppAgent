@@ -144,7 +144,7 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         host.addSubview(bar)
         bar.addSubview(button)
 
-        let presentation = AppAgentQuickActionsPresentation()
+        let menuController = AppAgentQuickActionsMenu()
         var selections = 0
         let option = AppAgentQuickAction(title: "选项", imageProvider: {
             UIImage(systemName: "tag")
@@ -153,18 +153,18 @@ final class AppAgentQuickActionsLayoutTests: XCTestCase {
         })
         let anchor = button.convert(button.bounds, to: host)
         func show() {
-            presentation.show(from: button, in: host, anchorAction: nil, options: [option], animated: false)
+            menuController.show(from: button, in: host, anchorAction: nil, options: [option], animated: false)
         }
         show()
-        XCTAssertNil(presentation.menu?.highlightedAction)
-        presentation.handle(.init(phase: .ended, locationInHost: anchor.center), from: button, in: host, opening: show)
+        XCTAssertNil(menuController.view?.highlightedAction)
+        menuController.handle(.init(phase: .ended, locationInHost: anchor.center), from: button, in: host, opening: show)
         XCTAssertEqual(selections, 0)
 
         show()
-        let layout = try XCTUnwrap(presentation.menu?.layout)
+        let layout = try XCTUnwrap(menuController.view?.layout)
         let row = layout.rowFrame(at: 1)
         let location = CGPoint(x: layout.cardFrame.midX, y: layout.cardFrame.minY + row.midY)
-        presentation.handle(.init(phase: .ended, locationInHost: location), from: button, in: host, opening: show)
+        menuController.handle(.init(phase: .ended, locationInHost: location), from: button, in: host, opening: show)
         XCTAssertEqual(selections, 1)
     }
 

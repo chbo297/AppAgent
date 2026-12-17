@@ -94,7 +94,7 @@ final class ToolFactoryReuseTests: XCTestCase {
         XCTAssertNotEqual(fallbackTool.id, custom.id)
         XCTAssertEqual(factory.created, 1)
 
-        let action = ChatAction(toolName: custom.name, arguments: [:], presentation: .init(title: "Probe"))
+        let action = ChatAction(toolName: custom.name, arguments: [:], content: .init(title: "Probe"))
         XCTAssertTrue(action.isAvailable(in: session))
         let replay = await LLMExecutor.performChatAction(action, session: session)
         XCTAssertEqual(replay, "此入口已不可用")
@@ -122,7 +122,7 @@ private struct ProbeTool: ToolProtocol {
         .text(id.uuidString)
     }
 
-    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
         .init(title: "Probe")
     }
 }

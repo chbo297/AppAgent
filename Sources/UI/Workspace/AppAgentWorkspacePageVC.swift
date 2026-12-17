@@ -579,23 +579,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 slotChannel?.receive = nil
                 let channel = AppAgentWorkspaceSlotChannel()
                 slotChannel = channel
-                channel.estimateHalfTop = { [weak self, weak channel] in
-                    guard let self, let channel, self.slotChannel === channel, self.isWorkspaceActive,
-                          let webView = self.webView, webView.window != nil, let state = self.overlayState,
-                          webView.bounds.size == self.slotView?.view.bounds.size else {
-                        return nil
-                    }
-                    // 对应 viewportDetents 的 half。标题实测高度仍由网页决定。
-                    let insets = self.view.safeAreaInsets
-                    var bottom = webView.bounds.height - insets.bottom
-                    if !state.isInputBarCollapsed, let bar = state.frame(of: .inputBar) {
-                        let rect = webView.convert(bar, from: webView.window).intersection(webView.bounds)
-                        if !rect.isEmpty {
-                            bottom = min(bottom, rect.minY)
-                        }
-                    }
-                    return (insets.top + bottom) / 2
-                }
                 channel.receive = { [weak self] event, payload, modelEvent in
                     self?.publishSlotEvent(event, payload: payload, modelEvent: modelEvent)
                 }

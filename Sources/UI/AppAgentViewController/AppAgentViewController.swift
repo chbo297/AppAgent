@@ -416,9 +416,9 @@ class AppAgentViewController: UIViewController {
     var expandedResizeWouldCollapseAtZeroVelocity: Bool?
     var collapsedMoveTracking: AppAgentCollapsedInputBarMoveTracking?
     /// 长按小球呼出的快捷操作；只在那次长按期间存在。
-    let quickActionsPresentation = AppAgentQuickActionsPresentation()
+    let quickActionsMenu = AppAgentQuickActionsMenu()
     var quickActionsView: AppAgentQuickActionsView? {
-        quickActionsPresentation.menu
+        quickActionsMenu.view
     }
     var storedExpandedInputBarWidth: CGFloat?
     var storedCollapsedInputBarPlacement: CGPoint?

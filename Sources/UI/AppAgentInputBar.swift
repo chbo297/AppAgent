@@ -717,13 +717,15 @@ public final class AppAgentInputBar: UIView {
     /// 停止进行中的 frame 动画，并把 presentation frame 同步回真实 frame，避免交互接管时跳变。
     private func stopFrameAnimationAtCurrentFrame() {
         guard let animator = frameAnimator else { return }
-        let presentationFrame = layer.presentation()?.frame
+        let animatedFrame = layer.presentation()?.frame
         frameAnimator = nil
         animator.stopAnimation(true)
         layer.removeAllAnimations()
 
-        guard let presentationFrame else { return }
-        frame = presentationFrame
+        guard let animatedFrame else {
+            return
+        }
+        frame = animatedFrame
         setNeedsLayout()
         layoutIfNeeded()
     }

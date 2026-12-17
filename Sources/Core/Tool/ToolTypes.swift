@@ -169,7 +169,7 @@ public enum Tool {
 
 /// The host opts a specific tool invocation into the chat transcript. A subtitle or
 /// thumbnail selects the summary card, otherwise the UI presents a compact action.
-public struct ChatActionPresentation: Codable, Sendable, Equatable {
+public struct ChatActionContent: Codable, Sendable, Equatable {
     public let title: String
     public let subtitle: String?
     /// Optional thumbnail in the host application's asset catalog.
@@ -186,9 +186,14 @@ public struct ChatActionPresentation: Codable, Sendable, Equatable {
 struct ChatAction: Codable, Sendable, Equatable {
     let toolName: String
     let arguments: [String: JSONValue]
-    let presentation: ChatActionPresentation
+    let content: ChatActionContent
 
-    func currentPresentation(in session: AISession) -> ChatActionPresentation? {
+    private enum CodingKeys: String, CodingKey {
+        case toolName, arguments
+        case content = "presentation"
+    }
+
+    func currentContent(in session: AISession) -> ChatActionContent? {
         guard let tool = session.tool(named: toolName), tool.enabled else {
             return nil
         }
@@ -196,7 +201,7 @@ struct ChatAction: Codable, Sendable, Equatable {
     }
 
     func isAvailable(in session: AISession) -> Bool {
-        currentPresentation(in: session) != nil
+        currentContent(in: session) != nil
     }
 }
 
@@ -241,10 +246,10 @@ public protocol ToolProtocol: Sendable {
     /// switch threads for it. Keep heavy synchronous work off the main actor.
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output
 
-    /// Return a presentation only for calls a user can deliberately repeat. The
+    /// Return button content only for calls a user can deliberately repeat. The
     /// executor saves the last eligible successful call of a turn and checks this
     /// declaration again on tap. Implementations must be pure.
-    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation?
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent?
 
     /// Choose the arguments for a manual replay from the actual tool output.
     /// Return nil when the result is intermediate, or pin a target selected during execution.
@@ -362,7 +367,7 @@ extension ToolProtocol {
         return Tool.Schema(properties: fields, required: schema.required)
     }
 
-    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
         nil
     }
 

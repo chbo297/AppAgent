@@ -997,7 +997,7 @@ final class AppAgentChatScrollTrace {
         let frame: CGRect
         let inset: UIEdgeInsets
         let adjustedInset: UIEdgeInsets
-        let presentationBounds: CGRect?
+        let animatedBounds: CGRect?
         let tracking: Bool
         let dragging: Bool
         let decelerating: Bool
@@ -1015,7 +1015,7 @@ final class AppAgentChatScrollTrace {
             frame = scrollView.frame
             inset = scrollView.contentInset
             adjustedInset = scrollView.adjustedContentInset
-            presentationBounds = scrollView.layer.presentation()?.bounds
+            animatedBounds = scrollView.layer.presentation()?.bounds
             tracking = scrollView.isTracking
             dragging = scrollView.isDragging
             decelerating = scrollView.isDecelerating
@@ -1026,7 +1026,7 @@ final class AppAgentChatScrollTrace {
             "y=\(offset.y) maxY=\(maximumY) strictGap=\(strictGap) contentGap=\(contentGap)"
                 + " size=\(contentSize) bounds=\(bounds) frame=\(frame)"
                 + " insetTB=\(inset.top),\(inset.bottom) adjustedTB=\(adjustedInset.top),\(adjustedInset.bottom)"
-                + " presentationBounds=\(String(describing: presentationBounds))"
+                + " animatedBounds=\(String(describing: animatedBounds))"
                 + " tracking=\(tracking) dragging=\(dragging) decel=\(decelerating) pan=\(panState)"
         }
     }

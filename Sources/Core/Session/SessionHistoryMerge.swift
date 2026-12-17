@@ -95,7 +95,7 @@ enum SessionHistoryMerge {
                 }
                 var copy = record
                 copy.turnID = mapTurn(record.turnID)
-                if copy.workspacePresentation != nil {
+                if copy.workspaceSnapshot != nil {
                     // A merge may include both an original session and a previous copy of it.
                     copy.runID = UUID()
                 }

@@ -149,8 +149,6 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 
 ### 插槽和避让
 
-已知首屏使用标准半屏面板时，原生插槽可通过当前绑定的 `AppAgentWorkspaceSlotChannel.estimatedHalfSheetTop` 取得预计顶边。未激活、缺少布局数据或通道已解绑时返回 `nil`。估算只考虑安全区和输入栏，不包含网页标题实测高度。插槽可据此在后台准备内容，展示和保存交互状态仍以 `workspaceSheetDidChange` 的实际位置为准。
-
 预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。默认面板悬浮并避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>骑行路线</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
 
 宿主可通过 `workspacePNG(named:)` 提供命名的运行时图片，在插槽或宿主说明里声明可用名称。页面在 `img` 上使用 `app-host-image://asset/<name>`，加载失败时显示页面的占位图。预览和已保存页面按当前账号解析，图片读取独立于页面按钮的调用通道。

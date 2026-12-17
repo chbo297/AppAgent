@@ -15,7 +15,7 @@ extension AppAgentViewController {
     /// 两个入口共用手势阶段、菜单展示及松手选中。
     func handleQuickActionsGesture(_ event: AppAgentInputBarQuickActionsGestureEvent, source: QuickActionsSource = .inputBar) {
         let anchor = source == .inputBar ? inputBar.menuButton : chatPanelView.navigationBar.collapseButton
-        quickActionsPresentation.handle(event, from: anchor, in: view) {
+        quickActionsMenu.handle(event, from: anchor, in: view) {
             showQuickActions(animated: true, source: source)
         }
     }
@@ -93,7 +93,7 @@ extension AppAgentViewController {
                 })
             ]
         }
-        quickActionsPresentation.show(
+        quickActionsMenu.show(
             from: anchor, in: view, anchorAction: actions.first, options: Array(actions.dropFirst()), animated: animated,
             onHighlight: { [weak self] index in
                 if source == .inputBar {
@@ -108,7 +108,7 @@ extension AppAgentViewController {
     }
 
     func dismissQuickActions(animated: Bool = false) {
-        quickActionsPresentation.dismiss(animated: animated)
+        quickActionsMenu.dismiss(animated: animated)
     }
 
     func cancelQuickActionsPress() {
@@ -119,7 +119,7 @@ extension AppAgentViewController {
 
     func cancelChatPanelQuickActionsIfAnchorMoved() {
         let button = chatPanelView.navigationBar.collapseButton
-        guard quickActionsPresentation.anchor === button, let layout = quickActionsView?.layout else {
+        guard quickActionsMenu.anchor === button, let layout = quickActionsView?.layout else {
             return
         }
         if !layout.anchorFrame.isApproximatelyEqual(to: button.convert(button.bounds, to: view)) {
@@ -128,7 +128,7 @@ extension AppAgentViewController {
     }
 
     func makeQuickActionsHapticGenerator() -> UIImpactFeedbackGenerator {
-        AppAgentQuickActionsPresentation.makeImpactGenerator(in: view)
+        AppAgentQuickActionsMenu.makeImpactGenerator(in: view)
     }
 
     #if DEBUG

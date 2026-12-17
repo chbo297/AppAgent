@@ -19,7 +19,7 @@ public protocol AppEntryOpeningProvider: Sendable {
     func availableEntries() async -> [AppEntry]
 
     /// Opt individual entries and parameter combinations into manual reopening.
-    func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation?
+    func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionContent?
 
     /// Prepare an entry for the originating session. Asynchronous work may update that session's data.
     /// Put all UI changes in the returned closure. The SDK may discard it if the session switched
@@ -49,7 +49,7 @@ extension AppEntryOpeningProvider {
         try await prepareEntry(entryKey: entryKey, parameters: parameters, session: session)
     }
 
-    public func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionPresentation? {
+    public func chatAction(for entryKey: String, parameters: [String: JSONValue]) -> ChatActionContent? {
         nil
     }
 }

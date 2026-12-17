@@ -54,7 +54,7 @@ final class ChatMessageHeightCache {
         let suppressResolvedActivity: Bool
         let activity: AppAgentActivityTimeline?
         /// 附件行有无、张数决定用户气泡上方多出的那一排缩略图。
-        let action: ChatActionPresentation?
+        let action: ChatActionContent?
         let reminders: [UUID]
         let files: [UUID]
         let attachmentIDs: [String]
@@ -67,7 +67,7 @@ final class ChatMessageHeightCache {
             isActivityExpanded = message.isActivityExpanded
             suppressResolvedActivity = message.suppressResolvedActivity
             activity = message.activity
-            action = message.chatAction?.presentation
+            action = message.chatAction?.content
             reminders = message.reminderIDs
             files = message.files.map(\.id)
             attachmentIDs = message.attachments.map(\.id)

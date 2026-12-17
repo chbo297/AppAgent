@@ -124,7 +124,7 @@ final class ToolExecutionGateTests: XCTestCase {
         let tool = GateTool()
         let (agent, session, _) = await Self.makeSession(tool: tool, gate: GateProbe(), arguments: ["op": .string("read")])
         await Self.run(session, text: "open")
-        XCTAssertEqual(session.turnRecords[1]?.chatAction?.presentation.title, "Repeat")
+        XCTAssertEqual(session.turnRecords[1]?.chatAction?.content.title, "Repeat")
         tool.actionTitle = "Open"
         let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
         ui.show()
@@ -408,8 +408,8 @@ private final class GateTool: ToolProtocol, @unchecked Sendable {
         return replay
     }
 
-    func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
-        ChatActionPresentation(title: actionTitle)
+    func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
+        ChatActionContent(title: actionTitle)
     }
 
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {

@@ -45,7 +45,7 @@ public struct AppOpenEntryTool: ToolProtocol, SessionUIBoundTool {
         self.bindingOverride = captureBinding
     }
 
-    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionPresentation? {
+    public func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent? {
         guard let key = arguments["entryKey"]?.stringValue, !key.isEmpty else {
             return nil
         }

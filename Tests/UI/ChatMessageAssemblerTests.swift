@@ -72,7 +72,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
     func testRestoredReplyKeepsItsActionAndCellReuseDoesNotTriggerIt() throws {
         let input = [user("附近美食", turn: 1)]
         let action = ChatAction(toolName: "host_search", arguments: ["query": .string("美食")],
-                                presentation: ChatActionPresentation(title: "再次搜索", subtitle: "美食"))
+                                content: ChatActionContent(title: "再次搜索", subtitle: "美食"))
         var turn = record(turn: 1, stage: .finished, outcome: .empty)
         turn.chatAction = action
         let reply = try XCTUnwrap(ChatMessageAssembler.assemble(input, turnRecords: records([turn])).last)
@@ -113,7 +113,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
         reply.workspaceRunID = nil
         for subtitle: String? in [nil, "详情"] {
             reply.chatAction = ChatAction(toolName: "open", arguments: [:],
-                                          presentation: ChatActionPresentation(title: "查看", subtitle: subtitle))
+                                          content: ChatActionContent(title: "查看", subtitle: subtitle))
             cell.configure(with: reply)
             cell.layoutIfNeeded()
             let button = try XCTUnwrap(cell.actionButton)

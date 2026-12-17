@@ -19,7 +19,7 @@ final class AppAgentSessionSidebarView: UIView {
     let sessionListView = AppAgentSessionListView()
 
     private static let widthRatio: CGFloat = 0.5
-    private static let presentationDuration: TimeInterval = 0.24
+    private static let showDuration: TimeInterval = 0.24
     private static let dismissalDuration: TimeInterval = 0.20
 
     private let backdropControl = UIControl()
@@ -82,7 +82,7 @@ final class AppAgentSessionSidebarView: UIView {
             return
         }
 
-        let duration = presented ? Self.presentationDuration : Self.dismissalDuration
+        let duration = presented ? Self.showDuration : Self.dismissalDuration
         let curve: UIView.AnimationCurve = presented ? .easeOut : .easeIn
         let animator = UIViewPropertyAnimator(duration: duration, curve: curve, animations: applyFinalState)
         let identifier = ObjectIdentifier(animator)
@@ -132,8 +132,10 @@ final class AppAgentSessionSidebarView: UIView {
     }
 
     private func stopVisibilityAnimationAtCurrentState() {
-        let presentationFrame = sessionListView.layer.presentation()?.frame
-        let presentationBackdropAlpha = backdropControl.layer.presentation().map { CGFloat($0.opacity) }
+        let animatedFrame = sessionListView.layer.presentation()?.frame
+        let animatedBackdropAlpha = backdropControl.layer.presentation().map { layer in
+            CGFloat(layer.opacity)
+        }
 
         if let visibilityAnimator {
             self.visibilityAnimator = nil
@@ -142,11 +144,11 @@ final class AppAgentSessionSidebarView: UIView {
         sessionListView.layer.removeAllAnimations()
         backdropControl.layer.removeAllAnimations()
 
-        if let presentationFrame {
-            sessionListView.frame = presentationFrame
+        if let animatedFrame {
+            sessionListView.frame = animatedFrame
         }
-        if let presentationBackdropAlpha {
-            backdropControl.alpha = presentationBackdropAlpha
+        if let animatedBackdropAlpha {
+            backdropControl.alpha = animatedBackdropAlpha
         }
     }
 

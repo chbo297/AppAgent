@@ -311,7 +311,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             return .json(.object(result))
         }
         var previewError: String?
-        var deliversPresentation = false
+        var offersWorkspace = false
         if op != "read" {
             // 重配与工具表刷新之间的短窗口也只读所属 agent 的元数据，不查询 UI。
             let configured = session.agentMask?.agent?.workspaceToolOverride ?? self
@@ -324,7 +324,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                     session.setWorkspaceVisibilityPreference(op == "show")
                 }
                 if ["show", "write", "edit", "set_state"].contains(op), updated.hasContent {
-                    deliversPresentation = session.offerWorkspaceForCurrentTurn()
+                    offersWorkspace = session.offerWorkspaceForCurrentTurn()
                 }
                 if revealLayout {
                     // 写入成功与前台切换是两个结果；后台会话保留已提交的文件。
@@ -336,7 +336,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                     let binding = session.uiBinding
                     let onScreen = session.isEditingDisplayedWorkspace && binding?.isWorkspaceVisible == true
                     let receipt = Self.overview(revealLayout ? session.workspace : updated, onScreen: onScreen,
-                                                chatExpanded: binding?.isChatPanelExpanded, deliversPresentation: deliversPresentation,
+                                                chatExpanded: binding?.isChatPanelExpanded, offersWorkspace: offersWorkspace,
                                                 previewError: previewError, compact: op == "edit" || op == "write")
                     guard let steps = arguments["steps"]?.arrayValue, var fields = receipt.objectValue else {
                         return .json(receipt)
@@ -364,7 +364,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             session.isEditingDisplayedWorkspace ? Self.liveReporter?(session) : nil
         }
         return .json(Self.overview(session.workspace, onScreen: live != nil,
-                                   chatExpanded: session.uiBinding?.isChatPanelExpanded, deliversPresentation: deliversPresentation,
+                                   chatExpanded: session.uiBinding?.isChatPanelExpanded, offersWorkspace: offersWorkspace,
                                    previewError: previewError, live: live))
     }
 
@@ -521,7 +521,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
 
     /// 给模型的概览：文件只列路径和大小，插槽状态只列 key（宿主的数据，由宿主工具读）。
     private static func overview(_ workspace: SessionWorkspace, onScreen: Bool, chatExpanded: Bool?,
-                                 deliversPresentation: Bool,
+                                 offersWorkspace: Bool,
                                  previewError: String? = nil, live: JSONValue? = nil, compact: Bool = false) -> JSONValue {
         let files = workspace.h5.files.keys.sorted().map { path in
             JSONValue.object([
@@ -558,7 +558,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         if let previewError {
             result["previewError"] = .string(previewError)
         }
-        if deliversPresentation {
+        if offersWorkspace {
             result["reply"] = .string("Your completed answer will have a button to select its Workspace content. "
                 + "When the result is ready, give the conclusion and its main reason in chat.")
         }

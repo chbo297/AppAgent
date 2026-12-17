@@ -87,14 +87,14 @@ extension AppReminderStore {
         })
     }
 
-    public static func ownsNotification(_ identifier: String) -> Bool {
+    public nonisolated static func ownsNotification(_ identifier: String) -> Bool {
         identifier.hasPrefix(AppReminderNotifications.prefix)
     }
 }
 
 @MainActor
 private struct AppReminderNotifications: AppReminderScheduler {
-    static let prefix = "appagent.reminder."
+    nonisolated static let prefix = "appagent.reminder."
     static func identifier(_ plan: AppReminderPlan, _ index: Int) -> String {
         "\(prefix)\(plan.id.uuidString).\(plan.revision.uuidString).\(index)"
     }

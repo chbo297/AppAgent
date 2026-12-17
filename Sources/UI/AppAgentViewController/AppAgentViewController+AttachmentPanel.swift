@@ -72,14 +72,14 @@ extension AppAgentViewController {
     func beginAttachmentPanelKeyboardHandoff() {
         let handoff = UUID()
         attachmentPanelKeyboardHandoff = handoff
-        if keyboardObserver?.presentation == .shown {
+        if keyboardObserver?.visibility == .shown {
             finishAttachmentPanelKeyboardHandoff()
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.attachmentPanelKeyboardHandoffTimeout) { [weak self] in
             // 外接键盘可能没有系统键盘展示通知。已开始的软键盘动画始终等 didShow。
             guard let self, self.attachmentPanelKeyboardHandoff == handoff,
-                  self.keyboardObserver?.presentation == .hidden, self.observedKeyboardHeight == 0 else {
+                  self.keyboardObserver?.visibility == .hidden, self.observedKeyboardHeight == 0 else {
                 return
             }
             self.finishAttachmentPanelKeyboardHandoff()
@@ -182,7 +182,7 @@ extension AppAgentViewController {
             return
         }
         attachmentPanelKeyboardHandoff = nil
-        attachmentPanelCoordinator.dismissAfterKeyboardPresentation()
+        attachmentPanelCoordinator.dismissAfterKeyboardShown()
         layoutInputBar(reason: .keyboard)
     }
 }

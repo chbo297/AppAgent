@@ -7,7 +7,7 @@ import BOUIKit
 /// 只覆盖最新回复高度的核心链路：初始留白怎么来、什么时候只增不减、什么时候恢复实际高度。
 /// 观感级细节（具体 offset、具体档位时序）不在这里锁，靠 demo 与自检验。
 @MainActor
-final class AppAgentReplyPresentationTests: XCTestCase {
+final class AppAgentReplyHeightTests: XCTestCase {
     private let longText = String(repeating: "增长中的回复正文。\n\n", count: 40)
     private let expectedCoordinatorLatestReplyInitialHeight: CGFloat = max(
         44,
@@ -31,7 +31,7 @@ final class AppAgentReplyPresentationTests: XCTestCase {
         }
     }
 
-    func testTerminalKeepsAllocationUntilNewPresentationThenNeverReallocates() {
+    func testTerminalKeepsAllocationUntilNewDisplayThenNeverReallocates() {
         for status in [ChatMessage.Status.complete, .error] {
             let list = makeList()
             let reply = ChatMessage(role: .assistant, text: longText, status: .streaming)
@@ -63,7 +63,7 @@ final class AppAgentReplyPresentationTests: XCTestCase {
         }
     }
 
-    func testNewPresentationDoesNotShrinkRunningReply() {
+    func testNewDisplayDoesNotShrinkRunningReply() {
         let list = makeList()
         let reply = ChatMessage(role: .assistant, text: longText, status: .streaming)
         list.setMessages([reply])

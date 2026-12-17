@@ -258,7 +258,7 @@ final class AppAgentChatPanelCoordinator: NSObject {
         trace.observe("panel.presentation", on: listScrollView, source: source,
                       force: syncMode == .tracking,
                       details: "displayHeight=\(displayHeight)") {
-            updatePanelPresentation(at: displayHeight)
+            updatePanelLayout(at: displayHeight)
         }
         onDisplayHeightChanged?()
 
@@ -331,7 +331,7 @@ final class AppAgentChatPanelCoordinator: NSObject {
         onDetentSettled?(displayDetent)
     }
 
-    private func updatePanelPresentation(at displayHeight: CGFloat) {
+    private func updatePanelLayout(at displayHeight: CGFloat) {
         guard let geometry, displayHeight > 0 else { return }
         panelView.updateDisplayHeight(
             displayHeight,

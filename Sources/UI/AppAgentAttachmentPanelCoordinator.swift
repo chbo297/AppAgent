@@ -11,7 +11,7 @@
 //  没有相册读取权限时，最高档就是固定行加底部安全区，仍可下拉收起。
 //  高于默认高度时面板内部换布局（列表上移、标题栏露出、固定行淡出），见 `AppAgentAttachmentPanelView.setHeaderReveal`。
 //  收起时面板底色不透明，靠近收起档只淡出里面的内容，停在收起档才把面板移除。
-//  切回键盘是另一条路：整块面板（含底色）在键盘完全展开后淡出，见 `dismissAfterKeyboardPresentation`。
+//  切回键盘是另一条路：整块面板（含底色）在键盘完全展开后淡出，见 `dismissAfterKeyboardShown`。
 //
 
 #if canImport(UIKit)
@@ -322,7 +322,7 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
     }
 
     /// 键盘展开后，面板留在原位独立淡出，结束时再归零展示高度。
-    func dismissAfterKeyboardPresentation() {
+    func dismissAfterKeyboardShown() {
         guard avoidsInputBar else {
             return
         }

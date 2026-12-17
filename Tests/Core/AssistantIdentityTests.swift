@@ -216,7 +216,7 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertFalse(SystemPrompt.joinedText(filtered).contains("# Using your tools"))
     }
 
-    func testPlanningAndPresentationGuidanceFollowSessionToolAvailability() async throws {
+    func testPlanningAndDisplayGuidanceFollowSessionToolAvailability() async throws {
         let tools = ToolCentral()
         await tools.register(ClarifyTool())
         await tools.register(AppAgentWorkspaceTool())
@@ -226,29 +226,29 @@ final class AssistantIdentityTests: XCTestCase {
         )
         let session = await agent.createSession()
         let planning = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["clarify"])
-        let presentation = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
+        let workspaceGuide = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
         XCTAssertTrue(planning.contains("each participant"))
         XCTAssertTrue(planning.contains("current host context"))
         XCTAssertTrue(planning.contains("no safe default"))
-        XCTAssertTrue(presentation.contains("host tool that presents the result in Workspace"))
-        XCTAssertTrue(presentation.contains("read real data and build H5"))
-        XCTAssertTrue(presentation.contains("preserve relevant choices"))
-        XCTAssertTrue(presentation.contains("workspaceMode=continue"))
-        XCTAssertFalse(presentation.contains("Remove stale files"))
-        XCTAssertTrue(presentation.contains("read-only review"))
-        XCTAssertTrue(presentation.contains("Make all groups and items"))
-        XCTAssertTrue(presentation.contains("Leave deletions unchecked"))
-        XCTAssertTrue(presentation.contains("approval of the specific changes"))
+        XCTAssertTrue(workspaceGuide.contains("host tool that presents the result in Workspace"))
+        XCTAssertTrue(workspaceGuide.contains("read real data and build H5"))
+        XCTAssertTrue(workspaceGuide.contains("preserve relevant choices"))
+        XCTAssertTrue(workspaceGuide.contains("workspaceMode=continue"))
+        XCTAssertFalse(workspaceGuide.contains("Remove stale files"))
+        XCTAssertTrue(workspaceGuide.contains("read-only review"))
+        XCTAssertTrue(workspaceGuide.contains("Make all groups and items"))
+        XCTAssertTrue(workspaceGuide.contains("Leave deletions unchecked"))
+        XCTAssertTrue(workspaceGuide.contains("approval of the specific changes"))
 
         let enabled = await session.executor.assembleSystemPrompt(session: session)
         let instructions = SystemPrompt.joinedText(enabled)
         XCTAssertTrue(instructions.contains(planning))
-        XCTAssertTrue(instructions.contains(presentation))
+        XCTAssertTrue(instructions.contains(workspaceGuide))
 
         session.toolPolicy = .init(excludedNames: ["workspace"])
         let chatOnly = await session.executor.assembleSystemPrompt(session: session)
         XCTAssertTrue(SystemPrompt.joinedText(chatOnly).contains(planning))
-        XCTAssertFalse(SystemPrompt.joinedText(chatOnly).contains(presentation))
+        XCTAssertFalse(SystemPrompt.joinedText(chatOnly).contains(workspaceGuide))
     }
 
     func testWorkspaceReadCanAccompanyIndependentLookups() {

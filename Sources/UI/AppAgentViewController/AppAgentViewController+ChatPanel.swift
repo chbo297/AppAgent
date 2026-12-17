@@ -85,7 +85,7 @@ extension AppAgentViewController {
             self?.workspace?.buttonState(for: message) ?? (false, false)
         }
         chatPanelView.listView.onBrowseWorkspace = { [weak self] message in
-            self?.workspace?.selectPresentation(for: message)
+            self?.workspace?.selectWorkspaceAnswer(for: message)
         }
         // 过程区展开态由 ViewController 持有：列表每轮结束都会整体重建，
         // 只有把「用户点开了哪一轮」记在这边才不会被重建擦掉。
@@ -112,7 +112,7 @@ extension AppAgentViewController {
             }
             self.chatActionTask = nil
             if let error {
-                let alert = UIAlertController(title: action.presentation.title, message: error,
+                let alert = UIAlertController(title: action.content.title, message: error,
                                               preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "好", style: .default))
                 self.present(alert, animated: true)
