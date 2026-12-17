@@ -151,8 +151,8 @@ public final class AgentWorkspaceUI: NSObject {
             try ui.switchView(to: target, for: session, fullscreen: fullscreen)
         }
         // screenshot target=workspace 同理：只截正在前台的那个会话的工作区。
-        ScreenshotTool.workspaceCapturer = { session, maxPixelWidth in
-            await AgentWorkspaceUI.active?.captureImage(session: session, maxPixelWidth: maxPixelWidth)
+        ScreenshotTool.workspaceCapturer = { caller, owner, width, wait in
+            await AgentWorkspaceUI.active?.captureImage(caller: caller, session: owner, width: width, wait: wait)
         }
         chatViewController.workspace = self
         chatViewController.onWorkspaceTapped = { [weak self] in
@@ -339,17 +339,19 @@ public final class AgentWorkspaceUI: NSObject {
         return liveReport(sessionId: session.id)
     }
 
-    private func captureImage(session: AISession, maxPixelWidth: CGFloat) async -> UIImage? {
-        guard let container, let page = container.currentChild else {
+    private func captureImage(caller: AISession, session: AISession, width: CGFloat, wait: Bool) async -> UIImage? {
+        guard currentSession() === session, let container, let page = container.currentChild else {
             return nil
         }
-        return await page.captureImage(for: session, maxPixelWidth: maxPixelWidth, isStillPresented: {
+        let run = session.selectedWorkspaceRunID
+        return await page.captureImage(for: session, maxPixelWidth: width, wait: wait, isStillPresented: {
             guard Self.active === self, !self.isRendering,
                   let controller = self.chatViewController, controller.allowsUIUpdates else {
                 return false
             }
             return self.currentSession() === session && controller.uiBinding.isWorkspaceVisible
-                && UIApplication.shared.applicationState == .active && session.isEditingDisplayedWorkspace
+                && UIApplication.shared.applicationState == .active && session.selectedWorkspaceRunID == run
+                && (caller !== session || session.isEditingDisplayedWorkspace)
                 && self.container === container && container.viewIfLoaded?.isHidden == false
                 && container.currentChild === page
         })

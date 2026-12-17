@@ -329,7 +329,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         defer {
             ScreenshotTool.workspaceCapturer = previous
         }
-        ScreenshotTool.workspaceCapturer = { _, _ in
+        ScreenshotTool.workspaceCapturer = { _, _, _, _ in
             await Task.yield()
             withUnsafeCurrentTask { $0?.cancel() }
             return nil
@@ -362,7 +362,9 @@ final class AgentWorkspaceUITests: XCTestCase {
         defer {
             ScreenshotTool.workspaceCapturer = previous
         }
-        ScreenshotTool.workspaceCapturer = { requestedSession, width in
+        ScreenshotTool.workspaceCapturer = { requestedSession, owner, width, wait in
+            XCTAssertTrue(owner === session)
+            XCTAssertTrue(wait)
             XCTAssertTrue(requestedSession === session)
             XCTAssertEqual(width, 320)
             XCTAssertEqual(gate.checkCount, 1)
@@ -376,6 +378,86 @@ final class AgentWorkspaceUITests: XCTestCase {
         guard case .image = output else {
             return XCTFail("Expected a screenshot after the host gate")
         }
+
+        let other = await agent.createSession()
+        ScreenshotTool.workspaceCapturer = { caller, owner, _, wait in
+            XCTAssertTrue(caller === session)
+            XCTAssertTrue(owner === other)
+            XCTAssertFalse(wait)
+            return UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in
+            }
+        }
+        let explicit = try await tool.execute(arguments: [
+            "target": .string("workspace"), "session_id": .string(other.id), "wait": .bool(false)
+        ], session: session)
+        guard case .image = explicit else {
+            return XCTFail("Expected an explicit workspace target")
+        }
+        for invalid: [String: JSONValue] in [
+            ["target": .string("workspace"), "session_id": .string("missing")],
+            ["target": .string("workspace"), "session_id": .string("")],
+            ["target": .string("workspace"), "wait": .string("false")],
+            ["target": .string("screen"), "wait": .bool(false)]
+        ] {
+            guard case .error = try await tool.execute(arguments: invalid, session: session) else {
+                return XCTFail("Invalid requests must not capture a fallback target")
+            }
+        }
+    }
+
+    func testWorkspaceScreenshotWaitsOnlyForTheRequestedFrame() async throws {
+        let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
+        let host = WorkspaceExtensionSpy()
+        workspace.configure(host: host)
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        page.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+        }
+        let session = AISession(id: UUID().uuidString)
+        try session.updateWorkspace { data in
+            data.h5.isShown = false
+            data.slots["canvas"] = SessionWorkspace.Slot(isShown: true)
+        }
+        try page.render(session: session)
+        page.setWorkspaceActive(true)
+        let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
+        slot.isSnapshotReady = false
+        let immediate = await page.captureImage(for: session, maxPixelWidth: 320, wait: false, isStillPresented: {
+            true
+        })
+        XCTAssertNotNil(immediate)
+        XCTAssertEqual(slot.snapshotCount, 1)
+
+        var visible = true
+        let pending = Task { @MainActor in
+            await page.captureImage(for: session, maxPixelWidth: 320, isStillPresented: {
+                visible
+            })
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertEqual(slot.snapshotCount, 1)
+        visible = false
+        let discarded = await pending.value
+        XCTAssertNil(discarded)
+        XCTAssertEqual(slot.snapshotCount, 1)
+
+        Task { @MainActor in
+            slot.isSnapshotReady = true
+        }
+        let ready = await page.captureImage(for: session, maxPixelWidth: 320, isStillPresented: {
+            true
+        })
+        XCTAssertNotNil(ready)
+        XCTAssertEqual(slot.snapshotCount, 2)
+
+        slot.snapshotFails = true
+        let missing = await page.captureImage(for: session, maxPixelWidth: 320, isStillPresented: {
+            true
+        })
+        XCTAssertNil(missing)
     }
 
     func testWorkspaceScreenshotDiscardsReboundLayersAfterWebSnapshot() async throws {
@@ -385,10 +467,13 @@ final class AgentWorkspaceUITests: XCTestCase {
         workspace.configure(host: host)
         let page = AppAgentWorkspacePageVC()
         page.workspace = workspace
-        page.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.rootViewController = page
+        window.isHidden = false
         defer {
             page.releaseResources()
             workspace.tearDown()
+            window.isHidden = true
         }
 
         let first = AISession(id: "same-id")
@@ -1902,6 +1987,7 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
     private(set) var disposeCount = 0
     var snapshot: UIImage?
     var onSnapshot: (() -> Void)?
+    var isSnapshotReady = true
     private(set) var snapshotCount = 0
     private(set) var safeAreas: [UIEdgeInsets] = []
     private(set) var frameAtSafeArea: CGRect = .zero
@@ -1927,7 +2013,12 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
         return nil
     }
 
-    func snapshotImage() -> UIImage? {
+    var snapshotFails = false
+
+    func snapshotImage() throws -> UIImage? {
+        if snapshotFails {
+            throw AppAgentWorkspaceH5Error.invalid("Snapshot failed")
+        }
         snapshotCount += 1
         onSnapshot?()
         return snapshot

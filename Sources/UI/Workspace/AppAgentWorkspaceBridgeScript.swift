@@ -273,6 +273,13 @@ enum AppAgentWorkspaceBridgeScript {
             });
             document.addEventListener("DOMContentLoaded", () => {
                 post({type: "ready"});
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        post({
+                            type: "painted"
+                        });
+                    });
+                });
             }, {once: true});
         })();
         """

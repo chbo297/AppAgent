@@ -56,9 +56,15 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏）时调用，调用时视图 frame 已是新尺寸。默认不处理。
     func safeAreaDidChange(_ insets: UIEdgeInsets)
 
+    /// 异步绘制的插槽在当前内容可以取图后返回 true。此检查不应触发绘制。
+    var isSnapshotReady: Bool {
+        get
+    }
+
     /// 截工作区（`screenshot target=workspace`）时这个插槽的画面。默认 nil：SDK 直接截视图本身，普通 UIKit 内容足够。
     /// 内容由 OpenGL / Metal 等引擎直接绘制、普通截图拿不到时，宿主返回引擎自己的截图，SDK 按插槽 frame 铺到 H5 下面。
-    func snapshotImage() -> UIImage?
+    /// 引擎取图失败时抛错，避免退回到缺少图层的普通视图截图。
+    func snapshotImage() throws -> UIImage?
 }
 
 /// A bottom panel's committed position in the slot's view coordinates.
@@ -199,6 +205,10 @@ public extension AppAgentWorkspaceSlotView {
     }
 
     func safeAreaDidChange(_ insets: UIEdgeInsets) {
+    }
+
+    var isSnapshotReady: Bool {
+        true
     }
 
     func snapshotImage() -> UIImage? {

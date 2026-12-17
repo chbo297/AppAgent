@@ -114,6 +114,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     private var pageState: [String: String] = [:]
     private var activationRevision = 0
     private var isWorkspaceActive = false
+    private var hasPainted = false
     private(set) var isPageReady = false
 
     /// 正在执行的页面动作；同一时间只跑一个。token 区分新旧动作，超时或宿主返回时只认当前这个。
@@ -510,6 +511,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         // 交给页面的 env(safe-area-inset-*)；页面声明了 viewport-fit=cover，视口仍是整页、不加滚动偏移。
 
         // 插槽层显示时固定 viewport，面板需要滚动时在 H5 内使用 overflow:auto。
+        // iOS 26 的顶部滚动效果在透明网页快照中会变成黑带。插槽页的外层本来就不滚动。
+        if #available(iOS 26.0, *), next.hasSlot {
+            webView.scrollView.topEdgeEffect.isHidden = true
+        }
         webView.scrollView.isScrollEnabled = !next.hasSlot
         webView.scrollView.bounces = false
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -710,6 +715,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
             return
         }
+        if type == "painted" {
+            hasPainted = true
+            return
+        }
         if type == "ready" {
             Logger.debug("Workspace", "pageMetrics phase=domReady uptimeMs=\(Int(ProcessInfo.processInfo.systemUptime * 1000))")
             if isPageReady, let session {
@@ -857,7 +866,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     /// Start both captures in one main-actor turn. Ordinary UIKit slots draw directly at composition.
     func captureImage(
-        for session: AISession, maxPixelWidth: CGFloat,
+        for session: AISession, maxPixelWidth: CGFloat, wait: Bool = true,
         isStillPresented: @MainActor () -> Bool,
         takeWebSnapshot: WebSnapshot = { webView, configuration, finish in
             webView.takeSnapshot(with: configuration) { image, error in
@@ -865,6 +874,18 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
     ) async -> UIImage? {
+        if wait {
+            // 只等待已选目标的渲染，不启动导航。稳态直接取图。
+            let deadline = ProcessInfo.processInfo.systemUptime + 2.5
+            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted))
+                    || slotView?.isSnapshotReady == false {
+                guard isStillPresented(), isWorkspaceActive, !Task.isCancelled,
+                      ProcessInfo.processInfo.systemUptime < deadline else {
+                    return nil
+                }
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+        }
         guard let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
             return nil
         }
@@ -881,7 +902,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             guard let capturedWebView else {
                 return true
             }
-            return isPageReady && capturedWebView.superview === canvas && capturedWebView.frame == webFrame
+            return (!wait || isPageReady) && capturedWebView.superview === canvas && capturedWebView.frame == webFrame
         }
 
         guard isCurrent() else {
@@ -890,7 +911,14 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         let nativeScale = view.window?.screen.scale ?? UIScreen.main.scale
         let scale = ScreenshotTool.renderScale(width: bounds.width, native: nativeScale, maxPixelWidth: maxPixelWidth)
 
-        var slotImage: UIImage?
+        var slotResult: Result<UIImage?, Error> = .success(nil)
+
+        func captureSlot() {
+            slotResult = Result {
+                try source?.snapshotImage()
+            }
+        }
+
         let webImage: UIImage?
         if let capturedWebView {
             let configuration = WKSnapshotConfiguration()
@@ -904,18 +932,18 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 takeWebSnapshot(capturedWebView, configuration) { image in
                     continuation.resume(returning: image)
                 }
-                slotImage = source?.snapshotImage()
+                captureSlot()
             }
             guard webImage != nil else {
                 return nil
             }
         } else {
-            slotImage = source?.snapshotImage()
+            captureSlot()
             webImage = nil
         }
 
         // WebKit can suspend and the host can synchronously rebind the slot.
-        guard isCurrent() else {
+        guard isCurrent(), case .success(let slotImage) = slotResult else {
             return nil
         }
         let slot = source?.view
@@ -939,10 +967,17 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
             webImage?.draw(in: webFrame)
             if toggleBackdrop.superview === view {
-                toggleBackdrop.drawHierarchy(in: toggleBackdrop.frame, afterScreenUpdates: false)
+
+                // 离屏截图没有可采样的毛玻璃背景，使用半透明底色并保留按钮透明边缘。
+                let background = UIBezierPath(roundedRect: toggleBackdrop.frame, cornerRadius: toggleBackdrop.layer.cornerRadius)
+                UIColor.secondarySystemBackground.withAlphaComponent(0.85).setFill()
+                background.fill()
             }
             if toggleButton.superview === view {
-                toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
+                renderer.cgContext.saveGState()
+                renderer.cgContext.translateBy(x: toggleButton.frame.minX, y: toggleButton.frame.minY)
+                toggleButton.layer.render(in: renderer.cgContext)
+                renderer.cgContext.restoreGState()
             }
         }
         return isCurrent() ? image : nil
@@ -974,6 +1009,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         captureRevision &+= 1
+        hasPainted = false
         isPageReady = false
         resetWebProgress()
         refreshProgress()
@@ -985,6 +1021,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         captureRevision &+= 1
+        hasPainted = false
         isPageReady = false
         resetWebProgress()
         refreshProgress()
@@ -1434,6 +1471,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         schemeHandler = nil
         webView.removeFromSuperview()
         self.webView = nil
+        hasPainted = false
         isPageReady = false
         resetWebProgress()
     }

@@ -17,27 +17,21 @@ import UIKit
 public struct ScreenshotTool: ToolProtocol {
     public let name = "screenshot"
     public let description = """
-        Capture what is on screen. Layers from bottom to top: the App's own windows; this conversation's \
-        workspace (H5 page over an optional native slot such as a map); the chat panel and input bar. \
-        target app (default) captures the visible windows in scope, or the single window/view specified by path; \
-        target workspace composes this conversation's workspace as shown, including slot content drawn by a \
-        map or GPU engine; target screen captures everything the user sees. scope, path and save_as_file \
-        apply to target app only. Inline captures are JPEG, saved files are PNG. \
-        All screenshot targets and scopes need no SDK approval. scope selects the target, not a pixel \
-        boundary: captures may include mixed App/SDK views and backdrop effects.
+        Capture a screenshot without SDK approval. Return an inline JPEG or save a PNG (app only).
         """
     public let parameters = Tool.Schema(
         properties: [
-            "target": .string(description: "app (default): visible windows in scope, or a view selected by path. workspace: this conversation's "
-                              + "workspace as shown. screen: the whole screen as the user sees it.",
+            "target": .string(description: "app (default) captures windows or a view. workspace combines H5 and native content. screen includes chat.",
                               enumValues: Target.allCases.map(\.rawValue), defaultValue: .string(Target.app.rawValue)),
-            "scope": .string(description: "target app: select host (default), appagent or all targets. "
-                             + "No screenshot approval is required; this does not isolate pixels.",
+            "session_id": .string(description: "Workspace only. Defaults to this session. Must be visible. Never switches sessions."),
+            "wait": .boolean(description: "Workspace only. Set false to capture a transition immediately.",
+                             defaultValue: .bool(true)),
+            "scope": .string(description: "App only. Selects windows or views. Pixels may mix host and SDK content.",
                              enumValues: HostInspectionScope.allCases.map(\.rawValue), defaultValue: .string("host")),
-            "path": .string(description: "target app: view path to capture. Omit to composite the visible windows in scope. Use W<n>:root for one complete window. W<n> are stable window handles."),
-            "maxWidth": .integer(description: "Downscale so the image is at most this many PIXELS wide (default 1024). Keeps files small on 3x screens.",
+            "path": .string(description: "App only. Omit for all visible windows in scope. Use W<n>:root for one window or a view path for a subview."),
+            "maxWidth": .integer(description: "Maximum image width in pixels.",
                                  minimum: 64, maximum: 4096, defaultValue: .number(1024)),
-            "save_as_file": .boolean(description: "target app: save the PNG and return its path instead of attaching it.",
+            "save_as_file": .boolean(description: "App only. Return the saved PNG path.",
                                      defaultValue: .bool(false)),
             "name": .string(description: "Optional file stem: letters, digits, '-' or '_'. Defaults to a timestamp.")
         ],
@@ -76,6 +70,17 @@ public struct ScreenshotTool: ToolProtocol {
                 return .error("save_as_file only works with target app.")
             }
         }
+        if arguments["wait"] != nil || arguments["session_id"] != nil {
+            guard target == .workspace else {
+                return .error("wait and session_id require target workspace.")
+            }
+            if let wait = arguments["wait"], wait.boolValue == nil {
+                return .error("wait must be a boolean.")
+            }
+            if let id = arguments["session_id"], id.stringValue?.isEmpty != false {
+                return .error("session_id must be a non-empty string.")
+            }
+        }
         let context: HostInspectionContext
         do {
             context = try await Self.captureContext(
@@ -87,7 +92,9 @@ public struct ScreenshotTool: ToolProtocol {
         #if canImport(UIKit)
         if target != .app {
             let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
-            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth, context: context)
+            return await Self.captureComposite(target, session: session, maxPixelWidth: maxPixelWidth, context: context,
+                                               sessionID: arguments["session_id"]?.stringValue,
+                                               wait: arguments["wait"]?.boolValue ?? true)
         }
         let requestedPath = arguments["path"]?.stringValue
         let maxPixelWidth = CGFloat(arguments["maxWidth"]?.numberValue ?? 1024)
@@ -242,13 +249,14 @@ public struct ScreenshotTool: ToolProtocol {
         }
     }
 
-    /// The UI resolves the capture source for the requesting session when rendering starts.
-    @MainActor static var workspaceCapturer: (@MainActor (AISession, CGFloat) async -> UIImage?)?
+    /// Arguments are the caller, requested workspace owner, width limit and readiness preference.
+    @MainActor static var workspaceCapturer: (@MainActor (AISession, AISession, CGFloat, Bool) async -> UIImage?)?
 
     /// workspace / screen：用户眼前的画面，不走宿主检查边界，也不需要授权。
     @MainActor
     static func captureComposite(
-        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext
+        _ target: Target, session: AISession, maxPixelWidth: CGFloat, context: HostInspectionContext,
+        sessionID: String? = nil, wait: Bool = true
     ) async -> Tool.Output {
         guard !Task.isCancelled else {
             return .error("Screenshot cancelled.")
@@ -260,18 +268,28 @@ public struct ScreenshotTool: ToolProtocol {
         let source: String
         switch target {
         case .workspace:
-            let captured = await workspaceCapturer?(session, maxPixelWidth)
+            let unavailable = "The requested session’s workspace is not in the foreground. No session was switched."
+            let owner: AISession
+            if let sessionID, sessionID != session.id {
+                guard let selected = session.agentMask?.agent?.session(id: sessionID) else {
+                    return .error(unavailable)
+                }
+                owner = selected
+            } else {
+                owner = session
+            }
+            let captured = await workspaceCapturer?(session, owner, maxPixelWidth, wait)
             guard !Task.isCancelled else {
                 return .error("Screenshot cancelled.")
             }
             guard let captured else {
-                if AppAgentWorkspaceTool.liveReporter?(session) != nil {
-                    return .error("The workspace is on screen but its composed image is unavailable. Retry on the intended page.")
+                if AppAgentWorkspaceTool.liveReporter?(owner) != nil {
+                    return .error("Workspace changed or its image is not ready. Retry on the intended page.")
                 }
-                return .error("This conversation's workspace is not on screen. Use workspace(op: switch_view, target: workspace, trigger: now) and retry.")
+                return .error(unavailable)
             }
             image = captured
-            source = "this conversation's workspace"
+            source = owner === session ? "this conversation's workspace" : "the requested workspace"
         case .screen, .app:
             do {
                 let scene = try HostInspectionUIKit.activeScene(context: context)
