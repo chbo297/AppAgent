@@ -9,7 +9,7 @@ import XCTest
 final class StreamInterruptionTests: XCTestCase {
 
     func testNetworkRetryExhaustionAndRecoveryShareOneTerminal() async throws {
-        for failures in [1, 4] {
+        for failures in [1, 7] {
             let provider = failures == 1
                 ? NetworkFailureProvider(failures: failures, error: URLError(.networkConnectionLost))
                 : NetworkFailureProvider(failures: failures)
@@ -43,7 +43,7 @@ final class StreamInterruptionTests: XCTestCase {
                 }
             }
             XCTAssertEqual(terminals, 1)
-            XCTAssertEqual(provider.attempts, failures == 1 ? 2 : 4)
+            XCTAssertEqual(provider.attempts, failures == 1 ? 2 : 7)
             XCTAssertEqual(fallback.attempts, 0, "连接故障即使有半截正文也不探测其他模型")
             let record = try XCTUnwrap(session.turnRecord(turnID: 1))
             XCTAssertEqual(record.roundCount, 1)
@@ -167,7 +167,7 @@ final class StreamInterruptionTests: XCTestCase {
         XCTAssertTrue(snapshot.waitingForConnection)
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 15)
         XCTAssertEqual(snapshot.idle(at: start.addingTimeInterval(8)), 8)
-        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 3), 3)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 3), 15)
         snapshot.metrics.firstUpload = 1
         XCTAssertFalse(snapshot.waitingForConnection)
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
@@ -245,29 +245,70 @@ final class StreamInterruptionTests: XCTestCase {
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 64)
     }
 
-    func testOnlySilentNetworkRetriesShortenTheFirstContentWait() {
+    func testEndpointTimeoutsBoundLateSignalsWithoutResettingContent() throws {
+        let activity = StreamIdleGuard.Activity()
+        try StreamIdleGuard.Activity.$current.withValue(activity) {
+            var decoder = ProviderSSEStreamDecoder(apiProtocol: .openaiResponses,
+                trace: ProviderWireTrace(requestID: "signals", apiProtocol: .openaiResponses, secrets: []))
+            func send(_ payload: String) throws {
+                _ = try decoder.processLine("data: " + payload)
+                _ = try decoder.processLine("")
+            }
+
+            _ = try decoder.processLine(": keep-alive")
+            _ = try decoder.processLine("")
+            try send(#"{"type":"response.queued"}"#)
+            try send(#"{"type":"response.reasoning_summary_text.delta","delta":"a"}"#)
+            _ = try decoder.processLine("event:ping")
+            try send(#"{"type":"ping"}"#)
+            let state = activity.state.wrappedValue
+            XCTAssertEqual(state.metrics.heartbeatCount, 2)
+            XCTAssertEqual(state.metrics.progressCount, 2)
+            XCTAssertNotNil(state.lastSignalAt)
+            XCTAssertNil(state.firstContentAt)
+        }
+
         var sample = StreamIdleGuard.Activity.Snapshot()
-        sample.retryAfterFirstContentStall = true
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 25)
         sample.networkStarted = true
+        sample.lastSignalAt = sample.startedAt.addingTimeInterval(40)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 62.5)
+        sample.lastSignalAt = sample.startedAt.addingTimeInterval(88)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 90)
+        sample.lastSignalAt = nil
+        sample.timeouts = ModelRequestTimeouts(connection: 12, firstContent: 90, firstContentLimit: 180)
         sample.uploadPendingSince = sample.startedAt
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 15)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 12)
         sample.metrics.headersReceived = 0.8
-        sample.lineCount = 6
-        sample.lastLineAt = sample.startedAt.addingTimeInterval(1)
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 25)
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 60), 60)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 90)
+        sample.lastSignalAt = sample.startedAt.addingTimeInterval(80)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 125)
+        sample.lastSignalAt = sample.startedAt.addingTimeInterval(170)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 180)
         sample.firstContentAt = sample.startedAt.addingTimeInterval(32)
         XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 64)
+        let invalid = ModelRequestTimeouts(connection: 0, firstContent: .infinity, firstContentLimit: -1)
+        XCTAssertEqual(invalid, ModelRequestTimeouts())
+    }
+
+    func testDefaultRetriesIncreaseWithACap() {
+        let policy = RetryPolicy(jitterFactor: 0)
+        XCTAssertEqual(policy.maxRetries, 6)
+        let delays = (0..<policy.maxRetries).map {
+            policy.delay(for: $0)
+        }
+        XCTAssertEqual(delays, [3, 6, 12, 15, 15, 15])
     }
 
     func testSilentRetriesReportEachFailureOnceAndFinishInOneRound() async throws {
-        for stalls in [2, 3] {
+        for stalls in [1, 2] {
             let provider = StallingProvider(stallAttempts: stalls, silent: true)
             let central = ModelProviderCentral()
             await central.register(name: "p", provider: provider)
             var profile = AIAgentProfile(autoPersist: false, registerBuiltInTools: false)
             profile.streamIdleTimeout = 0.1
+            profile.modelRequestTimeouts = { _ in
+                ModelRequestTimeouts(firstContent: 0.2, firstContentLimit: 0.4)
+            }
             let agent = AIAgent(
                 id: "silent-\(UUID().uuidString)", profile: profile,
                 toolCentral: ToolCentral(), providerCentral: central, modelPolicy: ModelPolicy(primary: "p/m"),
@@ -286,18 +327,18 @@ final class StreamInterruptionTests: XCTestCase {
             }
             let record = try XCTUnwrap(session.turnRecord(turnID: 1))
             XCTAssertEqual(terminals, 1)
-            XCTAssertEqual(provider.attempts, 3)
+            XCTAssertEqual(provider.attempts, 2)
             XCTAssertEqual(record.roundCount, 1)
-            XCTAssertEqual(record.notices?.count, 2)
+            XCTAssertEqual(record.notices?.count, 1)
             let failures = AppAgentDebugLog.shared.failures().filter {
                 $0.sessionId == session.id && $0.kind == .failure
             }
             XCTAssertEqual(failures.count, stalls)
             XCTAssertEqual(failures.map(\.iteration), (1...stalls).map(Optional.some))
             XCTAssertTrue(failures.first?.message.contains("deadline=0.2s") == true)
-            XCTAssertTrue(failures.last?.message.contains("deadline=0.1s") == true)
+            XCTAssertTrue(failures.last?.message.contains("deadline=0.2s") == true)
             XCTAssertTrue(failures.last?.message.contains("lines=6") == true)
-            if stalls == 2 {
+            if stalls == 1 {
                 XCTAssertEqual(record.outcome, .answered)
                 XCTAssertEqual(session.messages.last?.text, "完整回答")
             } else {

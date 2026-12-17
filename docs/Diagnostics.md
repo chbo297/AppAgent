@@ -22,6 +22,8 @@
   - `iterationStartMs` 是迭代开始时系统单调时钟的毫秒读数，供同一设备内关联界面阶段。不要与墙钟时间相减。
   - 调试级别下按请求 ID 关联 `transferMetrics`。URLSession 对每个有正文的网络事务报告收发字节、事务序号及连接复用标记。统计依赖系统回调，缺失时不填零。重定向或重试可能产生多条记录。
   - `connectMs`、`uploadMs`、`waitMs` 分别记录建立连接、请求开始至发送完成、发送完成至开始接收响应的毫秒数。最后一项包含网络和服务端处理时间。
+  - `firstBodyByteMs` 与 `firstSSEMs` 和 `headersMs` 共用网络请求起点，分别记录客户端流读取器首次拿到正文的字节、首次组出带 data 的 SSE 事件。注释心跳可以有首字节而无事件，创建和排队事件可以早于首段文本或工具参数。两者都不会重置内容超时。缺失只表示客户端未观察到对应阶段，不能单独归因于服务或网络。
+  - `firstContentBudgetSec` 是本次请求的常规首内容等待秒数。实际超时上限见出错时的 `deadline`。`heartbeatCount` 统计 SSE 注释和 ping、heartbeat 事件，`progressCount` 统计排队、处理中及非空推理摘要增量。两类信号都不能代替有效输出，收到有效内容后也不会延长输出空闲上限。`queuedCount` 统计显式命名的排队事件，无此项不能推断服务端没有排队。
   - `streamMetrics` 按 Responses 的 SSE 事件类型统计次数和 data 的 UTF-8 字节。只保留固定分类，未声明或未识别的事件归入 other。terminal 包含完成、未完成和失败事件。该值不含 SSE 分隔符与协议头，不能与网络事务字节累加。仅凭事件大小不能判断模型推理用时。
   - `pageMetrics` 用相同单调时钟记录 Workspace 页开始加载、DOM 就绪信号及导航完成。界面可交互时间需独立验证。
 - **模型报文完整记录（需 Logger 启用、minimumLevel 为 DEBUG，且 `Logger.logsProviderPayloads = true`，默认关闭）**：

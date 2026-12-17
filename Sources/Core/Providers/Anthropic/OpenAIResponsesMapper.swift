@@ -223,6 +223,14 @@ enum OpenAIResponsesMapper {
 
         guard !usageOnly || event.type == "response.completed" || event.type == "response.incomplete" else { return [] }
         switch event.type {
+        case "response.queued", "response.in_progress":
+            StreamIdleGuard.Activity.current?.receivedSignal(heartbeat: false)
+
+        case "response.reasoning_summary_text.delta":
+            if event.delta?.isEmpty == false {
+                StreamIdleGuard.Activity.current?.receivedSignal(heartbeat: false)
+            }
+
         case "response.output_text.delta":
             if let delta = event.delta, !delta.isEmpty {
                 return [.textDelta(delta)]
@@ -233,7 +241,13 @@ enum OpenAIResponsesMapper {
                 guard let index = event.outputIndex else {
                     throw ModelError.malformedToolCall("Responses 工具调用缺少 output_index")
                 }
+                let hadArguments = activeToolCalls[index]?.arguments.isEmpty == false
                 try store(item, at: index, in: &activeToolCalls)
+
+                // 有些响应直接给出完整参数。只记首次进展，工具仍等 response.completed 后执行。
+                if !hadArguments, let arguments = item.arguments {
+                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
+                }
             }
 
         case "response.function_call_arguments.delta", "response.function_call_arguments.done":
@@ -244,6 +258,9 @@ enum OpenAIResponsesMapper {
             if event.type == "response.function_call_arguments.done" {
                 guard let arguments = event.arguments else {
                     throw ModelError.malformedToolCall("Responses 最终参数缺少 arguments")
+                }
+                if call.arguments.isEmpty {
+                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
                 }
                 call.arguments = arguments
             } else if let delta = event.delta {
@@ -475,6 +492,8 @@ struct ResponsesStreamMetrics {
             key = "created"
         case "response.in_progress":
             key = "inProgress"
+        case "response.queued":
+            key = "queued"
         case "response.completed", "response.incomplete", "response.failed":
             key = "terminal"
         case "response.function_call_arguments.delta":

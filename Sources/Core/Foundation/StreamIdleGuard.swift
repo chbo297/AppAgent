@@ -28,7 +28,7 @@ import Foundation
 enum StreamIdleGuard {
 
     /// One instance per model request, inherited by the provider task.
-    /// Wire activity is diagnostic. Only parsed events and actual argument fragments extend the deadline.
+    /// Wire activity is diagnostic. Late keepalives can extend the initial wait within its cap. Only output resets stream idle time.
     final class Activity: Sendable {
         @TaskLocal static var current: Activity?
 
@@ -36,7 +36,8 @@ enum StreamIdleGuard {
             let startedAt = Date()
             var metrics = RequestMetrics()
             var networkStarted = false
-            var retryAfterFirstContentStall = false
+            var timeouts = ModelRequestTimeouts()
+            var lastSignalAt: Date?
             var uploadPendingSince: Date?
 
             // 只对能够报告上传进度的请求启用短连接预算。收到任何响应即退出这个阶段。
@@ -65,12 +66,18 @@ enum StreamIdleGuard {
                     return idleLimit
                 }
                 if waitingForConnection {
-                    return min(15, idleLimit)
+                    return timeouts.connection
                 }
                 guard let firstContentAt else {
 
-                    // A silent retry gets one idle interval. Preserve longer host-specified intervals.
-                    return retryAfterFirstContentStall ? idleLimit : max(idleLimit, min(45, 2 * idleLimit))
+                    // Initial metadata cannot buy a second full wait. A late signal grants
+                    // half the normal interval from that signal, bounded across the attempt.
+                    let base = timeouts.firstContent
+                    guard let lastSignalAt else {
+                        return base
+                    }
+                    let extended = lastSignalAt.timeIntervalSince(startedAt) + base / 2
+                    return min(timeouts.firstContentLimit, max(base, extended))
                 }
                 let streamingLimit = max(idleLimit, min(90, 4 * idleLimit))
                 // A slow first content event can be followed by another buffered tool delta.
@@ -169,6 +176,19 @@ enum StreamIdleGuard {
             }
         }
 
+        func receivedSignal(heartbeat: Bool) {
+            state.mutate {
+                if heartbeat {
+                    $0.metrics.heartbeatCount += 1
+                } else {
+                    $0.metrics.progressCount += 1
+                }
+                if $0.firstContentAt == nil {
+                    $0.lastSignalAt = Date()
+                }
+            }
+        }
+
         func receivedLine() {
             state.mutate {
                 let now = Date()
@@ -238,7 +258,7 @@ enum StreamIdleGuard {
         }
 
         // 轮询间隔由上界推出，不再多一个旋钮：上界 25s → 1s 一次，测试给 0.3s → 0.075s 一次。
-        // 判定延迟因此最多是 idleLimit + tick。
+        // 正常调度时，在当前阶段的时限后一个 tick 内检查。
         let tick = max(0.05, min(1.0, idleLimit / 4))
         let watchdog = Task {
             while true {
@@ -281,6 +301,11 @@ struct RequestMetrics: Sendable {
     var uploadFinished: TimeInterval?
     var firstEvent: TimeInterval?
     var headersReceived: TimeInterval?
+    var firstBodyByte: TimeInterval?
+    var firstSSE: TimeInterval?
+    var heartbeatCount = 0
+    var progressCount = 0
+    var firstContentBudget: TimeInterval?
     var firstArguments: TimeInterval?
     var cacheWriteTokens: Int?
     var longWriteTokens: Int?
@@ -314,6 +339,17 @@ struct RequestMetrics: Sendable {
         interval("uploadedMs", networkStarted, uploadFinished)
         interval("firstEventMs", started, firstEvent)
         interval("headersMs", networkStarted, headersReceived)
+        interval("firstBodyByteMs", networkStarted, firstBodyByte)
+        interval("firstSSEMs", networkStarted, firstSSE)
+        if let firstContentBudget {
+            fields.append("firstContentBudgetSec=\(firstContentBudget)")
+        }
+        if heartbeatCount > 0 {
+            add("heartbeatCount", heartbeatCount)
+        }
+        if progressCount > 0 {
+            add("progressCount", progressCount)
+        }
         interval("firstTextMs", started, firstText)
         interval("firstArgumentsMs", started, firstArguments)
         interval("providerMs", started, streamEnded)

@@ -12,7 +12,7 @@ final class AppAgentFailureDemo: Sendable {
             switch self {
             case .preparation: return "A · 准备失败：尚未配置模型，请开始回答。"
             case .firstRequest: return "B · 首次请求失败：模拟鉴权失败，尚未收到任何输出。"
-            case .requestRetries: return "C · 请求持续失败：首次请求及 3 次重试均返回 503。"
+            case .requestRetries: return "C · 请求持续失败：首次请求和全部重试均返回 503。"
             case .toolLoop: return "D · 工具反复失败：首次模型请求成功，但重复调用失败工具，直至循环保护终止。"
             case .streamInterrupted: return "E · 输出中断：已经开始回答，随后流数据解析失败。"
             case .followupRequest: return "F · 后续请求失败：工具执行成功，带结果再次请求模型时持续失败。"
@@ -88,6 +88,16 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
 
     var requestCount: Int { state.requests }
 
+    // The local demo simulates a short server-directed backoff for every retry.
+    private static let retryAdvice: HTTPRetryAdvice? = {
+        guard let url = URL(string: "https://demo.invalid"),
+              let response = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil,
+                                             headerFields: ["retry-after-ms": "300"]) else {
+            return nil
+        }
+        return HTTPRetryAdvice(response)
+    }()
+
     func streamCompletion(
         messages: [AIAgentMessage],
         system: [ContentOrCacheControl<SystemPrompt>],
@@ -122,7 +132,8 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
                     case .requestRetries:
                         throw ModelError.httpError(
                             statusCode: 503,
-                            body: "【本地演示】第 \(snapshot.requests) 次请求失败，服务暂不可用。首次请求与最多 3 次重试均失败。"
+                            body: "【本地演示】第 \(snapshot.requests) 次请求失败，服务暂不可用。",
+                            advice: Self.retryAdvice
                         )
                     case .streamInterrupted:
                         continuation.yield(.reasoningDelta("正在生成回答，用于观察输出阶段中断。"))
@@ -157,7 +168,8 @@ final class AppAgentFailureDemoProvider: ModelProvider, @unchecked Sendable {
                         if snapshot.scenario == .followupRequest && hasToolResult {
                             throw ModelError.httpError(
                                 statusCode: 503,
-                                body: "【本地演示】工具已成功，但后续第 \(snapshot.requests - 1) 次模型请求失败，无法生成最终回答。"
+                                body: "【本地演示】工具已成功，但后续第 \(snapshot.requests - 1) 次模型请求失败，无法生成最终回答。",
+                                advice: Self.retryAdvice
                             )
                         }
                         if snapshot.scenario == .recoveredTool && hasToolResult {

@@ -55,6 +55,11 @@ public struct AIAgentProfile: Sendable {
     /// Execution and safety settings copied into each newly created session.
     public var executionPolicy: AIAgentExecutionPolicy
 
+    /// Resolve from the active provider on every attempt, including model fallback.
+    public var modelRequestTimeouts: @Sendable (_ baseURL: String) -> ModelRequestTimeouts = { _ in
+        ModelRequestTimeouts()
+    }
+
     /// Optional host execution boundary. Captured in the session's profile snapshot,
     /// inherited by delegated sessions, and never serialized into session storage.
     public var toolExecutionGate: (any ToolExecutionGate)?

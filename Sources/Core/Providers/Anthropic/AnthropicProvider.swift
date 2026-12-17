@@ -607,6 +607,7 @@ struct ProviderSSEStreamDecoder {
     let apiProtocol: APIProtocol
     let trace: ProviderWireTrace
     private var parser = SSEParser()
+    private var sawSSE = false
     private var anthropicToolCalls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
     /// Anthropic 协议的 input_tokens 只在 message_start 上报，留到 message_delta 凑成一次 .usage。
     private var anthropicInputTokens: Int?
@@ -625,6 +626,7 @@ struct ProviderSSEStreamDecoder {
         yield: (ProviderStreamEvent) -> Void
     ) async throws where Bytes.Element == UInt8 {
         var lines = SSELineBuffer()
+        var awaitingFirstByte = true
         var iterator = bytes.makeAsyncIterator()
         var receiveError: Error?
         while true {
@@ -638,6 +640,14 @@ struct ProviderSSEStreamDecoder {
                 break
             }
             guard let byte else { break }
+
+            // 只记录传输进度。首字节和事件元数据都不能延长首内容等待时间。
+            if awaitingFirstByte {
+                awaitingFirstByte = false
+                StreamIdleGuard.Activity.current?.state.mutate {
+                    $0.metrics.firstBodyByte = ProcessInfo.processInfo.systemUptime
+                }
+            }
             if let line = lines.append(byte) {
                 try Task.checkCancellation()
                 try processLine(line).forEach(yield)
@@ -652,6 +662,9 @@ struct ProviderSSEStreamDecoder {
 
     mutating func processLine(_ line: String) throws -> [ProviderStreamEvent] {
         StreamIdleGuard.Activity.current?.receivedLine()
+        if line.hasPrefix(":") {
+            StreamIdleGuard.Activity.current?.receivedSignal(heartbeat: true)
+        }
         lineCount += 1
         trace.record(phase: "response_line", sequence: lineCount, payload: line)
         guard let event = parser.processLine(line) else {
@@ -681,6 +694,17 @@ struct ProviderSSEStreamDecoder {
     }
 
     private mutating func decode(_ event: SSEEvent, source: String) throws -> [ProviderStreamEvent] {
+        if !sawSSE {
+            sawSSE = true
+            StreamIdleGuard.Activity.current?.state.mutate {
+                $0.metrics.firstSSE = ProcessInfo.processInfo.systemUptime
+            }
+        }
+
+        if event.event == "ping" || event.event == "heartbeat" {
+            StreamIdleGuard.Activity.current?.receivedSignal(heartbeat: true)
+        }
+
         // 原文已在 response_line 中；这里仅标明实际采用的解析路径。
         trace.record(phase: source, sequence: lineCount, payload: "event=\(event.event)")
         if apiProtocol == .openaiResponses {

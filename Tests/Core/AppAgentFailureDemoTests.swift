@@ -14,7 +14,8 @@ final class AppAgentFailureDemoTests: XCTestCase {
             .preparing, .requesting, .requesting, .tooling,
             .streaming, .requesting, .streaming, .finished, .finished, .tooling
         ]
-        let requests = [0, 1, 4, 5, 1, 5, 1, 2, 2, 1]
+        let attempts = RetryPolicy().maxRetries + 1
+        let requests = [0, 1, attempts, 5, 1, attempts + 1, 1, 2, 2, 1]
         let scenarios = AppAgentFailureDemo.Scenario.allCases
         XCTAssertEqual(scenarios.count, stages.count)
         XCTAssertEqual(scenarios.count, requests.count)

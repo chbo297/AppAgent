@@ -5,6 +5,20 @@
 
 import Foundation
 
+/// Seconds before the first useful output. Transport activity alone never counts as output.
+public struct ModelRequestTimeouts: Sendable, Equatable {
+    public let connection: TimeInterval
+    public let firstContent: TimeInterval
+    public let firstContentLimit: TimeInterval
+
+    public init(connection: TimeInterval = 15, firstContent: TimeInterval = 45, firstContentLimit: TimeInterval = 90) {
+        self.connection = connection.isFinite && connection > 0 ? connection : 15
+        self.firstContent = firstContent.isFinite && firstContent > 0 ? firstContent : 45
+        let limit = firstContentLimit.isFinite && firstContentLimit > 0 ? firstContentLimit : 90
+        self.firstContentLimit = max(self.firstContent, limit)
+    }
+}
+
 /// Execution and safety settings captured by a session at creation time.
 ///
 /// `AIAgentProfile` remains mutable so hosts can change defaults for future
@@ -42,7 +56,7 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// 这是「切后台回来界面不动」的兜底闸门：进程被冻结期间连接基本已经死了，而 URLSession
     /// 既不吐数据也不报错，只靠 `requestTimeout`（默认 300s）兜底的话用户要干等 5 分钟。
     /// 判据用墙钟，挂起时长计入空闲，所以回前台后一个 tick 内就会判出来（见 `StreamIdleGuard`）。
-    /// `<= 0` 关闭看门狗。默认 25s。网络请求等待首个有效事件默认 45s，连续静默后补试默认 25s。收到内容后的上限按实测首事件延迟调整。
+    /// `<= 0` 关闭看门狗。默认 25s。连接和首内容等待由 profile.modelRequestTimeouts 决定。收到内容后的上限按实测首事件延迟调整。
     public var streamIdleTimeout: TimeInterval
 
     /// Agent-wide UTF-8 byte cap for one tool result.

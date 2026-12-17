@@ -107,6 +107,10 @@ final class AppAgentActivityTimelineTests: XCTestCase {
             timeline.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: runtime))
             XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(5)),
                            "第 1 轮 · 重试 1 · " + title + " · 5 秒")
+            if phase == .receiving || phase == .sent {
+                XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(65)),
+                               "第 1 轮 · 重试 1 · " + title + " · 已等 65 秒")
+            }
             XCTAssertEqual(timeline.stage, .requesting)
             let workspace = AppAgentWorkspaceProgress(stage: .requesting, text: "", toolTitle: nil,
                                                       request: runtime.requestProgress)

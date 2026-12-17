@@ -530,6 +530,37 @@ final class LLMStreamFailureTests: XCTestCase {
         XCTAssertEqual(session.turnRecord(turnID: 1)?.failedStage, .streaming)
     }
 
+    func testResponsesFirstArgumentsCountOnceEvenWithoutDeltas() throws {
+        let added = #"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"a","name":"probe","arguments":""}}"#
+        let delta = #"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}"#
+        let arguments = #"{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}"#
+        let item = #"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"a","name":"probe","arguments":"{}"}}"#
+        for frames in [[delta, arguments, item], [arguments, item], [item]] {
+            let activity = StreamIdleGuard.Activity()
+            try StreamIdleGuard.Activity.$current.withValue(activity) {
+                var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+
+                func parse(_ data: String) throws -> [ProviderStreamEvent] {
+                    try OpenAIResponsesMapper.parseSSEEvent(.init(event: "", data: data), activeToolCalls: &calls)
+                }
+
+                XCTAssertTrue(try parse(added).isEmpty)
+                XCTAssertNil(activity.state.wrappedValue.firstContentAt)
+                for frame in frames {
+                    XCTAssertTrue(try parse(frame).isEmpty)
+                    XCTAssertNotNil(activity.state.wrappedValue.firstContentAt)
+                    XCTAssertEqual(activity.state.wrappedValue.argumentFragments, 1)
+                }
+                let events = try parse(#"{"type":"response.completed"}"#)
+                XCTAssertEqual(events.count, 2)
+                guard case .toolCall(let call) = events.first else {
+                    return XCTFail("Missing completed tool call")
+                }
+                XCTAssertEqual(call.name, "probe")
+            }
+        }
+    }
+
     func testResponsesFinalArgumentsAndItemsAreAuthoritative() throws {
         var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
             0: (id: "a", name: "first", arguments: "{")

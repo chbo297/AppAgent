@@ -108,6 +108,44 @@ final class RequestMetricsTests: XCTestCase {
                        + "firstTextMs=2000 providerMs=3000 toolBatchMs=20 inputTokens=80 outputTokens=21 cachedTokens=0 reasoningTokens=7")
     }
 
+    func testResponseProgressDistinguishesHeartbeatFromDataWithoutExtendingDeadline() async throws {
+        for hasData in [false, true] {
+            let activity = StreamIdleGuard.Activity()
+            activity.state.mutate {
+                $0.networkStarted = true
+                $0.metrics.networkStarted = $0.metrics.started
+            }
+            let trace = ProviderWireTrace(requestID: "timing", apiProtocol: .openaiResponses, secrets: [])
+            var decoder = ProviderSSEStreamDecoder(apiProtocol: .openaiResponses, trace: trace)
+            let created = #"{"type":"response.created"}"#
+            let body = ": heartbeat\n\n" + (hasData ? "data: \(created)\n\n" : "")
+            let bytes = AsyncStream<UInt8> { continuation in
+                for byte in body.utf8 {
+                    continuation.yield(byte)
+                }
+                continuation.finish()
+            }
+            do {
+                try await StreamIdleGuard.Activity.$current.withValue(activity) {
+                    try await decoder.consume(bytes) { _ in
+                        XCTFail("No content expected")
+                    }
+                }
+                XCTFail("Missing terminal event")
+            } catch {
+                XCTAssertEqual(ErrorClassifier.classify(error).reason, .transport)
+            }
+            let snapshot = activity.state.wrappedValue
+            let summary = snapshot.metrics.summary(iterationStarted: snapshot.metrics.started, firstText: nil,
+                                                   streamEnded: nil, toolBatchMs: nil)
+            XCTAssertTrue(summary.contains("firstBodyByteMs="))
+            XCTAssertEqual(summary.contains("firstSSEMs="), hasData)
+            XCTAssertNil(snapshot.firstContentAt)
+            XCTAssertNil(snapshot.lastEventAt)
+            XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
+        }
+    }
+
     func testToolHistoryUsesStableObjectOrderAndPreservesArrays() {
         let arguments: [String: JSONValue] = ["z": .object(["b": .bool(true), "a": .null]), "a": .array([.number(3), .number(1)])]
         XCTAssertEqual(ToolSchemaMapper.argumentsJSONString(arguments), #"{"a":[3,1],"z":{"a":null,"b":true}}"#)

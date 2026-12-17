@@ -376,6 +376,9 @@ public struct AppAgentActivityTimeline: Equatable {
                     if requestProgress.phase == .backoff {
                         return round + action + "…"
                     }
+                    if elapsed >= 30 && (requestProgress.phase == .sent || requestProgress.phase == .receiving) {
+                        return round + action + " · 已等 \(elapsed) 秒"
+                    }
                     return round + action + " · \(elapsed) 秒"
                 }
                 return round + "等待模型响应 · 已等 \(elapsed) 秒"

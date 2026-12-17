@@ -10,21 +10,21 @@ import Foundation
 /// Used by `LLMExecutor` to retry transient API errors (rate limits, server errors, etc.).
 /// Reference: hermes-agent `retry_utils.py`.
 public struct RetryPolicy: Sendable {
-    /// Maximum consecutive retries for the current model, excluding the initial request. Default: 3.
+    /// Maximum consecutive retries for the current model, excluding the initial request. Default: 6.
     /// Resets after a successful stream or model fallback. Transport retries stay in the current round.
     public var maxRetries: Int
-    /// Base delay in seconds for the first retry. Default: 1.0.
+    /// Base delay in seconds for the first retry. Default: 3 seconds.
     public var baseDelay: TimeInterval
-    /// Maximum delay cap in seconds. Default: 30.0.
+    /// Maximum delay cap in seconds. Default: 15 seconds.
     public var maxDelay: TimeInterval
-    /// Jitter factor (±percentage). Default: 0.25 (±25%).
+    /// Jitter factor (±percentage). Default: 0.1 (±10%).
     public var jitterFactor: Double
 
     public init(
-        maxRetries: Int = 3,
-        baseDelay: TimeInterval = 1.0,
-        maxDelay: TimeInterval = 30.0,
-        jitterFactor: Double = 0.25
+        maxRetries: Int = 6,
+        baseDelay: TimeInterval = 3.0,
+        maxDelay: TimeInterval = 15.0,
+        jitterFactor: Double = 0.1
     ) {
         self.maxRetries = maxRetries
         self.baseDelay = baseDelay
@@ -32,9 +32,9 @@ public struct RetryPolicy: Sendable {
         self.jitterFactor = jitterFactor
     }
 
-    // 同一请求尚未发出时只补试一次。已发出的请求、HTTP 响应和流中断仍用原有预算。
-    func limit(for failure: ClassifiedError, waitingForConnection: Bool) -> Int {
-        if waitingForConnection && failure.isTransportFailure {
+    // 建连失败和首内容静默各自受同一轮已消耗的重试次数约束，避免反复排队。
+    func limit(for failure: ClassifiedError, waitingForConnection: Bool, firstContentStalled: Bool) -> Int {
+        if firstContentStalled || (waitingForConnection && failure.isTransportFailure) {
             return min(1, maxRetries)
         }
         return maxRetries
@@ -48,7 +48,7 @@ public struct RetryPolicy: Sendable {
         let exponential = baseDelay * pow(2.0, Double(attempt))
         let capped = min(exponential, maxDelay)
         let jitter = capped * Double.random(in: -jitterFactor...jitterFactor)
-        return max(0, capped + jitter)
+        return max(0, min(maxDelay, capped + jitter))
     }
 }
 

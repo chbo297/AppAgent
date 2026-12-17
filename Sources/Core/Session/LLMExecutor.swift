@@ -870,7 +870,6 @@ public final class LLMExecutor: @unchecked Sendable {
         var emptyRetries = 0
         var round = 0
         var retryingTransport = false
-        var retryAfterFirstContentStall = false
         while state.iteration < maxIterations {
             await BackgroundActivity.current?.checkpoint()
             guard !Task.isCancelled else {
@@ -1027,11 +1026,10 @@ public final class LLMExecutor: @unchecked Sendable {
             let activity = StreamIdleGuard.Activity { [weak uiState] phase in
                 uiState?.advanceRequest(phase, requestID: requestID)
             }
-            if retryAfterFirstContentStall {
-                activity.state.mutate {
-                    $0.retryAfterFirstContentStall = true
-                }
-                retryAfterFirstContentStall = false
+            let timeouts = session.agentMask?.profile.modelRequestTimeouts(state.provider.baseURL) ?? ModelRequestTimeouts()
+            activity.state.mutate {
+                $0.timeouts = timeouts
+                $0.metrics.firstContentBudget = timeouts.firstContent
             }
             var firstText: TimeInterval?
             var streamEnded: TimeInterval?
@@ -1185,10 +1183,11 @@ public final class LLMExecutor: @unchecked Sendable {
                 let classified = ErrorClassifier.classify(error)
                 let snapshot = activity.state.wrappedValue
                 let connecting = snapshot.waitingForConnection
-                let retryLimit = retryPolicy.limit(for: classified, waitingForConnection: connecting)
+                var firstContentStalled = false
                 var diagnostic = classified.message
                 var stallReason: String?
                 if case ModelError.streamStalled(let idle) = error {
+                    firstContentStalled = snapshot.networkStarted && snapshot.firstContentAt == nil
                     let details = snapshot.stallDetails(idle: idle)
                     let limit = session.executionPolicy.streamIdleTimeout
                     diagnostic += " phase=\(details.phase) idlePolicy=\(limit)s deadline=\(snapshot.deadlineInterval(idleLimit: limit))s \(snapshot.diagnostic)"
@@ -1196,6 +1195,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 } else if connecting {
                     diagnostic += " phase=connecting"
                 }
+
+                let retryLimit = retryPolicy.limit(for: classified, waitingForConnection: connecting,
+                                                   firstContentStalled: firstContentStalled)
 
                 // 同一次超时只记一次失败，保留请求标识、超时阶段及流进度。
                 Logger.error("LLMExecutor", "streamError: request=\(requestID), iteration=\(state.iteration), reason=\(classified.reason), retryable=\(classified.retryable), retryCount=\(state.retryCount)/\(retryLimit), error=\(diagnostic)")
@@ -1244,9 +1246,6 @@ public final class LLMExecutor: @unchecked Sendable {
                     )
                     if classified.isTransportFailure {
                         retryingTransport = true
-                        if case ModelError.streamStalled = error {
-                            retryAfterFirstContentStall = snapshot.networkStarted && snapshot.firstContentAt == nil
-                        }
                         let reason = stallReason ?? (connecting ? "尚未连上模型服务" : "模型请求中断")
                         journal.notice("第 \(round) 轮 · \(reason)，重试 \(state.retryCount)/\(retryLimit)")
                     }
