@@ -92,7 +92,16 @@ final class AppAgentChatPanelGeometryTests: XCTestCase {
     }
 
     func testInputBarGesturesPublishOnlyTheirFinalOcclusion() throws {
+        let defaults = UserDefaults.standard
+        let placementKey = AppAgentUserDefaultsInputBarLayoutStore.collapsedPlacementKey
+        let originalPlacement = defaults.object(forKey: placementKey)
+        defer {
+            defaults.set(originalPlacement, forKey: placementKey)
+        }
+
+        // 从默认位置开始，避免历史位置已在右上角，拖动松手后回到原位而没有几何变化。
         let controller = makeLaidOutViewController()
+        controller.storedCollapsedInputBarPlacement = nil
         let bar = controller.inputBar
         let spy = UIStateSpy()
         controller.uiDelegate = spy
