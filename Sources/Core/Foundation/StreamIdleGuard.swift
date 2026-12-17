@@ -78,6 +78,25 @@ enum StreamIdleGuard {
                 return min(streamingLimit, max(idleLimit, 2 * measuredLatency))
             }
 
+            func stallDetails(idle: TimeInterval) -> (phase: String, reason: String) {
+                let elapsed = String(format: "%.0f 秒", idle)
+                if firstContentAt != nil {
+                    return ("streaming", "模型已" + elapsed + "没有新内容")
+                }
+                if waitingForConnection {
+                    return ("connecting", "尚未连上模型服务")
+                }
+                if metrics.headersReceived == nil && firstLineAt == nil {
+                    if metrics.uploadFinished != nil {
+                        return ("sent", elapsed + "未收到服务响应")
+                    }
+                    if metrics.firstUpload != nil {
+                        return ("uploading", elapsed + "内未确认请求发送完成")
+                    }
+                }
+                return ("firstContent", elapsed + "未收到模型内容")
+            }
+
             var diagnostic: String {
                 func timestamp(_ date: Date?) -> String {
                     guard let date else {

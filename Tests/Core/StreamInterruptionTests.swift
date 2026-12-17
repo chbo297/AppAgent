@@ -177,6 +177,24 @@ final class StreamInterruptionTests: XCTestCase {
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
     }
 
+    func testStallNoticeUsesLatestConfirmedNetworkMilestone() {
+        var snapshot = StreamIdleGuard.Activity.Snapshot()
+        snapshot.uploadPendingSince = snapshot.startedAt
+        XCTAssertEqual(snapshot.stallDetails(idle: 15).phase, "connecting")
+        snapshot.metrics.firstUpload = 1
+        XCTAssertEqual(snapshot.stallDetails(idle: 25).reason, "25 秒内未确认请求发送完成")
+        snapshot.metrics.uploadFinished = 2
+        XCTAssertEqual(snapshot.stallDetails(idle: 25).reason, "25 秒未收到服务响应")
+        snapshot.metrics.uploadFinished = nil
+        snapshot.metrics.headersReceived = 3
+        XCTAssertEqual(snapshot.stallDetails(idle: 25).reason, "25 秒未收到模型内容")
+        snapshot.metrics.headersReceived = nil
+        snapshot.firstLineAt = snapshot.startedAt
+        XCTAssertEqual(snapshot.stallDetails(idle: 25).phase, "firstContent")
+        snapshot.firstContentAt = snapshot.startedAt
+        XCTAssertEqual(snapshot.stallDetails(idle: 10).phase, "streaming")
+    }
+
     func testUnsentRequestRetriesOnceWithoutSpendingAnotherRound() async throws {
         for limit in [1, 4] {
             let provider = NetworkFailureProvider(failures: 4, error: URLError(.timedOut), pending: true)

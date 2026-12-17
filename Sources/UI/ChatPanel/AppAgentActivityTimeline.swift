@@ -372,6 +372,10 @@ public struct AppAgentActivityTimeline: Equatable {
             case .requesting:
                 let elapsed = max(0, Int(now.timeIntervalSince(requestStartedAt ?? startedAt)))
                 if let requestProgress, let action = requestProgress.actionTitle {
+                    // The elapsed time belongs to the previous attempt, not the upcoming retry.
+                    if requestProgress.phase == .backoff {
+                        return round + action + "…"
+                    }
                     return round + action + " · \(elapsed) 秒"
                 }
                 return round + "等待模型响应 · 已等 \(elapsed) 秒"

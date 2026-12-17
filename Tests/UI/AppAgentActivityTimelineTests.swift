@@ -115,7 +115,11 @@ final class AppAgentActivityTimelineTests: XCTestCase {
             XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 正在输出…")
         }
         ui.advanceRequest(.backoff, requestID: "request")
-        XCTAssertEqual(ui.runActivity?.requestProgress?.actionTitle, "准备第 2 次重试")
+        let waiting = try XCTUnwrap(ui.runActivity)
+        var timeline = AppAgentActivityTimeline(startedAt: start)
+        timeline.setStage(.requesting)
+        timeline.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: waiting))
+        XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(47)), "第 1 轮 · 准备第 2 次重试…")
     }
 
     func testRetryHistoryDoesNotReplaceLiveProgress() {

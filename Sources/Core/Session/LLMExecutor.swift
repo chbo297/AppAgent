@@ -1189,11 +1189,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 var diagnostic = classified.message
                 var stallReason: String?
                 if case ModelError.streamStalled(let idle) = error {
-                    let waiting = snapshot.firstContentAt == nil
-                    let phase = waiting ? "firstContent" : "streaming"
+                    let details = snapshot.stallDetails(idle: idle)
                     let limit = session.executionPolicy.streamIdleTimeout
-                    diagnostic += " phase=\(phase) idlePolicy=\(limit)s deadline=\(snapshot.deadlineInterval(idleLimit: limit))s \(snapshot.diagnostic)"
-                    stallReason = String(format: waiting ? "%.0f 秒未收到模型内容" : "模型已 %.0f 秒没有新内容", idle)
+                    diagnostic += " phase=\(details.phase) idlePolicy=\(limit)s deadline=\(snapshot.deadlineInterval(idleLimit: limit))s \(snapshot.diagnostic)"
+                    stallReason = details.reason
                 } else if connecting {
                     diagnostic += " phase=connecting"
                 }
