@@ -130,6 +130,32 @@ final class UnifiedCapabilityTests: XCTestCase {
         XCTAssertTrue(write.stringValue.contains("read-only") || write.stringValue.contains("Session"))
     }
 
+    func testExplicitSkillFileUsesBodyAccessRules() async throws {
+        let root = try temporaryDirectory()
+        let folder = root.appendingPathComponent("manual", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try """
+        ---
+        name: manual
+        description: User-selected skill
+        disable-model-invocation: true
+        ---
+        Private body
+        """.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let tool = SkillTool(manager: SkillsManager(userSkillsURL: root))
+        let session = AISession(id: UUID().uuidString)
+        let selection = TurnSkillSelection(session: ObjectIdentifier(session), turnID: session.currentTurnID, name: "manual")
+        try await TurnSkillSelection.$current.withValue(selection) {
+            XCTAssertTrue(session.hasExplicitlySelectedSkill("manual"))
+            let result = try await tool.execute(arguments: [
+                "op": .string("load"), "name": .string("manual"), "file_path": .string("SKILL.md")
+            ], session: session)
+            guard case .error = result else {
+                return XCTFail("A linked-file grant must not allow a body load.")
+            }
+        }
+    }
+
     func testSkillCatalogDoesNotLoadLinkedResourceContents() async throws {
         let root = try temporaryDirectory()
         let skillRoot = root.appendingPathComponent("skills/sample", isDirectory: true)
@@ -162,6 +188,23 @@ final class UnifiedCapabilityTests: XCTestCase {
         XCTAssertTrue(design?.content.contains("viewport proportions") == true)
         XCTAssertTrue(design?.content.contains("session read_image") == true)
         XCTAssertTrue(design?.content.contains("specified frame") == true)
+
+        let tool = SkillTool(manager: manager)
+        let session = AISession(id: UUID().uuidString)
+        var args: [String: JSONValue] = ["op": .string("load"), "name": .string("sample")]
+        let normal = try await tool.execute(arguments: args, session: session)
+        args["file_path"] = .string("SKILL.md")
+        let explicit = try await tool.execute(arguments: args, session: session)
+        XCTAssertEqual(json(explicit), json(normal))
+        XCTAssertEqual(json(explicit)?["content"]?.stringValue, "# Body\nUse the reference when needed.")
+        args["file_path"] = .string("references/api.md")
+        let reference = try await tool.execute(arguments: args, session: session)
+        XCTAssertEqual(json(reference)?["content"]?.stringValue, "reference body")
+        args["file_path"] = .string("../SKILL.md")
+        let invalid = try await tool.execute(arguments: args, session: session)
+        guard case .error = invalid else {
+            return XCTFail("An invalid linked path must not resolve to the skill body.")
+        }
 
         let loaded = await manager.skill(named: "sample")
         XCTAssertEqual(loaded?.content, "# Body\nUse the reference when needed.")

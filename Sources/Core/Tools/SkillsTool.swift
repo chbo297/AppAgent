@@ -34,7 +34,7 @@ public struct SkillTool: ToolProtocol {
                 description: "Skill name for op='load', 'create', or 'delete'."
             ),
             "file_path": .string(
-                description: "Optional linked resource path for op='load'."
+                description: "Omit for the skill body. For a linked resource, use a path from linked_files."
             ),
             "content": .string(
                 description: "Complete SKILL.md content for op='create'."
@@ -82,9 +82,11 @@ public struct SkillTool: ToolProtocol {
             if let path = arguments["file_path"], path.stringValue == nil {
                 return .error("Expected a linked resource path string for file_path.")
             }
+            // Resolve the body before checking access. A linked-file grant cannot grant the body.
+            let path = arguments["file_path"]?.stringValue
             return await load(
                 name: arguments["name"]?.stringValue,
-                filePath: arguments["file_path"]?.stringValue,
+                filePath: path == "SKILL.md" ? nil : path,
                 session: session,
                 manager: manager
             )
