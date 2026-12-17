@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 ### Added
+- Support preparing reusable native slots at the start of a user turn and checking when a single tool action can provide a verified reply.
+- Explain app behavior in plain language by default and expand technical details on request.
 - Responses diagnostics count events and UTF-8 payload bytes by category. Requests and tool argument objects use stable key ordering.
 - Model request diagnostics report provider and tool timings, network transaction sizes and durations, and token usage including reported cache reads, writes and reasoning.
 - Multi-operation tools can send a guide with the first result of each operation, keeping follow-up details out of initial tool definitions.

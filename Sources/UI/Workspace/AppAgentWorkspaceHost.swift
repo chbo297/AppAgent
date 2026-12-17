@@ -29,6 +29,11 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
         get
     }
 
+    /// 需要窗口才能预绘的插槽可选用。视图初始隐藏，由插槽在绑定并就绪后显示。
+    var preloadsInWindow: Bool {
+        get
+    }
+
     /// 换成某个会话的内容。
     ///
     /// - Parameters:
@@ -105,6 +110,7 @@ public extension AppAgentWorkspaceSheetSlot {
 public final class AppAgentWorkspaceSlotChannel {
     let id = UUID().uuidString
     var receive: ((String, JSONValue, HostEvent?) -> Void)?
+
     var estimateHalfTop: (() -> CGFloat?)?
 
     /// 标准半屏面板的预计顶边（插槽坐标）。仅用于提前准备，实际位置以面板布局回执为准。
@@ -196,6 +202,10 @@ public protocol AppAgentWorkspaceHost: AnyObject {
 
 /// 不关心安全区的插槽视图（纯背景）不必实现；普通 UIKit 内容的插槽不必提供截图。
 public extension AppAgentWorkspaceSlotView {
+
+    var preloadsInWindow: Bool {
+        false
+    }
 
     func workspaceActivityDidChange(isActive: Bool) {
     }

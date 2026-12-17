@@ -2215,6 +2215,40 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(session.uiState.runStage, .requesting)
     }
 
+    private final class StartRecorder: AIAgentDelegate {
+        let turns = Locked<[Int]>(wrappedValue: [])
+
+        func aiAgent(_ aiAgent: AIAgent, session: AISession, didStartUserTurn turnID: Int) {
+            turns.mutate { values in
+                values.append(turnID)
+            }
+        }
+    }
+
+    func testOnlyUserTurnsNotifyPreparationOnce() async {
+        let providers = ModelProviderCentral()
+        await providers.register(name: "mock", provider: FixedTextReplyProvider(reply: "hi"))
+        let agent = makeIsolatedAgent(
+            profile: AIAgentProfile(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            providerCentral: providers,
+            modelPolicy: ModelPolicy(primary: "mock/fixed-model"),
+            sessionStorage: InMemorySessionStorage()
+        )
+        let recorder = StartRecorder()
+        agent.delegate = recorder
+        let session = await agent.createSession(title: "Foreground")
+        for await _ in session.sendMessage("First") {
+            XCTAssertEqual(recorder.turns.wrappedValue, [session.currentTurnID])
+        }
+        let first = session.currentTurnID
+        for await _ in session.sendAppRequest("Background") {
+        }
+        XCTAssertEqual(recorder.turns.wrappedValue, [first])
+        for await _ in session.sendMessage("Next") {
+        }
+        XCTAssertEqual(recorder.turns.wrappedValue, [first, session.currentTurnID])
+    }
+
     /// 正常一轮走完：阶段推到 .finished，且没有失败阶段。
     func testSuccessfulRunEndsAtFinishedStage() async {
         let providerCentral = ModelProviderCentral()

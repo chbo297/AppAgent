@@ -206,6 +206,12 @@ public struct AIAgentProfile: Sendable {
             Open a product entry within the app. An entry may open one page or start a multi-page
             product flow. Call with no arguments to list available entries first.
             """,
+        "app_ui": """
+            When explaining how the app works, start with the user-visible behavior, then briefly explain
+            what supplies the data and what controls the result in plain language. Do not ask for a job title.
+            Match the depth to the current request and relevant follow-ups. Give requested fields or protocols
+            directly. Include source code, class and method names only when requested or already in scope.
+            """,
         "app_action": """
             List actions with no arguments if needed. Execute requested routine actions using the app's
             normal validation. Leave confirmation dialogs to the user.

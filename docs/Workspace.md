@@ -211,14 +211,25 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 
 - `ui.workspace.configure(host: AppAgentWorkspaceHost?)` 只配置扩展；nil 移除扩展，H5 仍可用。可重复调用以刷新插槽描述或扩展开关。
   同一 agent、宿主、扩展开关和有效插槽描述再次配置时，仍刷新界面，跳过已有会话的工具重装。
-  注册只存描述。明确需要某个原生插槽时，前台宿主可用 `prepareSlotView(named:forSession:)` 提前创建可复用视图。准备操作不挂载视图，不切换页面，实际显隐仍由会话数据决定。
-  换提供方先解绑并释放旧资源，不复用旧提供方的插槽视图。
+  注册只存描述。创建、复用和释放时机见[原生插槽生命周期](#原生插槽生命周期)。
 - `ui.workspace.isEnabled` 默认 true，是整个工作区的 **UI 开关**：false 释放展示资源，true 按当前会话恢复；不删除或阻止 Session 数据读写。
   宿主的 `workspaceIsEnabled()` 默认 true，只控制插槽和页面动作扩展，false 不关闭 SDK 的纯 H5。
 - 会话切换、面板状态、UI 隐藏由内部控制器直接送到 `AgentWorkspaceUI`，宿主不转发。
   `ui.hide()` 隐藏整套 UI（含小球），不改 `session.workspace`；隐藏时改会话或 DisplayState 不会自动唤起界面。
 - UIKit 下 Core 默认注册纯 H5 `workspace` 工具；配置宿主后 SDK 按 agent 更新不可变插槽描述，不把宿主配置写入共享 `ToolCentral.default`。
   `slots` 为空时只有 H5 层，显式工具禁用与策略过滤仍生效。
+
+## 原生插槽生命周期
+
+每个 `AgentUI` 按需创建一个工作区容器和一个页面控制器，按插槽名各缓存一个原生视图。Session 保存工作区数据，不持有这套 UI。新建空会话不会创建视图，切换会话也不会复制缓存。不同 `AgentUI` 有各自的缓存。
+
+1. **准备**。前台宿主可在业务操作开始时，或通过 `AIAgentDelegate.aiAgent(_:session:didStartUserTurn:)` 在首轮模型请求前异步准备常用插槽。回调只针对已接受的顶层用户提问，每轮一次。切到主线程后复核当前会话和轮次，再调用 `prepareSlotView(named:forSession:)`。命中缓存时直接返回，不改变现有绑定、挂载位置或显隐状态。
+2. **创建**。首次准备或实际展示时，`sharedSlotView(named:)` 在缓存为空时调用宿主工厂。提前准备默认只创建视图。声明 `preloadsInWindow` 的插槽若初始隐藏、尚无父视图且聊天窗口可用，SDK 可在首次准备时将其挂在窗口底层预绘，不打开工作区或绑定数据。
+3. **展示和切换**。渲染器调用 `bind(session:content:state:)`，插槽就绪后自行显示。换会话或切换到其他轮次结果时，旧插槽先解绑，随后按目标结果需要重新挂载。原生视图可复用，H5 文档单独管理。仅更新当前插槽的内容或状态时，仍使用原视图。
+4. **暂时离开**。App 暂时失活且原会话仍展开时保留挂载、暂停交互，可用 `saveInteractionState()` 回存现场。页面撤下或换插槽时调用 `unbind()` 并移出画布。缓存没有按轮次或时长淘汰的策略。
+5. **释放和重建**。移除插槽名时释放对应视图。更换或移除宿主、重新配置检测到扩展关闭、关闭工作区 UI 或永久卸载 UI 时释放缓存。收到内存告警且容器没有挂载页面，或收到告警时 App 已在后台，也会释放缓存。前台页面仍挂载时保留缓存。释放时调用 `dispose()`，保留会话数据，下次准备或展示再按需创建。
+
+实现见 [AgentWorkspaceUI](../Sources/UI/Workspace/AgentWorkspaceUI.swift) 和 [AppAgentWorkspacePageVC](../Sources/UI/Workspace/AppAgentWorkspacePageVC.swift)。[AgentWorkspaceUITests](../Tests/UI/AgentWorkspaceUITests.swift) 覆盖跨会话复用、失活恢复、重配、内存告警和释放。
 
 ## 只读指标试点
 
@@ -301,9 +312,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - **宿主预检**用 `ui.workspace.hasHostUIBinding(sessionId:)` 判断会话是否仍绑定显示中的 AgentUI。小球和暂时失活的场景均可通过这项检查。宿主同步提交界面时可在同一 MainActor 执行段内使用 `canAffectHostUI(sessionId:)` 检查即时就绪状态。两者均为瞬时判断，跨异步准备的工具用 [SessionUIBoundTool](ToolSafety.md) 保留初始绑定并复核授权。
 - **工作区实际可见性**用于页面命令、读取、截图和原生插槽，操作要求当前页面已挂载并处于前台。`workspace` 的数据操作随时写入所属会话。
 - **只显示会话的工作区**：不属于任何会话的页面（例如宿主保存的需求页）由宿主自己的页面展示，SDK 不提供借用容器的接口。
-- **每个 AgentUI 的每个插槽名一个视图**：第一次显示该插槽时向宿主要一次，哪个会话到前台就 `bind(session:content:state:)`
-  给哪个。App 失活时可用 `saveInteractionState()` 回存现场，返回当前已应用的完整 state；页面撤下或换插槽时 `unbind()`，功能关闭或内存告警且没人在用时 `dispose()`。
-  原生插槽保留绑定的 Session，回调/解绑写回它，不写回当前前台会话。
+- 原生插槽按[生命周期](#原生插槽生命周期)复用。回调和解绑只向原绑定 Session 回写，避免切换时写入新的前台会话。`saveInteractionState()` 返回当前已应用的完整 state。
 - 当前插槽的 content / state 变化也会 bind；字典没变或只改 H5 时不重新绑定。宿主按差异应用，避免重置未变的用户交互。
 - 同一会话、同一轮工作区内，只改标题、插槽数据或 H5 state 时复用页面，保留滚动位置和焦点。文件变化、插槽背景在透明与不透明之间切换或切换工作区实例时重新加载。
 - 文档替换即失效旧 invoke 占用和回调，新文档不等待旧文档超时；已经发给宿主的动作不会因此取消。

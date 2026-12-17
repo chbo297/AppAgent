@@ -604,6 +604,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             boundSlotContent = content
             boundSlotState = state
         }
+        // 隐藏预绘期间透出宿主界面，避免先显示空画布。
+        canvas.backgroundColor = slot.preloadsInWindow ? .clear : .systemBackground
         if slot.view.superview !== canvas {
             slot.view.translatesAutoresizingMaskIntoConstraints = true
             slot.view.autoresizingMask = []
@@ -640,6 +642,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         slotSession = nil
         boundSlotContent = [:]
         boundSlotState = [:]
+        canvas.backgroundColor = .systemBackground
         if slot.view.superview === canvas {
             slot.view.removeFromSuperview()
         }

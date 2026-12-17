@@ -220,6 +220,11 @@ public final class LLMExecutor: @unchecked Sendable {
             await background.checkpoint()
             guard !Task.isCancelled else { journal.failed(AIAgentError.cancelled); return }
 
+            if case .user = request, session.delegationDepth == 0, session.decisionParent == nil,
+               self.isActiveRun(runID), let agent = session.agentMask?.agent {
+                agent.delegate?.aiAgent(agent, session: session, didStartUserTurn: turnID)
+            }
+
             let hasHostContextHistory = session.messages.contains { message in
                 message.messageType == .hostState || message.messageType == .hostStateChange
             }
@@ -1443,12 +1448,19 @@ public final class LLMExecutor: @unchecked Sendable {
                 // Each step must be a single intact call, with no partial answer or discarded work.
                 let eligible = isPlainRequest && stopReason == .toolUse && toolCalls.count == 1
                     && assistantText.isEmpty && discardedToolNames.isEmpty
-                let (toolResultParts, terminalError, output) = await executeToolsConcurrently(
-                    calls: toolCalls,
-                    session: session,
-                    loopDetector: &state.loopDetector,
-                    journal: journal
-                )
+                let step = state.iteration - emptyRetries
+                let direct = eligible && step == 1 && toolCalls.first?.arguments[Tool.completionKey] == .bool(true)
+                    && toolCalls.first.flatMap { call in
+                        session.tool(named: call.name)?.directCompletion
+                    } != nil
+                let (toolResultParts, terminalError, output) = await Tool.$directCompletionRequested.withValue(direct) {
+                    await executeToolsConcurrently(
+                        calls: toolCalls,
+                        session: session,
+                        loopDetector: &state.loopDetector,
+                        journal: journal
+                    )
+                }
 
                 toolBatchMs = Int((ProcessInfo.processInfo.systemUptime - batchStart) * 1000)
 
@@ -1468,7 +1480,6 @@ public final class LLMExecutor: @unchecked Sendable {
                     role: .user, content: toolResultParts, turnID: turnID
                 )
                 state.currentMessages.append(toolResultMessage)
-                let step = state.iteration - emptyRetries
                 let previous = preparation
                 preparation = nil
                 var completion: Tool.Completion?

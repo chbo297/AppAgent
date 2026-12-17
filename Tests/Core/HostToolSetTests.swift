@@ -191,6 +191,25 @@ final class HostToolSetTests: XCTestCase {
         }.joined(separator: "\n")
     }
 
+    func testPageExplanationsFollowTheEverydayUITool() async throws {
+        let tools = ToolCentral()
+        await tools.register(RuntimeInspectTool.ui(provider: StubRuntimeProvider()))
+        let agent = makeIsolatedAgent(
+            profile: AIAgentProfile(identity: "Host assistant", registerBuiltInTools: false),
+            toolCentral: tools
+        )
+        let session = await agent.createSession()
+        let rules = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["app_ui"])
+        XCTAssertTrue(rules.contains("user-visible behavior"))
+        XCTAssertTrue(rules.contains("relevant follow-ups"))
+        XCTAssertTrue(rules.contains("requested fields or protocols"))
+        let enabled = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertTrue(promptText(enabled).contains(rules))
+        session.toolPolicy = .init(excludedNames: ["app_ui"])
+        let disabled = await session.executor.assembleSystemPrompt(session: session)
+        XCTAssertFalse(promptText(disabled).contains(rules))
+    }
+
     func testRuntimeToolsAreSplitIntoEverydayUIAndDebugObjects() {
         let provider = StubRuntimeProvider()
         let ui = RuntimeInspectTool.ui(provider: provider)

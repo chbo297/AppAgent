@@ -309,12 +309,19 @@ public final class AgentWorkspaceUI: NSObject {
         return page.slotView
     }
 
-    /// 提前创建可复用的宿主插槽。挂载和显隐仍由会话的 Workspace 决定。
+    /// 提前创建插槽。仅首次创建时允许隐藏预绘，不绑定数据或移动已挂载的视图。
     public func prepareSlotView(named name: String, forSession sessionId: String) throws -> (any AppAgentWorkspaceSlotView)? {
         guard isEnabled, canAffectHostUI(sessionId: sessionId) else {
             return nil
         }
-        return try sharedSlotView(named: name)
+        let isNew = slotViews[name] == nil
+        let slot = try sharedSlotView(named: name)
+        if isNew, slot.preloadsInWindow, slot.view.isHidden, slot.view.superview == nil,
+           let host = chatViewController?.viewIfLoaded, host.window != nil, !host.bounds.isEmpty {
+            slot.view.frame = host.bounds
+            host.insertSubview(slot.view, at: 0)
+        }
+        return slot
     }
 
     /// 当前显示页面的运行情况（触摸分配、加载失败、脚本报错）；该会话的页面不在前台时为 nil。

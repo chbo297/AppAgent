@@ -129,7 +129,7 @@ final class ConfirmedReplyTests: XCTestCase {
         await providers.register(name: "p", provider: provider)
         let tools = ToolCentral()
         try await tools.registerHost(HostToolSet(namespace: "testhost", displayName: "Test", summary: "Host",
-                                                 tools: [PanelTool(variant: variant), PrepareTool(variant: variant)]))
+                                                 tools: [PanelTool(variant: variant, partial: partial), PrepareTool(variant: variant)]))
         if variant == .otherHost {
             try await tools.registerHost(HostToolSet(namespace: "other", displayName: "Other", summary: "Host",
                                                      tools: [PrepareTool(variant: variant)]))
@@ -167,6 +167,7 @@ private struct PanelTool: ToolProtocol {
     let description = "Show a panel."
     let parameters = Tool.Schema(properties: [:], required: [])
     let variant: Variant
+    var partial = false
 
     func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         XCTAssertTrue(arguments.isEmpty)
@@ -175,6 +176,7 @@ private struct PanelTool: ToolProtocol {
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         XCTAssertTrue(arguments.isEmpty)
+        XCTAssertEqual(Tool.canCompleteDirectly, !partial && [.single, .submitted, .failed, .blank].contains(variant), "\(variant)")
         if variant == .failed {
             return .error("failed")
         }

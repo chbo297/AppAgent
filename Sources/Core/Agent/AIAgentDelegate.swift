@@ -17,6 +17,10 @@ public protocol AIAgentDelegate: AnyObject, Sendable {
     /// Called when a session is deleted.
     func aiAgent(_ aiAgent: AIAgent, didDeleteSession sessionId: String)
 
+    /// Called once for an admitted top-level user turn, before the first model request.
+    /// Schedule optional preparation asynchronously. Recheck the session before touching UI.
+    func aiAgent(_ aiAgent: AIAgent, session: AISession, didStartUserTurn turnID: Int)
+
     /// Called when a session completes an agent run.
     func aiAgent(_ aiAgent: AIAgent, session: AISession, didCompleteRun result: AIAgentFinish)
 
@@ -42,6 +46,9 @@ public protocol AIAgentDelegate: AnyObject, Sendable {
 extension AIAgentDelegate {
     public func aiAgent(_ aiAgent: AIAgent, didCreateSession session: AISession) {}
     public func aiAgent(_ aiAgent: AIAgent, didDeleteSession sessionId: String) {}
+    public func aiAgent(_ aiAgent: AIAgent, session: AISession, didStartUserTurn turnID: Int) {
+    }
+
     public func aiAgent(_ aiAgent: AIAgent, session: AISession, didCompleteRun result: AIAgentFinish) {}
     public func aiAgent(_ aiAgent: AIAgent, session: AISession, didRejectRun error: Error) {}
     public func aiAgent(_ aiAgent: AIAgent, session: AISession, didEncounterError error: Error) {}

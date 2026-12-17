@@ -206,6 +206,8 @@ A tool opts in by providing a synchronous `directCompletion` handler. Providers 
 
 The executor considers only an intact first-round single call from a plain user request with no preceding answer text. The handler checks the executed arguments and actual receipt without additional I/O. Return `.confirmed(reply:)` only for a verified outcome, otherwise `.continueWithModel`. Missing or invalid metadata, failed calls and empty replies continue normally. App triggers, delegated sessions, attachments and explicit skills are excluded. Authorization, history and final delivery retain their usual paths.
 
+During execution, `Tool.canCompleteDirectly` indicates whether this call is eligible for the single-action handler and the model opted in. Use it to skip optional receipt collection when the model will continue anyway. The flag does not prove success or grant permission. The handler must still verify the result.
+
 For two-step requests, the final tool can separately implement `completionAfterResult`. Both steps must be single intact calls in a plain request. The first must return successful JSON and omit the flag or set it to false. The second must explicitly set it to true. The executor passes the first call’s local tool name, stripped arguments and typed receipt only within the same tool origin. Verify the operation, identity and final state across both receipts. For images, optional `ImageOutput.receipt` carries local evidence separately from the caption. Fail closed when any check, requested review or further work remains. Existing `directCompletion` handlers still apply only to first-round calls.
 
 ### Definition audit

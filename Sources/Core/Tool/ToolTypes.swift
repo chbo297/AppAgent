@@ -17,6 +17,14 @@ public enum Tool {
         case confirmed(reply: String)
     }
 
+    @TaskLocal static var directCompletionRequested = false
+
+    /// True only for an eligible, explicitly marked single action. Tools can skip
+    /// optional receipt collection otherwise. The receipt still has to pass directCompletion.
+    public static var canCompleteDirectly: Bool {
+        directCompletionRequested
+    }
+
     /// Decide from the executed arguments and receipt alone. Never perform additional I/O.
     public typealias CompletionHandler = @Sendable ([String: JSONValue], Output) -> Completion
 
