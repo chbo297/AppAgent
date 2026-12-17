@@ -22,6 +22,14 @@ public struct SessionRunActivity: Sendable {
     public let runID: UUID
     public let turnID: Int
     public let startedAt: Date
+    // Only the current attempt needs transport progress. It is never written to the conversation.
+    struct RequestProgress: Sendable, Equatable {
+        let id: String
+        let retry: Int
+        var phase: StreamIdleGuard.Activity.Phase = .requesting
+    }
+
+    fileprivate(set) var requestProgress: RequestProgress?
     public fileprivate(set) var events: [Event] = []
 }
 
@@ -190,6 +198,29 @@ public final class SessionUIState: @unchecked Sendable {
         dispatchCallback(callback, key: Self.runActivityKey)
     }
 
+    func beginRequest(_ request: SessionRunActivity.RequestProgress, runID: UUID, turnID: Int) {
+        lock.writeSync {
+            guard _activityRunID == runID, _activityTurnID == turnID else {
+                return
+            }
+            _runActivities[turnID]?.requestProgress = request
+        }
+    }
+
+    func advanceRequest(_ phase: StreamIdleGuard.Activity.Phase, requestID: String) {
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard _activityRunID != nil, let turnID = _activityTurnID,
+                  let current = _runActivities[turnID]?.requestProgress,
+                  current.id == requestID, current.phase.rawValue < phase.rawValue else {
+                return nil
+            }
+            _runActivities[turnID]?.requestProgress?.phase = phase
+            _chatContentRevision &+= 1
+            return _onChange
+        }
+        dispatchCallback(callback, key: Self.runActivityKey)
+    }
+
     func beginActivityAttempt(runID: UUID, turnID: Int) {
         lock.writeSync {
             guard _activityRunID == runID, _activityTurnID == turnID else {
@@ -236,6 +267,9 @@ public final class SessionUIState: @unchecked Sendable {
         lock.writeSync {
             guard _activityRunID == runID else {
                 return
+            }
+            if let turnID = _activityTurnID {
+                _runActivities[turnID]?.requestProgress = nil
             }
             _activityRunID = nil
         }

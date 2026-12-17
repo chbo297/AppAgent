@@ -88,6 +88,36 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.elapsed(), 18)
     }
 
+    func testRequestPhasesUseExistingStageAcrossReloadAndWorkspace() throws {
+        let ui = SessionUIState()
+        let run = UUID()
+        let start = Date(timeIntervalSince1970: 500)
+        ui.beginRunActivity(runID: run)
+        ui.openRunActivity(runID: run, turnID: 1, startedAt: start)
+        ui.beginRequest(.init(id: "request", retry: 1), runID: run, turnID: 1)
+        let phases: [(StreamIdleGuard.Activity.Phase, String)] = [
+            (.connecting, "连接模型服务"), (.uploading, "发送请求"), (.sent, "等待服务响应"),
+            (.receiving, "等待模型内容"), (.arguments, "生成工具参数")
+        ]
+        for (phase, title) in phases {
+            ui.advanceRequest(phase, requestID: "request")
+            let runtime = try XCTUnwrap(ui.runActivity)
+            var timeline = AppAgentActivityTimeline(startedAt: start)
+            timeline.setStage(.requesting)
+            timeline.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: runtime))
+            XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(5)),
+                           "第 1 轮 · 重试 1 · " + title + " · 5 秒")
+            XCTAssertEqual(timeline.stage, .requesting)
+            let workspace = AppAgentWorkspaceProgress(stage: .requesting, text: "", toolTitle: nil,
+                                                      request: runtime.requestProgress)
+            XCTAssertEqual(workspace.title, "重试 1 · " + title + "…")
+            timeline.setStage(.streaming)
+            XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 正在输出…")
+        }
+        ui.advanceRequest(.backoff, requestID: "request")
+        XCTAssertEqual(ui.runActivity?.requestProgress?.actionTitle, "准备第 2 次重试")
+    }
+
     func testRetryHistoryDoesNotReplaceLiveProgress() {
         let start = Date(timeIntervalSince1970: 200)
         var record = AIAgentTurnRecord(turnID: 1, startedAt: start, stage: .requesting,

@@ -15,6 +15,7 @@
 - **发送起点**。输入栏点击发送时记录 `[InputBar] sendMetrics`。同一设备单调时钟下，`eventMs` 为触控事件时间（0 表示事件不可用），`uptimeMs` 为进入发送回调后的采样时间。按同一次发送与首轮 `iterationStartMs` 对齐。自动化开始查找按钮、触控、页面 DOM 就绪、界面可见是不同时间点，不可互换。
 - **用量与估算**。以服务商返回的明细为准。OpenAI Responses 的 `inputTokens` 包含缓存读取 `cachedTokens` 和缓存写入 `cacheWriteTokens`，其中长时写入 `cacheWrite12hTokens` 是写入的子集。估算时从总输入扣除读写量，再按实际模型和缓存期限分别计价。`reasoningTokens` 已包含在 `outputTokens` 中。未返回的明细不视为零，日志不代表账单。
 - **请求性能**。在运行日志搜索 `[LLMExecutor] requestMetrics`。按 `request` ID 关联本次模型尝试与 HTTP 日志，`iteration` 统计请求尝试，`round` 是界面展示轮次，重试沿用原轮次。使用单调时钟，单位为毫秒。只记数字与请求 ID，缺失指标省略，显式上报的 0 保留。
+  - `uploadedMs` 记录已知请求体长度时的上传完成时间，相对网络开始计算。`firstEventMs` 是本次尝试启动至首个解析事件的耗时。结合 `firstArgumentsMs` 判断首个有效进展，取两者中更早的非空值，避免把等待完整工具参数的时间误算成静默。
   - `prepareMs` 从本次迭代开始到调用 provider。`providerMs` 从调用 provider 到流结束。`toolBatchMs` 是整批工具的实际等待时间，包括可能的用户确认。并行工具耗时不可相加。重试等待、历史提交和 UI 渲染另计。
   - `providerWaitMs` 从调用 provider 到开始构造请求，含调度和并发排队。`buildMs` 从构造请求到发起网络请求。`headersMs` 从发起网络请求到收到响应头。`firstTextMs` 与 `firstArgumentsMs` 均从调用 provider 起算，分别到首次非空文本或参数片段。这些时间都在 `providerMs` 内，不能叠加。
   - `requestBytes` 是请求体字节数。`inputTokens`、`outputTokens`、`cachedTokens` 与 `reasoningTokens` 读取协议上报的用量，后两项来自 OpenAI 兼容协议的明细。工具参数对象及请求体按键名稳定编码，数组顺序保留。缓存效果需用返回的明细验证。

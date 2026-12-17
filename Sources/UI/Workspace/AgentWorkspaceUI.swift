@@ -441,7 +441,9 @@ public final class AgentWorkspaceUI: NSObject {
             host?.workspaceProgressTitle(for: call) ?? "正在执行 \(call.name)…"
         }
         let text = record.stage == .streaming ? session.uiState.currentAttemptTextExcerpt(runID: runID) : ""
-        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title)
+        let activity = session.uiState.runActivity
+        let request = activity?.runID == runID ? activity?.requestProgress : nil
+        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title, request: request)
     }
 
     private func runningTool(for session: AISession, runID: UUID) -> AIAgentMessage.ToolCall? {

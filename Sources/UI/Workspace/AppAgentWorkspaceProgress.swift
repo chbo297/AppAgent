@@ -8,14 +8,15 @@ struct AppAgentWorkspaceProgress: Equatable {
     let title: String
     let detail: String
 
-    init(stage: AIAgentRunStage, text: String, toolTitle: String?) {
+    init(stage: AIAgentRunStage, text: String, toolTitle: String?,
+         request: SessionRunActivity.RequestProgress? = nil) {
         isGenerating = stage == .streaming
         detail = isGenerating ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : ""
         switch stage {
         case .preparing:
             title = "正在准备…"
         case .requesting:
-            title = "等待模型响应…"
+            title = (request?.actionTitle ?? "等待模型响应") + "…"
         case .streaming:
             title = "正在生成"
         case .tooling:

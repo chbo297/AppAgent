@@ -10,6 +10,33 @@
 #if canImport(UIKit)
 import Foundation
 
+extension SessionRunActivity.RequestProgress {
+
+    var actionTitle: String? {
+        let action: String
+        switch phase {
+        case .requesting:
+            guard retry > 0 else {
+                return nil
+            }
+            action = "等待模型响应"
+        case .connecting:
+            action = "连接模型服务"
+        case .uploading:
+            action = "发送请求"
+        case .sent:
+            action = "等待服务响应"
+        case .receiving:
+            action = "等待模型内容"
+        case .arguments:
+            action = "生成工具参数"
+        case .backoff:
+            return "准备第 \(retry + 1) 次重试"
+        }
+        return retry > 0 ? "重试 \(retry) · " + action : action
+    }
+}
+
 /// 过程中的一步。
 public struct AppAgentActivityItem: Equatable {
     public enum Kind: Equatable {
@@ -69,6 +96,7 @@ public struct AppAgentActivityTimeline: Equatable {
     public private(set) var finishedAt: Date?
     /// 模型执行轮数，与工具数分开；历史缺记录时由 assembler 按 assistant 消息回退。
     public private(set) var roundCount: Int
+    var requestProgress: SessionRunActivity.RequestProgress?
     var requestStartedAt: Date?
     /// 由 turnRecord 的终局投影。取消后，缺回执的工具需要单独的文案。
     var wasCancelled = false
@@ -90,6 +118,7 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 只转换当前 run 的临时内容；阶段/终局仍由 assembler 应用 turnRecord。
     init(activity: SessionRunActivity) {
         self.init(startedAt: activity.startedAt)
+        requestProgress = activity.requestProgress
         for event in activity.events {
             let count = items.count
             let finished = items.map(\.finishedAt)
@@ -180,6 +209,9 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 重建时补回本次展示中已见过的内容，不能把 live 的阶段/终局覆盖到记录上。
     /// 以共同 item 为锚合并：保留 reasoning 与工具的相对顺序，wire 的最终结果优先。
     mutating func preserveDisplayedItems(from displayed: AppAgentActivityTimeline) {
+        if isRunning {
+            requestProgress = displayed.requestProgress
+        }
         var merged = displayed.items
         var pending: [AppAgentActivityItem] = []
         for item in items {
@@ -339,6 +371,9 @@ public struct AppAgentActivityTimeline: Equatable {
                 return round + "准备请求…"
             case .requesting:
                 let elapsed = max(0, Int(now.timeIntervalSince(requestStartedAt ?? startedAt)))
+                if let requestProgress, let action = requestProgress.actionTitle {
+                    return round + action + " · \(elapsed) 秒"
+                }
                 return round + "等待模型响应 · 已等 \(elapsed) 秒"
             default:
                 break

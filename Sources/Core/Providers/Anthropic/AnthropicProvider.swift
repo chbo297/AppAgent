@@ -284,14 +284,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                         totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-            guard totalBytesSent > 0 else {
-                return
-            }
-            activity.state.mutate {
-                if $0.metrics.firstUpload == nil {
-                    $0.metrics.firstUpload = ProcessInfo.processInfo.systemUptime
-                }
-            }
+            activity.uploaded(total: totalBytesSent, expected: totalBytesExpectedToSend)
         }
     }
 
@@ -311,10 +304,12 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             $0.metrics.networkStarted = ProcessInfo.processInfo.systemUptime
             $0.metrics.requestBytes = request.httpBody?.count
         }
+        activity?.onPhase?(.connecting)
         let (bytes, response) = try await session.bytes(for: request, delegate: observer)
         activity?.state.mutate {
             $0.metrics.headersReceived = ProcessInfo.processInfo.systemUptime
         }
+        activity?.onPhase?(.receiving)
         guard let httpResponse = response as? HTTPURLResponse else {
             continuation.finish(throwing: ModelError.invalidResponse)
             return

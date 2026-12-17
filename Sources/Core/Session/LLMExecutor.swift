@@ -864,6 +864,7 @@ public final class LLMExecutor: @unchecked Sendable {
 
         // 每次请求都占用会话的总预算。传输重试沿用当前展示轮次，独立记录尝试次数。
         var preparation: Tool.PreviousResult?
+        var loadedGroup: String?
 
         // An empty retry consumes the request budget without advancing the tool sequence.
         var emptyRetries = 0
@@ -1021,7 +1022,11 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             Self.insertObservations(observations, into: &messagesForProvider)
             let requestID = UUID().uuidString
-            let activity = StreamIdleGuard.Activity()
+            let uiState = session.uiState
+            uiState.beginRequest(.init(id: requestID, retry: state.retryCount), runID: runID, turnID: turnID)
+            let activity = StreamIdleGuard.Activity { [weak uiState] phase in
+                uiState?.advanceRequest(phase, requestID: requestID)
+            }
             if retryAfterFirstContentStall {
                 activity.state.mutate {
                     $0.retryAfterFirstContentStall = true
@@ -1246,6 +1251,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         let reason = stallReason ?? (connecting ? "尚未连上模型服务" : "模型请求中断")
                         journal.notice("第 \(round) 轮 · \(reason)，重试 \(state.retryCount)/\(retryLimit)")
                     }
+                    uiState.advanceRequest(.backoff, requestID: requestID)
                     do {
                         try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     } catch {
@@ -1454,7 +1460,12 @@ public final class LLMExecutor: @unchecked Sendable {
                 // Each step must be a single intact call, with no partial answer or discarded work.
                 let eligible = isPlainRequest && stopReason == .toolUse && toolCalls.count == 1
                     && assistantText.isEmpty && discardedToolNames.isEmpty
-                let step = state.iteration - emptyRetries
+                // Loading the exact tool group once is setup, never evidence of business success.
+                let actionGroup = toolCalls.first.flatMap { call in
+                    session.tool(named: call.name)?.deferredGroup
+                }
+                let afterLoad = loadedGroup != nil && loadedGroup == actionGroup
+                let step = state.iteration - emptyRetries - (afterLoad ? 1 : 0)
                 let direct = eligible && step == 1 && toolCalls.first?.arguments[Tool.completionKey] == .bool(true)
                     && toolCalls.first.flatMap { call in
                         session.tool(named: call.name)?.directCompletion
@@ -1492,7 +1503,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 if eligible, let output, let call = toolCalls.first, let tool = session.tool(named: call.name) {
                     let arguments = Self.executableArguments(call.arguments)
                     let flag = call.arguments[Tool.completionKey]
-                    if flag == .bool(true) {
+                    if step == 1, loadedGroup == nil, tool is LoadToolsTool, flag == nil,
+                       case .text = output {
+                        loadedGroup = LoadToolsTool.requestedGroup(in: arguments)
+                    } else if flag == .bool(true) {
                         if step == 1 {
                             completion = tool.directCompletion?(arguments, output)
                         } else if step == 2, let previous, previous.origin == tool.origin {
@@ -1511,7 +1525,13 @@ public final class LLMExecutor: @unchecked Sendable {
                     journal.answered(AIAgentFinish(text: reply, updatedMessages: state.currentMessages))
                     return
                 }
-                state.providerMessages.append(toolResultMessage)
+                let loadsSkill = toolCalls.contains {
+                    $0.name == "skill" && $0.arguments["op"] == .string("load")
+                }
+                let providerResult = loadsSkill
+                    ? SimpleContextCompressor.reusingSkillLoads(toolResultMessage, in: state.providerMessages)
+                    : toolResultMessage
+                state.providerMessages.append(providerResult)
                 // Only persist tool calls together with their adjacent results.
                 journal.commitMessages(state.currentMessages)
                 continue

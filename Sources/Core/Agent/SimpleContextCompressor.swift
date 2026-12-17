@@ -357,6 +357,42 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
         return result
     }
 
+    /// Compare against the live provider context after compression. Original receipts stay in history.
+    static func reusingSkillLoads(_ results: AIAgentMessage, in context: [AIAgentMessage]) -> AIAgentMessage {
+        var pending: Set<String> = []
+        var visible: Set<String> = []
+        for message in context where message.turnID == results.turnID {
+            for part in message.content {
+                switch part {
+                case .toolUse(let call) where call.name == "skill" && call.arguments["op"] == .string("load"):
+                    pending.insert(call.id)
+                case .toolResult(let result) where pending.remove(result.toolCallId) != nil && !result.isError:
+                    visible.insert(result.content)
+                default:
+                    break
+                }
+            }
+        }
+        var changed = false
+        let parts = results.content.map { part -> AIAgentMessage.Content in
+            guard case .toolResult(let result) = part, pending.remove(result.toolCallId) != nil,
+                  !result.isError, result.images.isEmpty, result.file == nil,
+                  result.content.utf8.count > 128, !visible.insert(result.content).inserted,
+                  let json = try? JSONDecoder().decode(JSONValue.self, from: Data(result.content.utf8)),
+                  let name = json.objectValue?["name"]?.stringValue,
+                  json.objectValue?["content"]?.stringValue != nil else {
+                return part
+            }
+
+            // The full, deterministically encoded JSON includes both identity and content.
+            let resource = json.objectValue?["file_path"]?.stringValue ?? "SKILL.md"
+            changed = true
+            return .toolResult(.init(toolCallId: result.toolCallId,
+                                     content: "Unchanged \(name)/\(resource). Reuse the full result in this turn."))
+        }
+        return changed ? replacingContent(of: results, with: parts) : results
+    }
+
     /// Keep tool call/result pairs in history while loading procedural instructions only for the active turn.
     static func compactingEarlierSkillLoads(_ messages: [AIAgentMessage], currentTurnID: Int) -> [AIAgentMessage] {
         var loads: [String: String] = [:]
@@ -367,7 +403,8 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
             var replaced = false
             let parts = message.content.map { part -> AIAgentMessage.Content in
                 if case .toolUse(let call) = part, call.name == "skill",
-                   call.arguments["op"]?.stringValue == "load", call.arguments["file_path"] == nil,
+                   call.arguments["op"]?.stringValue == "load",
+                   call.arguments["file_path"] == nil || call.arguments["file_path"] == .string("SKILL.md"),
                    let name = call.arguments["name"]?.stringValue {
                     loads[call.id] = name
                 }

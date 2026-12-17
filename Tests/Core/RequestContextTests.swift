@@ -153,6 +153,45 @@ final class RequestContextTests: XCTestCase {
         XCTAssertEqual(try sentBody(for: 2), "Loaded skill: design-to-page. Reload if needed.")
     }
 
+    func testSkillReuseRequiresTheFullResultInTheLiveTurn() throws {
+        func load(_ id: String, turn: Int = 1) -> AIAgentMessage {
+            let call = AIAgentMessage.ToolCall(id: id, name: "skill", arguments: [
+                "op": .string("load"), "name": .string("guide"), "file_path": .string("SKILL.md")
+            ])
+            return AIAgentMessage(role: .assistant, content: [.toolUse(call)], turnID: turn)
+        }
+        let body = Tool.Output.json(.object([
+            "name": .string("guide"), "content": .string(String(repeating: "step ", count: 2000))
+        ])).stringValue
+        func result(_ id: String, _ text: String, turn: Int = 1, error: Bool = false) -> AIAgentMessage {
+            let receipt = AIAgentMessage.ToolCallResult(toolCallId: id, content: text, isError: error)
+            return AIAgentMessage(role: .user, content: [.toolResult(receipt)], turnID: turn)
+        }
+        let latest = result("b", body)
+        func projected(_ previous: [AIAgentMessage]) throws -> String {
+            let message = SimpleContextCompressor.reusingSkillLoads(latest, in: previous + [load("b")])
+            guard case .toolResult(let output)? = message.content.first else {
+                XCTFail("Missing tool result")
+                return ""
+            }
+            XCTAssertEqual(output.toolCallId, "b")
+            return output.content
+        }
+        let first = [load("a"), result("a", body)]
+        let reused = try projected(first)
+        XCTAssertLessThan(reused.utf8.count, 100)
+        XCTAssertTrue(reused.contains("guide/SKILL.md"))
+        XCTAssertEqual(try projected([]), body)
+        XCTAssertEqual(try projected([load("a"), result("a", body + "changed")]), body)
+        XCTAssertEqual(try projected([load("a"), result("a", body, error: true)]), body)
+        XCTAssertEqual(try projected([load("a", turn: 0), result("a", body, turn: 0)]), body)
+        let history = SimpleContextCompressor.compactingEarlierSkillLoads(first, currentTurnID: 2)
+        guard case .toolResult(let compact)? = history.last?.content.first else {
+            return XCTFail("Missing historical result")
+        }
+        XCTAssertEqual(compact.content, "Loaded skill: guide. Reload if needed.")
+    }
+
     func testSharedRegistryRoutesSkillLoadsToEachOwningAgent() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {

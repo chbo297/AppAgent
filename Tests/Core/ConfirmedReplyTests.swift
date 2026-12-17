@@ -53,6 +53,19 @@ final class ConfirmedReplyTests: XCTestCase {
         XCTAssertEqual(session.messages.last?.text, "Summary.")
     }
 
+    func testLoadingOnlyTheRequestedGroupCanPrecedeConfirmedAction() async throws {
+        for variant in [Variant.loaded, .unrelatedGroup, .failedLoad] {
+            let (agent, session, provider) = try await prepare(variant)
+            defer {
+                _ = agent
+            }
+            for await _ in session.executor.run("Open panel") {
+            }
+            XCTAssertEqual(provider.calls, variant == .loaded ? 2 : 3)
+            XCTAssertEqual(session.messages.last?.text, variant == .loaded ? "Opened." : "Summary.")
+        }
+    }
+
     func testAmbiguousOrIncompleteActionsContinue() async throws {
         for variant in [Variant.compound, .multiple, .submitted, .failed, .truncated, .priorText, .app, .blank, .missing, .invalid, .unsupported] {
             let (agent, session, provider) = try await prepare(variant)
@@ -128,6 +141,10 @@ final class ConfirmedReplyTests: XCTestCase {
         let providers = ModelProviderCentral()
         await providers.register(name: "p", provider: provider)
         let tools = ToolCentral()
+        if [.loaded, .unrelatedGroup, .failedLoad].contains(variant) {
+            await tools.register(LoadToolsTool())
+            await tools.registerDeferredGroup("panels", summary: "Panels")
+        }
         try await tools.registerHost(HostToolSet(namespace: "testhost", displayName: "Test", summary: "Host",
                                                  tools: [PanelTool(variant: variant, partial: partial), PrepareTool(variant: variant)]))
         if variant == .otherHost {
@@ -141,12 +158,16 @@ final class ConfirmedReplyTests: XCTestCase {
 }
 
 private enum Variant: Sendable {
+    case loaded, unrelatedGroup, failedLoad
     case pair, otherHost, unsuccessful, mismatch, unmarked, parallel, partial, legacy, declined, notJSON
     case single, compound, multiple, submitted, failed, truncated, priorText, app, blank, missing, invalid, unsupported
 }
 
 private struct PrepareTool: ToolProtocol {
     let name = "prepare"
+    var deferredGroup: String? {
+        variant == .unrelatedGroup ? "panels" : nil
+    }
     let description = "Prepare a panel."
     let parameters = Tool.Schema()
     let variant: Variant
@@ -164,6 +185,9 @@ private struct PrepareTool: ToolProtocol {
 
 private struct PanelTool: ToolProtocol {
     let name = "panel"
+    var deferredGroup: String? {
+        variant == .loaded ? "panels" : nil
+    }
     let description = "Show a panel."
     let parameters = Tool.Schema(properties: [:], required: [])
     let variant: Variant
@@ -176,7 +200,7 @@ private struct PanelTool: ToolProtocol {
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         XCTAssertTrue(arguments.isEmpty)
-        XCTAssertEqual(Tool.canCompleteDirectly, !partial && [.single, .submitted, .failed, .blank].contains(variant), "\(variant)")
+        XCTAssertEqual(Tool.canCompleteDirectly, !partial && [.single, .submitted, .failed, .blank, .loaded].contains(variant), "\(variant)")
         if variant == .failed {
             return .error("failed")
         }
@@ -248,7 +272,12 @@ private final class ReplyProvider: ModelProvider, @unchecked Sendable {
             }
             let twoSteps: [Variant] = [.pair, .otherHost, .unsuccessful, .mismatch, .unmarked, .parallel,
                                        .partial, .legacy, .declined, .notJSON]
-            if twoSteps.contains(variant), round <= 2 {
+            let loadsGroup = [Variant.loaded, .unrelatedGroup, .failedLoad].contains(variant)
+            if loadsGroup, round == 1 {
+                let arguments: [String: JSONValue] = ["group": .string(variant == .failedLoad ? "absent" : "panels")]
+                continuation.yield(.toolCall(.init(id: "setup", name: "load_tools", arguments: arguments)))
+                continuation.yield(.done(stopReason: .toolUse))
+            } else if twoSteps.contains(variant), round <= 2 {
                 if round == 1 {
                     let host = variant == .otherHost ? "other" : "testhost"
                     continuation.yield(.toolCall(.init(id: "prepare", name: "\(host)_prepare", arguments: [:])))
@@ -263,7 +292,7 @@ private final class ReplyProvider: ModelProvider, @unchecked Sendable {
                     continuation.yield(.toolCall(.init(id: "show", name: "testhost_panel", arguments: flag)))
                 }
                 continuation.yield(.done(stopReason: .toolUse))
-            } else if round == 1 {
+            } else if round == (loadsGroup ? 2 : 1) {
                 if variant == .priorText {
                     continuation.yield(.textDelta("Checking."))
                 }

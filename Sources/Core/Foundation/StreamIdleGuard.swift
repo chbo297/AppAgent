@@ -67,14 +67,15 @@ enum StreamIdleGuard {
                 if waitingForConnection {
                     return min(15, idleLimit)
                 }
-                let firstContentLimit = max(idleLimit, min(90, 4 * idleLimit))
                 guard let firstContentAt else {
-                    // 上次已完整等过首内容。重试仍无内容时给两个空闲周期，避免反复等满四个周期。
-                    return retryAfterFirstContentStall ? min(firstContentLimit, 2 * idleLimit) : firstContentLimit
+
+                    // A silent retry gets one idle interval. Preserve longer host-specified intervals.
+                    return retryAfterFirstContentStall ? idleLimit : max(idleLimit, min(45, 2 * idleLimit))
                 }
+                let streamingLimit = max(idleLimit, min(90, 4 * idleLimit))
                 // A slow first content event can be followed by another buffered tool delta.
                 let measuredLatency = firstContentAt.timeIntervalSince(startedAt)
-                return min(firstContentLimit, max(idleLimit, 2 * measuredLatency))
+                return min(streamingLimit, max(idleLimit, 2 * measuredLatency))
             }
 
             var diagnostic: String {
@@ -89,6 +90,41 @@ enum StreamIdleGuard {
         }
 
         let state = Locked(wrappedValue: Snapshot())
+
+        // Each attempt advances monotonically. Delegate callbacks may arrive late.
+        enum Phase: Int, Sendable {
+            case requesting, connecting, uploading, sent, receiving, arguments, backoff
+        }
+
+        let onPhase: (@Sendable (Phase) -> Void)?
+
+        init(onPhase: (@Sendable (Phase) -> Void)? = nil) {
+            self.onPhase = onPhase
+        }
+
+        func uploaded(total: Int64, expected: Int64) {
+            guard total > 0 else {
+                return
+            }
+            let phase = state.mutate { snapshot -> Phase? in
+                guard snapshot.metrics.uploadFinished == nil, snapshot.metrics.headersReceived == nil else {
+                    return nil
+                }
+                let first = snapshot.metrics.firstUpload == nil
+                let now = ProcessInfo.processInfo.systemUptime
+                if first {
+                    snapshot.metrics.firstUpload = now
+                }
+                if expected > 0 && total >= expected {
+                    snapshot.metrics.uploadFinished = now
+                    return .sent
+                }
+                return first ? .uploading : nil
+            }
+            if let phase {
+                onPhase?(phase)
+            }
+        }
 
         func recordUsage(input: Int?, output: Int?, cached: Int? = nil, reasoning: Int? = nil,
                          cacheWrite: Int? = nil, longWrite: Int? = nil) {
@@ -127,7 +163,7 @@ enum StreamIdleGuard {
             guard !fragment.isEmpty else {
                 return
             }
-            state.mutate {
+            let first = state.mutate {
                 if $0.argumentFragments == 0 {
                     $0.metrics.firstArguments = ProcessInfo.processInfo.systemUptime
                 }
@@ -135,6 +171,10 @@ enum StreamIdleGuard {
                 let now = Date()
                 $0.firstContentAt = $0.firstContentAt ?? now
                 $0.lastArgumentsAt = now
+                return $0.argumentFragments == 1
+            }
+            if first {
+                onPhase?(.arguments)
             }
         }
     }
@@ -164,6 +204,9 @@ enum StreamIdleGuard {
                         let now = Date()
                         $0.firstContentAt = $0.firstContentAt ?? now
                         $0.lastEventAt = now
+                        if $0.metrics.firstEvent == nil {
+                            $0.metrics.firstEvent = ProcessInfo.processInfo.systemUptime
+                        }
                     }
                     continuation.yield(element)
                 }
@@ -216,6 +259,8 @@ struct RequestMetrics: Sendable {
     var buildStarted: TimeInterval?
     var networkStarted: TimeInterval?
     var firstUpload: TimeInterval?
+    var uploadFinished: TimeInterval?
+    var firstEvent: TimeInterval?
     var headersReceived: TimeInterval?
     var firstArguments: TimeInterval?
     var cacheWriteTokens: Int?
@@ -247,6 +292,8 @@ struct RequestMetrics: Sendable {
         interval("providerWaitMs", started, buildStarted)
         interval("buildMs", buildStarted, networkStarted)
         interval("firstUploadMs", networkStarted, firstUpload)
+        interval("uploadedMs", networkStarted, uploadFinished)
+        interval("firstEventMs", started, firstEvent)
         interval("headersMs", networkStarted, headersReceived)
         interval("firstTextMs", started, firstText)
         interval("firstArgumentsMs", started, firstArguments)

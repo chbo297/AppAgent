@@ -204,11 +204,11 @@ An automatic retry after an empty response consumes the normal request budget bu
 
 A tool opts in by providing a synchronous `directCompletion` handler. Providers use `modelParameters` to expose the optional SDK field `_completesTask` only for these tools. The model sets it to true when the action alone covers the entire request, without further work or explanation. The SDK strips this metadata before execution, authorization and replay.
 
-The executor considers only an intact first-round single call from a plain user request with no preceding answer text. The handler checks the executed arguments and actual receipt without additional I/O. Return `.confirmed(reply:)` only for a verified outcome, otherwise `.continueWithModel`. Missing or invalid metadata, failed calls and empty replies continue normally. App triggers, delegated sessions, attachments and explicit skills are excluded. Authorization, history and final delivery retain their usual paths.
+The executor considers an intact single action from a plain user request with no preceding answer text. A single successful SDK `load_tools` call may precede the action when it loads that exact group. Group loading still counts toward the request budget. Failed loads, mismatched groups and calls mixed with other work do not qualify. The handler checks the executed arguments and actual receipt without additional I/O. Return `.confirmed(reply:)` only for a verified outcome, otherwise `.continueWithModel`. Missing or invalid metadata, failed calls and empty replies continue normally. App triggers, delegated sessions, attachments and explicit skills are excluded. Authorization, history and final delivery retain their usual paths.
 
 During execution, `Tool.canCompleteDirectly` indicates whether this call is eligible for the single-action handler and the model opted in. Use it to skip optional receipt collection when the model will continue anyway. The flag does not prove success or grant permission. The handler must still verify the result.
 
-For two-step requests, the final tool can separately implement `completionAfterResult`. Both steps must be single intact calls in a plain request. The first must return successful JSON and omit the flag or set it to false. The second must explicitly set it to true. The executor passes the first call’s local tool name, stripped arguments and typed receipt only within the same tool origin. Verify the operation, identity and final state across both receipts. For images, optional `ImageOutput.receipt` carries local evidence separately from the caption. Fail closed when any check, requested review or further work remains. Existing `directCompletion` handlers still apply only to first-round calls.
+For two-step requests, the final tool can separately implement `completionAfterResult`. Both steps must be single intact calls in a plain request. The first must return successful JSON and omit the flag or set it to false. The second must explicitly set it to true. The executor passes the first call’s local tool name, stripped arguments and typed receipt only within the same tool origin. Verify the operation, identity and final state across both receipts. For images, optional `ImageOutput.receipt` carries local evidence separately from the caption. Fail closed when any check, requested review or further work remains. Existing `directCompletion` handlers still apply only to the first action.
 
 ### Definition audit
 
@@ -453,6 +453,8 @@ The `description` in frontmatter describes when a skill applies. A normal reques
 carries a compact index of model-invocable skills (up to 4 KiB). The model can
 load a matching name directly or use `catalog` and `list` to browse further.
 Read a single reference with `skill(op: "load", name: ..., file_path: ...)`.
+
+Repeated loads still check permissions and current resource contents. When the same successful skill result is already present in the active turn's model context, the next provider request can replace a duplicate body with a short reference. Full results remain in history. A changed resource, a failed read, or removal of the original during context compression requires a fresh result.
 
 The UIKit composer sends the draft and attachments directly. The model chooses
 whether to load a skill for the request.

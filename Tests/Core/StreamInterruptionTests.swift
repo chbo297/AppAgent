@@ -170,11 +170,11 @@ final class StreamInterruptionTests: XCTestCase {
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 3), 3)
         snapshot.metrics.firstUpload = 1
         XCTAssertFalse(snapshot.waitingForConnection)
-        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
         snapshot.metrics.firstUpload = nil
         snapshot.metrics.headersReceived = 2
         XCTAssertFalse(snapshot.waitingForConnection)
-        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
     }
 
     func testUnsentRequestRetriesOnceWithoutSpendingAnotherRound() async throws {
@@ -218,9 +218,9 @@ final class StreamInterruptionTests: XCTestCase {
         var snapshot = StreamIdleGuard.Activity.Snapshot()
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 25)
         snapshot.networkStarted = true
-        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
         snapshot.lastLineAt = Date()
-        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 90)
+        XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 45)
         snapshot.firstContentAt = snapshot.startedAt.addingTimeInterval(2)
         XCTAssertEqual(snapshot.deadlineInterval(idleLimit: 25), 25)
         snapshot.firstContentAt = snapshot.startedAt.addingTimeInterval(32)
@@ -237,8 +237,8 @@ final class StreamInterruptionTests: XCTestCase {
         sample.metrics.headersReceived = 0.8
         sample.lineCount = 6
         sample.lastLineAt = sample.startedAt.addingTimeInterval(1)
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 50)
-        XCTAssertEqual(sample.deadlineInterval(idleLimit: 60), 90)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 25)
+        XCTAssertEqual(sample.deadlineInterval(idleLimit: 60), 60)
         sample.firstContentAt = sample.startedAt.addingTimeInterval(32)
         XCTAssertEqual(sample.deadlineInterval(idleLimit: 25), 64)
     }
@@ -276,8 +276,8 @@ final class StreamInterruptionTests: XCTestCase {
             }
             XCTAssertEqual(failures.count, stalls)
             XCTAssertEqual(failures.map(\.iteration), (1...stalls).map(Optional.some))
-            XCTAssertTrue(failures.first?.message.contains("deadline=0.4s") == true)
-            XCTAssertTrue(failures.last?.message.contains("deadline=0.2s") == true)
+            XCTAssertTrue(failures.first?.message.contains("deadline=0.2s") == true)
+            XCTAssertTrue(failures.last?.message.contains("deadline=0.1s") == true)
             XCTAssertTrue(failures.last?.message.contains("lines=6") == true)
             if stalls == 2 {
                 XCTAssertEqual(record.outcome, .answered)

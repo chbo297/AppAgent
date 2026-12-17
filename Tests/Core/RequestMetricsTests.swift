@@ -2,6 +2,40 @@ import XCTest
 @testable import AppAgent
 
 final class RequestMetricsTests: XCTestCase {
+    func testProgressBelongsOnlyToCurrentRequestAndAdvancesOncePerPhase() throws {
+        let ui = SessionUIState()
+        let run = UUID()
+        ui.beginRunActivity(runID: run)
+        ui.openRunActivity(runID: run, turnID: 1, startedAt: Date())
+        ui.beginRequest(.init(id: "a", retry: 0), runID: run, turnID: 1)
+        let phases = Locked(wrappedValue: [StreamIdleGuard.Activity.Phase]())
+        let activity = StreamIdleGuard.Activity { phase in
+            phases.mutate {
+                $0.append(phase)
+            }
+            ui.advanceRequest(phase, requestID: "a")
+        }
+        activity.uploaded(total: 0, expected: 10)
+        activity.uploaded(total: 1, expected: 10)
+        activity.uploaded(total: 5, expected: 10)
+        activity.uploaded(total: 10, expected: 10)
+        activity.uploaded(total: 10, expected: 10)
+        XCTAssertNotNil(activity.state.wrappedValue.metrics.uploadFinished)
+        activity.receivedArguments("")
+        activity.receivedArguments("first")
+        activity.receivedArguments("next")
+        XCTAssertEqual(phases.wrappedValue, [.uploading, .sent, .arguments])
+        ui.advanceRequest(.receiving, requestID: "a")
+        XCTAssertEqual(ui.runActivity?.requestProgress?.phase, .arguments)
+        ui.beginRequest(.init(id: "b", retry: 1), runID: run, turnID: 1)
+        ui.advanceRequest(.backoff, requestID: "a")
+        XCTAssertEqual(ui.runActivity?.requestProgress?.phase, .requesting)
+        ui.finishRunActivity(runID: run)
+        ui.advanceRequest(.arguments, requestID: "b")
+        XCTAssertNil(ui.runActivity?.requestProgress)
+        XCTAssertTrue(ui.runActivity?.events.isEmpty == true)
+    }
+
     func testResponsesObservationsAreScopedToOneRequest() throws {
         let activity = StreamIdleGuard.Activity()
         var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [

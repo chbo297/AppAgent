@@ -42,7 +42,7 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// 这是「切后台回来界面不动」的兜底闸门：进程被冻结期间连接基本已经死了，而 URLSession
     /// 既不吐数据也不报错，只靠 `requestTimeout`（默认 300s）兜底的话用户要干等 5 分钟。
     /// 判据用墙钟，挂起时长计入空闲，所以回前台后一个 tick 内就会判出来（见 `StreamIdleGuard`）。
-    /// `<= 0` 关闭看门狗。默认 25s。网络请求等待首个有效事件时最多用四个空闲周期（默认上限 90s）；后续间隔按实测首事件延迟调整，仍受同一上限约束。
+    /// `<= 0` 关闭看门狗。默认 25s。网络请求等待首个有效事件默认 45s，连续静默后补试默认 25s。收到内容后的上限按实测首事件延迟调整。
     public var streamIdleTimeout: TimeInterval
 
     /// Agent-wide UTF-8 byte cap for one tool result.
