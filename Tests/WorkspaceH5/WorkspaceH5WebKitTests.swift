@@ -1329,6 +1329,79 @@ extension H5Tests {
             } == [true, false])
             try browser.assertJS("sheet.open && window.layoutCount === 0")
         }
+        run("sheet/arbitrary stops, resizing, defaults and layout feedback") {
+            let browser = try H5Browser(content: page("""
+                <details data-appagent-sheet="attached" data-appagent-snaps="collapsed 35% 70% 100% 70% bad"
+                         id="panel"><summary>Stops</summary><section>Rows</section></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.snapEvents = [];
+                panel.addEventListener('appagent:sheetchange', event => snapEvents.push(event.detail));
+                window.resizePanel = height => window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, binding:"main", width:400, height, prefersViewportSheet:true,
+                    insets:{
+                        top:30, right:0, bottom:30, left:0
+                    }
+                });
+                resizePanel(800);
+                null
+                """)
+            try browser.waitForJS("snapEvents[0]?.snap === '35%'")
+            try browser.assertJS("""
+                !appAgent.workspace.setSheetSnap(panel, '90%') && appAgent.workspace.setSheetSnap(panel, '70%')
+                    && snapEvents.at(-1).index === 2 && !snapEvents.at(-1).changedByUser
+                    && Math.abs(snapEvents.at(-1).top - 252) < 1
+                """)
+            _ = try browser.evaluate("resizePanel(600); null")
+            try browser.waitForJS("snapEvents.at(-1).snap === '70%' && Math.abs(snapEvents.at(-1).height - 408) < 1")
+            _ = try browser.evaluate("panel.firstElementChild.click(); null")
+            try browser.assertJS("snapEvents.at(-1).changedByUser && snapEvents.at(-1).detent === 'full'")
+            _ = try browser.evaluate("panel.dataset.appagentSnaps = '180px'; null")
+            try browser.waitForJS("snapEvents.at(-1).snap === '180px' && snapEvents.at(-1).height === 210")
+            _ = try browser.evaluate("panel.firstElementChild.click(); null")
+            try browser.assertJS("panel.open && snapEvents.at(-1).index === 0")
+        }
+        run("bridge/feedback is local, deduplicated, and restores button state on error") {
+            let browser = try H5Browser(content: page("""
+                <button id="start" aria-busy="false">Start</button>
+                <aa-empty title="Nothing"><button>Retry</button></aa-empty>
+                <aa-skeleton rows="3"></aa-skeleton>
+                """))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout(hasSlot: false)
+            _ = try browser.evaluate("""
+                const toast = appAgent.ui.toast;
+                toast('done');
+                toast('done');
+                toast('<b>updated</b>');
+                window.count = 0;
+                const begin = () => appAgent.workspace.runAction(start, () => new Promise((resolve,reject) => {
+                    window.count++;
+                    window.abortTask = reject;
+                })).catch(() => window.caught = true);
+                begin();
+                begin();
+                null
+                """)
+            try browser.assertJS("""
+                document.querySelectorAll('[data-message]').length === 1 &&
+                document.querySelector('[data-message]').textContent === '<b>updated</b>' &&
+                document.querySelector('aa-empty').shadowRoot.querySelector('strong').textContent === 'Nothing' &&
+                document.querySelector('aa-skeleton').shadowRoot.querySelectorAll('i').length === 3
+                """)
+            try browser.waitForJS("start.disabled && count === 1 && !!start.querySelector('aa-loading')")
+            _ = try browser.evaluate("abortTask(Error('retry')); null")
+            try browser.waitForJS("window.caught && !start.disabled && !start.querySelector('aa-loading') && start.getAttribute('aria-busy') === 'false'")
+            try browser.layout(active: false, hasSlot: false)
+            try browser.assertJS("!document.querySelector('[data-message]')")
+        }
         run("bridge/settled viewport sheet publishes its final touch geometry") {
             let browser = try H5Browser(content: page("""
                 <details id="sheet" data-appagent-sheet="attached" data-appagent-sheet-layout="viewport"

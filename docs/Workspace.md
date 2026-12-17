@@ -82,6 +82,15 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 
 呈现规则由 SDK 的 `AIAgentProfile` 提供。宿主接入只为依赖自身数据语义、原生能力或业务流程的部分补充约束，具体工具操作见下文。
 
+## 新结果与追问
+
+同一会话可以连续处理多个任务。首次构建独立结果时，`workspaceMode` 默认取 `new`，标题、H5 文件和状态、所有插槽内容和状态一起从空白开始。窗口和浮动按钮位置保留。只有用户要修改、补充或组合当前选中的结果时，才在首次构建时传 `continue`。引用旧结果里的事实不要求继承整份界面。无需先清理旧内容。
+
+- 生成结果的工具遵循 `WorkspaceContentTool`，按操作返回默认模式。`write` 等创建操作返回 `.new`，允许显式延续。`edit`、`set_state` 等依赖已有内容的操作返回 `.continue`。查询和窗口操作返回 `nil`，不决定构建模式。
+- SDK 负责把模式放入模型工具定义，并在调用业务工具之前取出。工具通过 `session.workspace`、`slotContent`、`slotState` 准备数据，在 `updateWorkspace` 内提交。首次有效内容写入确定本轮模式，后续预览、补充和交付共享同一草稿。校验失败不占用模式。
+- 数据尚不足以展示时保留旧窗口。新结果可展示后整体切换。历史答复保留交付快照，编辑当前选择不会改写历史。未完成时落盘保留原选择，失败或取消恢复它。浏览其他历史结果时，正在执行的工具继续更新自己的草稿。
+- `workspaceMode` 是 SDK 保留参数。`replace_all` 只控制本次写入是否替换草稿里的 H5 文件集合，`clear` 只清理 H5 和标题。
+
 ## 浏览和返回
 
 - 原生入口 `ui.switchView(to: .workspace, for: session)` 默认保留输入栏，临时将对话面板降到只显示拖拽条的最小档。全屏浏览时调用 `ui.switchView(to: .workspace, for: session, fullscreen: true)`，输入栏收成小球，工作区仍可操作。两种方式都保留原对话档位。点小球或切换到 `.chatPanel` 后恢复该档位。
@@ -92,7 +101,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 
 模型用 `write` 或 `show` 交付时，`trigger: now` 展开已就绪的结果并让出对话面板，即使还在组织最后的回复也没有进度条。耗时任务用 `trigger: preview` 提前展示有用的首屏，再原地成批更新内容。已有内容可用 `switch_view` 加同样的参数。单独使用普通 `show` 保留聊天面板。回执的 `onScreen` 表示已在屏幕上，`focused` 表示对话面板已让出，`previewError` 说明切换失败的原因。首屏依赖状态时，在同一次 `write` 同时提交页面文件与 `state`。
 
-用户让出对话面板查看本轮未完成的工作区时，右上角显示实际运行阶段、尚未返回的工具或当前请求的新正文。聊天面板完全收起时，工作区直接读取会话进度，消息列表在重新展开时按会话版本刷新。H5 未就绪或纯原生插槽时由 UIKit 显示。展开聊天、转到历史展示、交付就绪结果或本轮结束时，进度条消失。失败、取消或恢复中断时，属于该轮的在屏草稿按会话规则收起。
+用户让出对话面板查看本轮未完成的工作区时，右上角显示实际运行阶段、尚未返回的工具或当前请求的新正文。聊天面板完全收起时，工作区直接读取会话进度，消息列表在重新展开时按会话版本刷新。H5 未就绪或纯原生插槽时由 UIKit 显示。展开聊天、转到历史展示、交付就绪结果或本轮结束时，进度条消失。失败、取消或进程中断时丢弃本轮草稿。
 
 ## H5 控件与宿主边界
 
@@ -117,11 +126,28 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 </details>
 ```
 
-标题栏支持点按和键盘切换。默认收起，加 `open` 初始展开。页面可以覆盖主题样式。已有自定义面板也可用 `appAgent.workspace.enableSheetSwipe(detailsElement)` 单独绑定手势，调用只在网页内执行。
+### 面板高度
 
-有中间档时，使用 `<details data-appagent-sheet="attached" open data-appagent-sheet-size="medium">`，通过 `--appagent-sheet-mid-height` 和 `--appagent-sheet-max-height` 指定中间档和高档的高度。拖动面板正文或标题可逐档切换，标题也支持上下方向键。有纵向溢出的列表独立滚动。收起时 summary 随内容定高，放入需要保留的标题与摘要、搜索框或主操作。页面可用 `[open]` 和 `[open][data-appagent-sheet-size="large"]` 改变各档的内容和外观。
+纯 H5 和偏好视口布局的插槽，首个标准面板默认有底部、半屏、全屏三档，初始半屏。面板全屏取最高档，底层内容全屏取最低档。标题点按循环切档，方向键逐档切换，拖动松手后按位置和速度吸附。正文有溢出时优先滚动。
 
-底层原生插槽可实现 `AppAgentWorkspaceSheetSlot`，通过 `prefersViewportSheet` 为页面第一个标准面板启用视口档位。页面也可用 `data-appagent-sheet-layout="viewport"` 明确指定主面板，或在标准面板上用 `data-appagent-sheet-layout="custom"` 保留自定档位。视口面板默认半屏，扣除顶部安全区与底部实际占用后取一半作为内容高度。手指松开后按位移与速度选档，原生插槽收到目标档位和遮挡顶边；拖动过程没有档位回调。原生插槽自行决定如何响应，回调不写入对话。
+- 可选 `data-appagent-snaps="collapsed 35% 70% 100%"`。写一个 `180px` 即固定高度。扣除顶部安全区与底部占用后计算可用内容高度，最小露出标题。无效项忽略，按实际高度排序去重，全部无效时恢复三档。
+- `data-appagent-initial="70%"` 指定初始档。省略时默认第二档，只有一档时使用该档。旧版明确指定的 `data-appagent-sheet-size` 和 `open` 仍生效。尺寸变化时优先保留原档。
+- `appAgent.workspace.setSheetSnap(sheet, "70%")` 切换已有档位，无效时返回 false。`appagent:sheetchange` 的 detail 包含 snap、index、detent、height、top、collapsedTop 和 changedByUser。原生插槽通过 `AppAgentWorkspaceSheetSlot` 接收稳定位置，非标准高度使用 custom 和实际 top。
+- 指定 `data-appagent-sheet-layout="viewport"` 选择主面板，或用 `data-appagent-sheet-layout="custom"` 保留原有 CSS 高度、open 与 medium/large 行为。宿主可用 `prefersViewportSheet` 选择首个标准面板。自定义 details 也可单独调用 `appAgent.workspace.enableSheetSwipe(element)`。
+
+### 可选反馈
+
+| 调用 | 默认与定制 |
+|---|---|
+| `appAgent.ui.toast(text)` | 本页短提示，默认 2000 毫秒。第二个参数可指定 type 为 success 或 error、duration 为毫秒数。相同提示去重，新提示替换旧提示。 |
+| `await appAgent.workspace.runAction(button, task)` | 同一按钮执行中防重，300 毫秒后展示等待，结束恢复 disabled 和 aria-busy。返回任务结果，异常交给调用方。 |
+| `<aa-loading></aa-loading>` | 可选 label 和 size（像素），由页面选择放置区域。 |
+| `<aa-empty title="暂无内容"></aa-empty>` | 可选 description，图标放 slot="icon"，操作按钮作为子元素。 |
+| `<aa-skeleton rows="3"></aa-skeleton>` | 默认为单行，支持 shape="circle" 和 CSS 长度 width、height、radius。 |
+
+等待时保留可用信息，可重试的失败在操作附近说明。控件不自动发起请求或重试。
+
+### 插槽和避让
 
 已知首屏使用标准半屏面板时，原生插槽可通过当前绑定的 `AppAgentWorkspaceSlotChannel.estimatedHalfSheetTop` 取得预计顶边。未激活、缺少布局数据或通道已解绑时返回 `nil`。估算只考虑安全区和输入栏，不包含网页标题实测高度。插槽可据此在后台准备内容，展示和保存交互状态仍以 `workspaceSheetDidChange` 的实际位置为准。
 

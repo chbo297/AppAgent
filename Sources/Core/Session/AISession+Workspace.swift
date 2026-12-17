@@ -23,6 +23,9 @@ public struct SessionWorkspaceError: LocalizedError, Sendable {
 /// While a user browses an older answer, the running tools continue editing their own value.
 struct WorkspaceTurnDraft {
     let runID: UUID
+    var mode: WorkspaceMode?
+    var previous: (content: SessionWorkspace, runID: UUID?)?
+    var pending: SessionWorkspace?
     var detached: SessionWorkspace?
     var hasPresentation = false
     var resultIsReady = false
@@ -51,6 +54,14 @@ extension AISession {
         let binding = WorkspaceBinding(session: ObjectIdentifier(self), runID: runID)
         return try WorkspaceBinding.$current.withValue(binding) {
             try AIAgentTurnRecord.$executingRunID.withValue(nil, operation: perform)
+        }
+    }
+
+    @MainActor
+    func withWorkspacePageAction(_ runID: UUID?, perform: @MainActor () async -> Tool.Output) async -> Tool.Output {
+        let binding = WorkspaceBinding(session: ObjectIdentifier(self), runID: runID)
+        return await WorkspaceBinding.$current.withValue(binding) {
+            await AIAgentTurnRecord.$executingRunID.withValue(nil, operation: perform)
         }
     }
 
@@ -116,7 +127,7 @@ extension AISession {
         workspaceLock.lock()
         do {
             if let binding = WorkspaceBinding.current, binding.session == ObjectIdentifier(self),
-               binding.runID != selectedWorkspaceRunID {
+               (binding.runID != selectedWorkspaceRunID || Task.isCancelled) {
                 throw SessionWorkspaceError("workspace display has changed")
             }
             let runID = AIAgentTurnRecord.executingRunID
@@ -131,13 +142,23 @@ extension AISession {
             }
             let changed = next != original
             let detached = runID != nil && workspaceDraft?.detached != nil
+
+            // Stage incomplete data without unmounting the last usable result.
+            let pending = runID != nil && !detached && selectedWorkspaceRunID != runID && !next.hasContent
+                && (workspaceDraft?.mode ?? WorkspaceMode.current) == .new
             if changed {
-                if runID != nil {
-                    if next.h5 != original.h5 || next.slots != original.slots || next.title != original.title {
-                        workspaceDraft?.hasPresentation = true
-                        if !detached {
-                            selectedWorkspaceRunID = runID
+                if let runID, next.h5 != original.h5 || next.slots != original.slots || next.title != original.title {
+                    if workspaceDraft?.mode == nil {
+                        workspaceDraft?.mode = WorkspaceMode.current
+                    }
+                    workspaceDraft?.hasPresentation = true
+
+                    if !detached && !pending {
+                        if workspaceDraft?.previous == nil {
+                            workspaceDraft?.previous = (displayedWorkspace, selectedWorkspaceRunID)
                         }
+                        workspaceDraft?.pending = nil
+                        selectedWorkspaceRunID = runID
                     }
                 }
                 if next.isShown != original.isShown, runID != nil || selectedWorkspaceRunID == workspaceDraft?.runID {
@@ -145,12 +166,14 @@ extension AISession {
                 }
                 if detached {
                     workspaceDraft?.detached = next
+                } else if pending {
+                    workspaceDraft?.pending = next
                 } else {
                     displayedWorkspace = next
                 }
             }
             workspaceLock.unlock()
-            if changed && !detached {
+            if changed && !detached && !pending {
                 workspaceDidChange()
             }
             return next
@@ -168,7 +191,7 @@ extension AISession {
         guard let runID = AIAgentTurnRecord.executingRunID else {
             return true
         }
-        return workspaceDraft?.runID == runID && workspaceDraft?.detached == nil
+        return workspaceDraft?.runID == runID && workspaceDraft?.detached == nil && workspaceDraft?.pending == nil
     }
 
     func setWorkspaceVisibilityPreference(_ shown: Bool) {
@@ -232,7 +255,9 @@ extension AISession {
             return true
         }
         if workspaceDraft != nil && workspaceDraft?.detached == nil {
-            workspaceDraft?.detached = displayedWorkspace
+            let current = workspaceDraft?.pending ?? displayedWorkspace
+            workspaceDraft?.detached = current
+            workspaceDraft?.pending = nil
         }
         content.togglePosition = displayedWorkspace.togglePosition
         content.isShown = displayedWorkspace.isShown

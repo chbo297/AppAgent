@@ -31,6 +31,7 @@ public enum Tool {
     /// Confirm the entire request only if the final result matches the preparation.
     public typealias FollowUpHandler = @Sendable (PreviousResult, [String: JSONValue], Output) -> Completion
 
+    static let workspaceModeKey = "workspaceMode"
     static let completionKey = "_completesTask"
 
 
@@ -292,7 +293,24 @@ public protocol ToolProtocol: Sendable {
     var waitsForUser: Bool { get }
 }
 
+/// Declare which calls build a result. Reads and window controls return nil.
+/// A tool editing an existing object can require continuation.
+public protocol WorkspaceContentTool: ToolProtocol {
+    func workspaceMode(for arguments: [String: JSONValue]) -> WorkspaceMode?
+}
+
+public enum WorkspaceMode: String, Sendable {
+    case new
+    case `continue`
+
+    @TaskLocal static var current: WorkspaceMode?
+}
+
 extension ToolProtocol {
+    var workspaceContentTool: (any WorkspaceContentTool)? {
+        ((self as? HostTool)?.base ?? self) as? any WorkspaceContentTool
+    }
+
     public var usageGuide: String? {
         nil
     }
@@ -323,12 +341,16 @@ extension ToolProtocol {
     /// Provider-facing schema. SDK metadata is never a business argument.
     public var modelParameters: Tool.Schema {
         let schema = parameters
-        guard directCompletion != nil || completionAfterResult != nil else {
-            return schema
-        }
         var fields = schema.properties
-        fields[Tool.completionKey] = .boolean(description:
-            "Set true if success of this final action completes the entire user request. Omit if explanation, comparison, other work or uncertainty remains.")
+        if workspaceContentTool != nil {
+            fields[Tool.workspaceModeKey] = .string(
+                description: "First write only. Use continue to build on the selected result.",
+                enumValues: ["new", "continue"])
+        }
+        if directCompletion != nil || completionAfterResult != nil {
+            fields[Tool.completionKey] = .boolean(description:
+                "Set true if success of this final action completes the entire user request. Omit if explanation, comparison, other work or uncertainty remains.")
+        }
         return Tool.Schema(properties: fields, required: schema.required)
     }
 

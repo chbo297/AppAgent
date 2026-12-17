@@ -1627,7 +1627,9 @@ public final class LLMExecutor: @unchecked Sendable {
             // A read after a mutation must observe its result. Only group adjacent safe, non-UI calls.
             let batches = Self.executionBatches(executableCalls) { call in
                 let arguments = Self.executableArguments(call.arguments)
-                return !uiCalls.contains(call.id) && session.tool(named: call.name)?.safetyLevel(for: arguments) == .safe
+                let tool = session.tool(named: call.name)
+                return !uiCalls.contains(call.id) && tool?.workspaceContentTool?.workspaceMode(for: arguments) == nil
+                    && tool?.safetyLevel(for: arguments) == .safe
             }
             var priorUIFailed = false
             for batch in batches {
@@ -1924,16 +1926,25 @@ public final class LLMExecutor: @unchecked Sendable {
             defer { invocation?.active.wrappedValue = false }
             await BackgroundActivity.current?.checkpoint()
             try Task.checkCancellation()
-            let result = try await ToolExecutionAccess.$uiInvocation.withValue(invocation) {
-                if tool.waitsForUser {
-                    try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
-                    try await BackgroundActivity.checkpoint()
-                    try requireEnabled(tool)
-                    return try await tool.execute(arguments: toolArguments, session: session)
+            var mode = tool.workspaceContentTool?.workspaceMode(for: toolArguments)
+            if mode == .new, let value = call.arguments[Tool.workspaceModeKey] {
+                guard let raw = value.stringValue, let requested = WorkspaceMode(rawValue: raw) else {
+                    throw SessionWorkspaceError("workspaceMode must be new or continue")
                 }
-                return try await Self.executeToolWithTimeout(
-                    tool, arguments: toolArguments, session: session, timeout: toolTimeout
-                )
+                mode = requested
+            }
+            let result = try await WorkspaceMode.$current.withValue(mode) {
+                try await ToolExecutionAccess.$uiInvocation.withValue(invocation) {
+                    if tool.waitsForUser {
+                        try await ToolExecutionAccess.requireAllowed(tool, arguments: toolArguments, session: session)
+                        try await BackgroundActivity.checkpoint()
+                        try requireEnabled(tool)
+                        return try await tool.execute(arguments: toolArguments, session: session)
+                    }
+                    return try await Self.executeToolWithTimeout(
+                        tool, arguments: toolArguments, session: session, timeout: toolTimeout
+                    )
+                }
             }
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             let budget = tool.outputMaxBytes ?? session.executionPolicy.toolOutputMaxBytes
@@ -2090,12 +2101,13 @@ public final class LLMExecutor: @unchecked Sendable {
     /// 递给工具执行的参数：剥掉授权说明和任务完整性标记。
     /// 执行、循环检测、授权记忆键都必须用这一份，三处口径才一致。
     static func executableArguments(_ arguments: [String: JSONValue]) -> [String: JSONValue] {
-        guard arguments["_why"] != nil || arguments[Tool.completionKey] != nil else {
+        guard arguments["_why"] != nil || arguments[Tool.completionKey] != nil || arguments[Tool.workspaceModeKey] != nil else {
             return arguments
         }
         var stripped = arguments
         stripped.removeValue(forKey: "_why")
         stripped.removeValue(forKey: Tool.completionKey)
+        stripped.removeValue(forKey: Tool.workspaceModeKey)
         return stripped
     }
 

@@ -64,7 +64,7 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
 /// A bottom panel's committed position in the slot's view coordinates.
 public struct AppAgentWorkspaceSheetPosition: Sendable {
     public enum Detent: String, Sendable {
-        case collapsed, half, full
+        case collapsed, half, full, custom
     }
 
     public let detent: Detent

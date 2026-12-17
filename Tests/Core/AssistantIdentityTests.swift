@@ -233,6 +233,8 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(presentation.contains("host tool that presents the result in Workspace"))
         XCTAssertTrue(presentation.contains("read real data and build H5"))
         XCTAssertTrue(presentation.contains("preserve relevant choices"))
+        XCTAssertTrue(presentation.contains("workspaceMode=continue"))
+        XCTAssertFalse(presentation.contains("Remove stale files"))
         XCTAssertTrue(presentation.contains("read-only review"))
         XCTAssertTrue(presentation.contains("Make all groups and items"))
         XCTAssertTrue(presentation.contains("Leave deletions unchecked"))

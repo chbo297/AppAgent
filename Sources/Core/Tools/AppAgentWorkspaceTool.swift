@@ -47,7 +47,18 @@ public enum AppAgentViewSwitchError: String, Error, Sendable {
     case unavailable
 }
 
-public struct AppAgentWorkspaceTool: ToolProtocol, SessionUIBoundTool {
+public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
+    public func workspaceMode(for arguments: [String: JSONValue]) -> WorkspaceMode? {
+        switch arguments["op"]?.stringValue {
+        case "write":
+            return .new
+        case "edit", "set_state", "delete":
+            return .continue
+        default:
+            return nil
+        }
+    }
+
     public let name = "workspace"
     public let description: String
     public let usageGuide: String?
@@ -591,7 +602,8 @@ extension AppAgentWorkspaceTool {
         - index.html is the entry (at most 1 MiB); other css, js, json or svg files by relative path (each at
           most 512 KiB, 4 MiB and 128 files in total). Fetching the network is blocked.
         - Prefer one write for related files or one edit with an edits array of old/new pairs and a shared path. Each old must
-          match once in order. write merges unless replace_all. Read by path only when needed.
+          match once in order. write merges files within the current result unless replace_all.
+          Read by path only when needed.
 
         STATE
         - Page state is text by key: the page reads appAgent.workspace.state[key] and writes
@@ -621,11 +633,11 @@ extension AppAgentWorkspaceTool {
         - For a page built or revised from a design reference or requirements document, load design-to-page.
         - Use HTML buttons and details. Standalone number inputs enforce declared min/max on change. Handle page-local
           interactions in the DOM. Call hostApp only for an action provided by the App.
-        - The sheet draws its own grip. Put collapsed content in summary and expanded content in one
-          scrollable body. Omit open to start collapsed. A valueless data-appagent-sheet floats.
-        - Set --appagent-sheet-max-height for the expanded size. For a middle starting position add
-          data-appagent-sheet-size="medium" and --appagent-sheet-mid-height. Use [open] and
-          [data-appagent-sheet-size="large"] to vary content by position. Leave the outer height to the sheet.
+        - Sheets draw the grip; put summary before one scrollable body. Viewport sheets start half open;
+          data-appagent-snaps="collapsed 35% 70% 100%" overrides stops. appAgent.workspace.setSheetSnap(sheet,"70%").
+          For custom CSS sizing use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
+        - Optional feedback: appAgent.ui.toast(text), appAgent.workspace.runAction(button, asyncTask),
+          <aa-loading>, <aa-empty title="…"> and <aa-skeleton rows="3">.
         - CSS backdrop filters sample web content. Over a native slot, use a translucent tint to reveal
           the underlying view. A workspace screenshot includes the native slot when visual inspection is needed.
         - With no native slot shown, use a scrollable full-screen page. For a visible slot, follow its design guide.

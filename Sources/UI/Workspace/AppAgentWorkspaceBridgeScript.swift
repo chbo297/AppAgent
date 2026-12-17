@@ -116,6 +116,7 @@ enum AppAgentWorkspaceBridgeScript {
                 }
             }
             \(AppAgentWorkspaceSheet.script)
+            \(AppAgentWorkspaceFeedback.script)
             function setDisplayState(state) {
                 if (state !== "expanded" && state !== "collapsed") {
                     return Promise.resolve({ok: false, code: "invalid_state"});
@@ -161,11 +162,15 @@ enum AppAgentWorkspaceBridgeScript {
             \(AppAgentWorkspaceSlotBridge.script)
             Object.defineProperty(window, "appAgent", {
                 value: Object.freeze({
-                    ui: Object.freeze({setDisplayState}),
+                    ui: Object.freeze({
+                        setDisplayState, toast
+                    }),
                     workspace: Object.freeze({
                         slot,
                         switchView,
                         enableSheetSwipe,
+                        setSheetSnap,
+                        runAction,
                         get layout() {
                             return layout && JSON.parse(JSON.stringify(layout));
                         },
@@ -211,6 +216,9 @@ enum AppAgentWorkspaceBridgeScript {
                         || layout.active !== value.active || layout.hasSlot !== value.hasSlot
                         || layout.width !== value.width || layout.height !== value.height;
                     layout = value;
+                    if (!value.active) {
+                        clearToast();
+                    }
                     updateSheetLayout(value);
                     syncTouchMonitoring(geometryChanged);
                     announceLayout();
@@ -641,4 +649,155 @@ public enum AppAgentWorkspaceSlotBridge {
         }
     });
     """
+}
+
+/// Workspace 和宿主独立渲染的保存页共用。反馈只属于当前文档。
+public enum AppAgentWorkspaceFeedback {
+    public static let script = #"""
+            let toastNode, toastTimer;
+            function clearToast() {
+                clearTimeout(toastTimer);
+                toastNode?.remove();
+                toastNode = null;
+            }
+            function toast(text, options = {}) {
+                if (!text || !document.body || layout?.active === false) {
+                    return;
+                }
+                if (toastNode?.dataset.message === String(text) && toastNode.isConnected) {
+                    return;
+                }
+                clearToast();
+                const node = document.createElement("div");
+                node.setAttribute("role", "status");
+                node.style.cssText = `position:fixed;z-index:2147483647;pointer-events:none;left:50%;transform:translateX(-50%);
+                    bottom:calc(24px + max(var(--appagent-safe-bottom,0px),var(--appagent-input-clearance,0px)));
+                    background:rgba(25,30,39,.92);color:white;border-radius:12px;padding:11px 16px;
+                    width:max-content;max-width:80%;box-sizing:border-box;overflow-wrap:anywhere;text-align:center;
+                    font:500 14px/1.4 system-ui;box-shadow:0 3px 12px #0002`;
+                const symbol = options.type === "success" ? "✓" : options.type === "error" ? "!" : "";
+                if (symbol) {
+                    const icon = document.createElement("span");
+                    icon.setAttribute("aria-hidden", "true");
+                    icon.style.marginRight = "8px";
+                    icon.textContent = symbol;
+                    node.append(icon);
+                }
+                node.dataset.message = text;
+                document.body.append(node);
+                node.append(String(text));
+                toastNode = node;
+                toastTimer = setTimeout(clearToast, options.duration > 0 ? options.duration : 2000);
+            }
+            window.addEventListener("pagehide", clearToast);
+
+            const busyButtons = new WeakSet();
+            async function runAction(button, task) {
+                if (busyButtons.has(button)) {
+                    return;
+                }
+                const disabled = button.disabled;
+                const busy = button.getAttribute("aria-busy");
+                busyButtons.add(button);
+                button.disabled = true;
+                button.setAttribute("aria-busy", "true");
+                const spinner = document.createElement("aa-loading");
+                const timer = setTimeout(() => button.append(spinner), 300);
+                try {
+                    return await task();
+                } finally {
+                    clearTimeout(timer);
+                    spinner.remove();
+                    button.disabled = disabled;
+                    if (busy === null) {
+                        button.removeAttribute("aria-busy");
+                    } else {
+                        button.setAttribute("aria-busy", busy);
+                    }
+                    busyButtons.delete(button);
+                }
+            }
+
+            class FeedbackElement extends HTMLElement {
+                constructor() {
+                    super();
+                    this.attachShadow({
+                        mode: "open"
+                    });
+                }
+                connectedCallback() {
+                    this.render();
+                }
+                attributeChangedCallback() {
+                    if (this.isConnected) {
+                        this.render();
+                    }
+                }
+                mount(css, markup) {
+                    this.shadowRoot.innerHTML = `<style>:host([hidden]) {
+                        display:none
+                    }` + css + "</style>" + markup;
+                }
+            }
+
+            customElements.define("aa-loading", class extends FeedbackElement {
+                static observedAttributes = ["size", "label"];
+                render() {
+                    this.mount(`:host{
+                        display:inline-flex;vertical-align:middle;align-items:center;gap:.4em
+                    }
+                        i{width:1em;aspect-ratio:1;border:.13em solid currentColor;border-right-color:transparent;
+                        border-radius:50%;box-sizing:border-box;animation:spin .8s linear infinite}
+                        @keyframes spin{
+                            to {
+                                transform:rotate(1turn)
+                            }
+                        }
+                        @media(prefers-reduced-motion:reduce){
+                            i {
+                                animation:none
+                            }
+                        }`,
+                        '<i aria-hidden="true"></i><span role="status"></span>');
+                    this.shadowRoot.querySelector("i").style.width = (Number(this.getAttribute("size")) || 16) + "px";
+                    const label = this.shadowRoot.querySelector("span");
+                    label.textContent = this.getAttribute("label") || "";
+                    label.setAttribute("aria-label", label.textContent || "加载中");
+                }
+            });
+            customElements.define("aa-empty", class extends FeedbackElement {
+                static observedAttributes = ["title", "description"];
+                render() {
+                    this.mount(`:host{
+                        display:grid;text-align:center;justify-items:center;gap:8px;padding:24px 16px
+                    }
+                        small{
+                            opacity:.7
+                        }small:empty{
+                            display:none
+                        }`,
+                        '<slot name="icon"></slot><strong></strong><small></small><slot></slot>');
+                    this.shadowRoot.querySelector("strong").textContent = this.getAttribute("title") || "暂无内容";
+                    this.shadowRoot.querySelector("small").textContent = this.getAttribute("description") || "";
+                }
+            });
+            customElements.define("aa-skeleton", class extends FeedbackElement {
+                static observedAttributes = ["rows", "shape", "width", "height", "radius"];
+                render() {
+                    const circle = this.getAttribute("shape") === "circle";
+                    const rows = Math.min(100, Math.max(1, Math.floor(Number(this.getAttribute("rows"))) || 1));
+                    this.mount(`:host{
+                        display:grid;gap:.65em
+                    }i{
+                        display:block;background:currentColor;opacity:.12
+                    }`,
+                        '<i aria-hidden="true"></i>'.repeat(rows));
+                    for (const bar of this.shadowRoot.querySelectorAll("i")) {
+                        bar.style.width = this.getAttribute("width") || (circle ? "2em" : "100%");
+                        bar.style.height = this.getAttribute("height") || (circle ? bar.style.width : "1em");
+                        bar.style.borderRadius = circle ? "50%" : this.getAttribute("radius") || "5px";
+                    }
+                }
+            });
+    """#
 }

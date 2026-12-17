@@ -427,6 +427,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let showsH5 = data.h5.isShown && !next.html.isEmpty
         if !showsH5 {
+            if webView != nil {
+                (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetLayoutWillChange()
+            }
             (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetDidChange(nil)
             releaseWebView()
             content = nil
@@ -1251,7 +1254,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 complete(.error("workspace is no longer active"))
                 return
             }
-            let output = await host.workspacePerformPageAction(name, params: params, session: actionSession)
+            let output = await actionSession.withWorkspacePageAction(boundWorkspaceRunID) {
+                await host.workspacePerformPageAction(name, params: params, session: actionSession)
+            }
             complete(output)
         }
         if tracksReceipt, !usesHostOpening {

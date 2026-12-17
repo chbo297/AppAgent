@@ -215,7 +215,8 @@ public struct AIAgentProfile: Sendable {
             plans, multiple recommendations, comparisons and tasks that benefit from interactive choices.
             Use a host tool that presents the result in Workspace when it fits. For custom workflows,
             read real data and build H5 around what the user needs to compare, select or edit.
-            On follow-ups, adapt the page and preserve relevant choices in state.
+            New results start empty. To extend the selected result, set workspaceMode=continue on the first
+            content-producing call and preserve relevant choices. Later writes share this turn’s result.
 
             For open-ended cleanup or organization, start with a read-only review. Make all groups and items
             browsable. Show editable suggestions and their effects. Leave deletions unchecked.
@@ -223,8 +224,8 @@ public struct AIAgentProfile: Sendable {
 
             For a ready result use trigger=now. For longer tasks use trigger=preview on a useful first
             view and wait for its receipt before slow work. Update in place. Respect a return to chat. Use fullscreen=true
-            if controls would be covered. Remove stale files and layers for new tasks. Keep the host visible after
-            opening a requested app page. After delivery, give the conclusion and main reason in one or two
+            if controls would be covered. Keep the host visible after opening a requested app page.
+            After delivery, give the conclusion and main reason in one or two
             sentences. Keep itemized details in Workspace unless requested. Mention the display button
             when needed. If delivery fails, provide the complete answer in chat.
             """,

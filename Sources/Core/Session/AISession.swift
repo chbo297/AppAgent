@@ -148,11 +148,18 @@ public final class AISession: @unchecked Sendable {
         defer {
             workspaceLock.unlock()
         }
-        if let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
-           let detached = workspaceDraft?.detached {
-            return detached
+        guard let runID = AIAgentTurnRecord.executingRunID, let draft = workspaceDraft, draft.runID == runID else {
+            return displayedWorkspace
         }
-        return displayedWorkspace
+
+        // Scope reads too. Hosts often prepare a complete slot by merging data before updateWorkspace.
+        let current = draft.detached ?? draft.pending ?? displayedWorkspace
+        if draft.mode == nil, WorkspaceMode.current == .new {
+            var empty = SessionWorkspace(isShown: current.isShown)
+            empty.togglePosition = current.togglePosition
+            return empty
+        }
+        return current
     }
 
     /// 本会话和对话界面的绑定状态（连同写入方）。只在内存里，由 AppAgent 界面层写入，
@@ -318,9 +325,9 @@ public final class AISession: @unchecked Sendable {
             if isHistoryReadOnly {
                 record.chatAction = nil
             }
-            if let presentation = record.workspacePresentation,
-               record.outcome != .answered || record.runID == nil || !presentation.hasContent
-                || SessionWorkspaceLimits.violation(in: presentation) != nil {
+            if let snapshot = record.workspacePresentation,
+               record.outcome != .answered || record.runID == nil || !snapshot.hasContent
+                || SessionWorkspaceLimits.violation(in: snapshot) != nil {
                 record.workspacePresentation = nil
             }
             records[record.turnID] = record
@@ -724,13 +731,13 @@ public final class AISession: @unchecked Sendable {
     func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil, runID: UUID? = nil) {
         workspaceLock.lock()
         var published = false
-        var hidDraft = false
+        var restoredDraft = false
         $turnRecords.mutate {
             guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), record.outcome == nil else {
                 return
             }
             if let draft = workspaceDraft, draft.runID == runID {
-                var result = draft.detached ?? displayedWorkspace
+                var result = draft.detached ?? draft.pending ?? displayedWorkspace
                 if outcome == .answered || outcome == .empty, draft.hasPresentation, result.hasContent {
                     result.isShown = !draft.keepHidden
                     result.togglePosition = displayedWorkspace.togglePosition
@@ -738,10 +745,13 @@ public final class AISession: @unchecked Sendable {
                     displayedWorkspace = result
                     selectedWorkspaceRunID = runID
                     published = true
-                } else if selectedWorkspaceRunID == draft.runID, displayedWorkspace.isShown,
+                } else if selectedWorkspaceRunID == draft.runID, let previous = draft.previous,
                           outcome != .answered, outcome != .empty {
-                    displayedWorkspace.isShown = false
-                    hidDraft = true
+                    var restored = previous.content
+                    restored.togglePosition = displayedWorkspace.togglePosition
+                    displayedWorkspace = restored
+                    selectedWorkspaceRunID = previous.runID
+                    restoredDraft = true
                 }
                 workspaceDraft = nil
             }
@@ -751,7 +761,7 @@ public final class AISession: @unchecked Sendable {
             $0[turnID] = record
         }
         workspaceLock.unlock()
-        if published || hidDraft {
+        if published || restoredDraft {
             workspaceDidChange()
         }
     }
@@ -1025,6 +1035,8 @@ public final class AISession: @unchecked Sendable {
         defer {
             workspaceLock.unlock()
         }
+        // On interruption restore the last valid selection, never publish a partial preview.
+        let previous = selectedWorkspaceRunID == workspaceDraft?.runID ? workspaceDraft?.previous : nil
         var snapshot = SessionSnapshot(
             id: id,
             title: title,
@@ -1037,7 +1049,8 @@ public final class AISession: @unchecked Sendable {
             ownerAgentID: agentMask?.agent?.id,
             permissionGrants: permissionGrants.isEmpty ? nil : permissionGrants.sorted(),
             chatPanel: chatPanel,
-            workspace: displayedWorkspace, selectedWorkspaceRunID: selectedWorkspaceRunID
+            workspace: previous?.content ?? displayedWorkspace,
+            selectedWorkspaceRunID: previous == nil ? selectedWorkspaceRunID : previous?.runID
         )
         snapshot.isHistoryReadOnly = isHistoryReadOnly
         return snapshot
