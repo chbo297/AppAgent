@@ -398,6 +398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecisionRequest.countdown` / `clarificationCountdown`、`AppAgentTextField`（输入框改为 `AppAgentTextView`）。
 
 ### Fixed
+- Workspace 截图在发起网页截图时同步获取宿主位图，页面切换、隐藏或尺寸变化时丢弃失效截图。
 - Hostless UI tests now pass the correct arguments to control actions, including a nil event for the send button. This fixes a crash when testing drafts with attachments.
 - 长按语音时，底部弧形面板和松手发送区域跟随输入栏高度，适配宿主底栏预留。
 - 同名工具分属不同组时，模型调用和历史操作会遵守当前会话的分组策略。

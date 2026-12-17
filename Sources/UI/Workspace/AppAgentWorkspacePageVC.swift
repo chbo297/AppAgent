@@ -851,54 +851,79 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     // MARK: - 截图
 
-    /// Draw the native slot, WebKit snapshot, and floating button for the mounted session.
+    typealias WebSnapshot = @MainActor (
+        WKWebView, WKSnapshotConfiguration, @escaping @MainActor (UIImage?) -> Void
+    ) -> Void
+
+    /// Start both captures in one main-actor turn. Ordinary UIKit slots draw directly at composition.
     func captureImage(
         for session: AISession, maxPixelWidth: CGFloat,
-        takeWebSnapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage? = {
-            try await $0.takeSnapshot(configuration: $1)
+        isStillPresented: @MainActor () -> Bool,
+        takeWebSnapshot: WebSnapshot = { webView, configuration, finish in
+            webView.takeSnapshot(with: configuration) { image, error in
+                finish(error == nil ? image : nil)
+            }
         }
     ) async -> UIImage? {
-        guard !Task.isCancelled, isWorkspaceActive, isBound(to: session),
-              let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
+        guard let bounds = viewIfLoaded?.bounds, bounds.width > 0, bounds.height > 0 else {
             return nil
         }
         let capturedWebView = webView
         let source = slotView
         let revision = captureRevision
         let webFrame = capturedWebView?.frame ?? bounds
+
+        func isCurrent() -> Bool {
+            guard !Task.isCancelled, isWorkspaceActive, captureRevision == revision, isBound(to: session),
+                  viewIfLoaded?.bounds == bounds, viewIfLoaded?.isHidden == false, isStillPresented() else {
+                return false
+            }
+            guard let capturedWebView else {
+                return true
+            }
+            return isPageReady && capturedWebView.superview === canvas && capturedWebView.frame == webFrame
+        }
+
+        guard isCurrent() else {
+            return nil
+        }
         let nativeScale = view.window?.screen.scale ?? UIScreen.main.scale
         let scale = ScreenshotTool.renderScale(width: bounds.width, native: nativeScale, maxPixelWidth: maxPixelWidth)
 
-        var webImage: UIImage?
+        var slotImage: UIImage?
+        let webImage: UIImage?
         if let capturedWebView {
-            guard isPageReady, capturedWebView.superview === canvas else {
-                return nil
-            }
             let configuration = WKSnapshotConfiguration()
             configuration.afterScreenUpdates = false
             if scale < nativeScale, webFrame.width > 0 {
                 let snapshotWidth = max(1, webFrame.width * scale / nativeScale)
                 configuration.snapshotWidth = NSNumber(value: Double(snapshotWidth))
             }
-            // WebKit suspends the main actor. Shared views may be rebound before it returns.
-            guard let snapshot = try? await takeWebSnapshot(capturedWebView, configuration),
-                  !Task.isCancelled, captureRevision == revision else {
+
+            webImage = await withCheckedContinuation { continuation in
+                takeWebSnapshot(capturedWebView, configuration) { image in
+                    continuation.resume(returning: image)
+                }
+                slotImage = source?.snapshotImage()
+            }
+            guard webImage != nil else {
                 return nil
             }
-            webImage = snapshot
+        } else {
+            slotImage = source?.snapshotImage()
+            webImage = nil
         }
 
-        let slotImage = source?.snapshotImage()
-        let slot = source?.view
-        // A synchronous host callback can also rebind the slot.
-        guard captureRevision == revision else {
+        // WebKit can suspend and the host can synchronously rebind the slot.
+        guard isCurrent() else {
             return nil
         }
+        let slot = source?.view
 
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
         format.scale = scale
-        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { renderer in
             (view.backgroundColor ?? .systemBackground).setFill()
             UIRectFill(bounds)
             if let slot {
@@ -920,6 +945,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 toggleButton.drawHierarchy(in: toggleButton.frame, afterScreenUpdates: false)
             }
         }
+        return isCurrent() ? image : nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

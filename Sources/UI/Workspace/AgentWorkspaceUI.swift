@@ -340,14 +340,19 @@ public final class AgentWorkspaceUI: NSObject {
     }
 
     private func captureImage(session: AISession, maxPixelWidth: CGFloat) async -> UIImage? {
-        guard Self.active === self, !isRendering,
-              let controller = chatViewController, controller.allowsUIUpdates,
-              currentSession() === session, controller.uiBinding.isWorkspaceVisible,
-              UIApplication.shared.applicationState == .active, session.isEditingDisplayedWorkspace,
-              let container, container.viewIfLoaded?.isHidden == false, let page = container.currentChild else {
+        guard let container, let page = container.currentChild else {
             return nil
         }
-        return await page.captureImage(for: session, maxPixelWidth: maxPixelWidth)
+        return await page.captureImage(for: session, maxPixelWidth: maxPixelWidth, isStillPresented: {
+            guard Self.active === self, !self.isRendering,
+                  let controller = self.chatViewController, controller.allowsUIUpdates else {
+                return false
+            }
+            return self.currentSession() === session && controller.uiBinding.isWorkspaceVisible
+                && UIApplication.shared.applicationState == .active && session.isEditingDisplayedWorkspace
+                && self.container === container && container.viewIfLoaded?.isHidden == false
+                && container.currentChild === page
+        })
     }
 
     private func isShowing(pageId: String) -> Bool {

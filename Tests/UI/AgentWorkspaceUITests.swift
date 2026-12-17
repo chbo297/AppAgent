@@ -404,13 +404,31 @@ final class AgentWorkspaceUITests: XCTestCase {
         let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
         let webImage = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
 
+        var presented = true
         func capture(
-            snapshot: @MainActor (WKWebView, WKSnapshotConfiguration) async throws -> UIImage?
+            snapshot: @escaping @MainActor (WKWebView, WKSnapshotConfiguration) throws -> UIImage?
         ) async throws -> UIImage? {
             for _ in 0..<500 {
                 if page.isPageReady {
                     page.view.layoutIfNeeded()
-                    return await page.captureImage(for: first, maxPixelWidth: 320, takeWebSnapshot: snapshot)
+                    let before = slot.snapshotCount
+                    let image = await page.captureImage(for: first, maxPixelWidth: 320, isStillPresented: {
+                        presented
+                    }, takeWebSnapshot: { webView, configuration, finish in
+                        XCTAssertEqual(slot.snapshotCount, before)
+                        Task { @MainActor in
+                            XCTAssertEqual(slot.snapshotCount, before + 1)
+                            XCTAssertTrue(slot.session === first)
+                            do {
+                                finish(try snapshot(webView, configuration))
+                            } catch {
+                                XCTFail("Snapshot failed: \(error)")
+                                finish(nil)
+                            }
+                        }
+                    })
+                    XCTAssertEqual(slot.snapshotCount, before + 1)
+                    return image
                 }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -419,27 +437,22 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
 
         let switched = try await capture { _, _ in
-            await Task.yield()
             try page.render(session: second)
             XCTAssertTrue(slot.session === second)
             return webImage
         }
         XCTAssertNil(switched)
-        XCTAssertEqual(slot.snapshotCount, 0, "An old screenshot must never read the new session's slot")
 
         try page.render(session: first)
         let roundTrip = try await capture { _, _ in
-            await Task.yield()
             try page.render(session: second)
             try page.render(session: first)
             XCTAssertTrue(slot.session === first)
             return webImage
         }
         XCTAssertNil(roundTrip, "Returning to the same session does not restore the original document binding")
-        XCTAssertEqual(slot.snapshotCount, 0)
 
         let replacedDocument = try await capture { _, _ in
-            await Task.yield()
             try first.updateWorkspace { data in
                 data.h5.files["index.html"] = "<main>replacement</main>"
             }
@@ -447,21 +460,39 @@ final class AgentWorkspaceUITests: XCTestCase {
             return webImage
         }
         XCTAssertNil(replacedDocument, "New HTML must invalidate the screenshot even when the slot stays bound")
-        XCTAssertEqual(slot.snapshotCount, 0)
 
         let reboundSlot = try await capture { _, _ in
-            await Task.yield()
             try first.updateSlotContent(["layer": "updated"], slot: "canvas")
             try page.render(session: first)
             XCTAssertEqual(slot.lastContent["layer"], "updated")
             return webImage
         }
         XCTAssertNil(reboundSlot, "The same document can still have a new native binding")
-        XCTAssertEqual(slot.snapshotCount, 0)
+
+        let originalBounds = page.view.bounds
+        let resized = try await capture { _, _ in
+            page.view.bounds.size.width += 10
+            return webImage
+        }
+        XCTAssertNil(resized)
+        page.view.bounds = originalBounds
+
+        let shifted = try await capture { webView, _ in
+            webView.frame.origin.y += 10
+            return webImage
+        }
+        XCTAssertNil(shifted)
+        page.view.setNeedsLayout()
+
+        let dismissed = try await capture { _, _ in
+            presented = false
+            return webImage
+        }
+        XCTAssertNil(dismissed)
+        presented = true
 
         let missingWebImage = try await capture { _, _ in nil }
         XCTAssertNil(missingWebImage, "A missing H5 snapshot must not be reported as a complete workspace image")
-        XCTAssertEqual(slot.snapshotCount, 0)
 
         slot.view.backgroundColor = .red
         let stable = try await capture { _, configuration in
@@ -477,20 +508,48 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         let image = try XCTUnwrap(stable)
         XCTAssertLessThanOrEqual(image.size.width * image.scale, 320)
-        XCTAssertEqual(slot.snapshotCount, 1)
 
-        let pixels = try XCTUnwrap(image.cgImage)
-        let center = try XCTUnwrap(pixels.cropping(to: CGRect(x: pixels.width / 2, y: pixels.height / 2,
-                                                             width: 1, height: 1)))
-        var rgba = [UInt8](repeating: 0, count: 4)
-        try rgba.withUnsafeMutableBytes { bytes in
-            let buffer = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                                    | CGBitmapInfo.byteOrder32Big.rawValue))
-            buffer.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        func centerColor(_ image: UIImage) throws -> [UInt8] {
+            let pixels = try XCTUnwrap(image.cgImage)
+            let center = try XCTUnwrap(pixels.cropping(to: CGRect(x: pixels.width / 2, y: pixels.height / 2,
+                                                                 width: 1, height: 1)))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let buffer = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                     bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                                        | CGBitmapInfo.byteOrder32Big.rawValue))
+                buffer.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return rgba
         }
-        XCTAssertGreaterThan(rgba[2], rgba[0], "The fallback draws the same bound slot at composition time")
+
+        let fallback = try centerColor(image)
+        XCTAssertGreaterThan(fallback[2], fallback[0], "UIKit slots draw at composition time")
+
+        slot.snapshot = UIGraphicsImageRenderer(size: webImage.size).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: webImage.size))
+        }
+        let frozen = try await capture { _, _ in
+            slot.snapshot = nil
+            return webImage
+        }
+        let native = try centerColor(XCTUnwrap(frozen))
+        XCTAssertGreaterThan(native[0], native[2], "Host images must be acquired before WebKit returns")
+
+        let live = await page.captureImage(for: first, maxPixelWidth: 320, isStillPresented: {
+            presented
+        })
+        XCTAssertNotNil(live, "The WebKit completion must deliver a valid image for a stable page")
+
+        slot.onSnapshot = {
+            presented = false
+        }
+        let hiddenDuringNativeCapture = try await capture { _, _ in
+            webImage
+        }
+        XCTAssertNil(hiddenDuringNativeCapture)
     }
 
     func testHostlessH5IgnoresStoredSlotsAndExtensionDisable() throws {
@@ -1841,6 +1900,8 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
     private(set) var saveCount = 0
     private(set) var unbindCount = 0
     private(set) var disposeCount = 0
+    var snapshot: UIImage?
+    var onSnapshot: (() -> Void)?
     private(set) var snapshotCount = 0
     private(set) var safeAreas: [UIEdgeInsets] = []
     private(set) var frameAtSafeArea: CGRect = .zero
@@ -1868,7 +1929,8 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
 
     func snapshotImage() -> UIImage? {
         snapshotCount += 1
-        return nil
+        onSnapshot?()
+        return snapshot
     }
 
     func unbind() {
