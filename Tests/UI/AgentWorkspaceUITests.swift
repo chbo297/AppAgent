@@ -623,6 +623,24 @@ final class AgentWorkspaceUITests: XCTestCase {
         let native = try centerColor(XCTUnwrap(frozen))
         XCTAssertGreaterThan(native[0], native[2], "Host images must be acquired before WebKit returns")
 
+        // A same-page update during the WebKit callback invalidates both images.
+        let beforeUpdate = slot.snapshotCount
+        let refreshed = await page.captureImage(for: first, maxPixelWidth: 320, isStillPresented: {
+            presented
+        }, takeWebSnapshot: { _, configuration, finish in
+            XCTAssertTrue(configuration.afterScreenUpdates)
+            if slot.snapshotCount == beforeUpdate {
+                slot.isSnapshotReady = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    slot.isSnapshotReady = true
+                }
+            }
+            finish(webImage)
+        })
+        XCTAssertNotNil(refreshed)
+        XCTAssertEqual(slot.snapshotCount, beforeUpdate + 2)
+
         let live = await page.captureImage(for: first, maxPixelWidth: 320, isStillPresented: {
             presented
         })

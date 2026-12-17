@@ -874,11 +874,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
     ) async -> UIImage? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 2.5
         if wait {
-            // 只等待已选目标的渲染，不启动导航。稳态直接取图。
-            let deadline = ProcessInfo.processInfo.systemUptime + 2.5
-            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted))
-                    || slotView?.isSnapshotReady == false {
+            // 等到页面绑定后固定取图目标。之后换页、换绑都丢弃结果。
+            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted)) {
                 guard isStillPresented(), isWorkspaceActive, !Task.isCancelled,
                       ProcessInfo.processInfo.systemUptime < deadline else {
                     return nil
@@ -905,9 +904,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return (!wait || isPageReady) && capturedWebView.superview === canvas && capturedWebView.frame == webFrame
         }
 
-        guard isCurrent() else {
-            return nil
-        }
         let nativeScale = view.window?.screen.scale ?? UIScreen.main.scale
         let scale = ScreenshotTool.renderScale(width: bounds.width, native: nativeScale, maxPixelWidth: maxPixelWidth)
 
@@ -919,32 +915,45 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             }
         }
 
-        let webImage: UIImage?
-        if let capturedWebView {
-            let configuration = WKSnapshotConfiguration()
-            configuration.afterScreenUpdates = false
-            if scale < nativeScale, webFrame.width > 0 {
-                let snapshotWidth = max(1, webFrame.width * scale / nativeScale)
-                configuration.snapshotWidth = NSNumber(value: Double(snapshotWidth))
-            }
-
-            webImage = await withCheckedContinuation { continuation in
-                takeWebSnapshot(capturedWebView, configuration) { image in
-                    continuation.resume(returning: image)
-                }
-                captureSlot()
-            }
-            guard webImage != nil else {
+        var webImage: UIImage?
+        let slotImage: UIImage?
+        while true {
+            guard isCurrent(), !wait || ProcessInfo.processInfo.systemUptime < deadline else {
                 return nil
             }
-        } else {
-            captureSlot()
-            webImage = nil
-        }
+            if wait && source?.isSnapshotReady == false {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                continue
+            }
+            if let capturedWebView {
+                let configuration = WKSnapshotConfiguration()
+                configuration.afterScreenUpdates = wait
+                if scale < nativeScale, webFrame.width > 0 {
+                    let snapshotWidth = max(1, webFrame.width * scale / nativeScale)
+                    configuration.snapshotWidth = NSNumber(value: Double(snapshotWidth))
+                }
+                webImage = await withCheckedContinuation { continuation in
+                    takeWebSnapshot(capturedWebView, configuration) { image in
+                        continuation.resume(returning: image)
+                    }
+                    captureSlot()
+                }
+                guard webImage != nil else {
+                    return nil
+                }
+            } else {
+                captureSlot()
+            }
 
-        // WebKit can suspend and the host can synchronously rebind the slot.
-        guard isCurrent(), case .success(let slotImage) = slotResult else {
-            return nil
+            // WebKit 返回前，页面操作可能又触发了插槽更新。只重取仍属于同一目标的两层。
+            guard isCurrent(), case .success(let capturedSlot) = slotResult else {
+                return nil
+            }
+            if wait && source?.isSnapshotReady == false {
+                continue
+            }
+            slotImage = capturedSlot
+            break
         }
         let slot = source?.view
 
