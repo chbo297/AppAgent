@@ -21,6 +21,18 @@ final class RuntimeInspectViewTests: XCTestCase {
         XCTAssertNil(DefaultRuntimeInspectProvider.activationRejection(for: label, requiresInteraction: false))
     }
 
+    func testPropertyFailureIdentifiesTheFailingStep() {
+        let data: NSDictionary = ["items": [UILabel()]]
+        let unknown = DefaultRuntimeInspectProvider.readProperty(from: data, keyPath: "items.0.missingField.text")
+        XCTAssertTrue(unknown.hasPrefix("Inspection denied:"), unknown)
+        XCTAssertTrue(unknown.contains("UILabel.missingField"), unknown)
+
+        let absent = DefaultRuntimeInspectProvider.readProperty(from: data, keyPath: "missingItem.text")
+        XCTAssertTrue(absent.contains("missingItem") && absent.contains("no object"), absent)
+        let invalid = DefaultRuntimeInspectProvider.readProperty(from: data, keyPath: "items.3")
+        XCTAssertTrue(invalid.contains("index 3") && invalid.contains("count 1"), invalid)
+    }
+
     func testRawKVCInvokesUndeclaredMethodButPropertyReaderMustNot() throws {
         let container = UIView()
         let probe = PropertyReadProbe()

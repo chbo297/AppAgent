@@ -844,7 +844,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             if index == keys.count - 1 { return (current, key) }
             let next = try declaredPropertyValue(from: current, key: key)
             guard let object = next as? NSObject else {
-                throw restricted ? UIKitInspectionError.unsafeObjectChain : UIKitInspectionError.undeclaredKey
+                if restricted {
+                    throw UIKitInspectionError.unsafeObjectChain
+                }
+                throw UIKitInspectionError.propertyAccessFailed("Cannot continue through \(type(of: current)).\(key): no object.")
             }
             try validatePropertyTarget(object, context: context, restricted: restricted)
             current = object
@@ -860,7 +863,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         }
         if let array = object as? NSArray, let index = Int(key) {
             guard index >= 0, index < array.count else {
-                throw UIKitInspectionError.undeclaredKey
+                throw UIKitInspectionError.propertyAccessFailed("Array index \(index) out of bounds (count \(array.count)).")
             }
             return array.object(at: index)
         }
@@ -889,7 +892,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             }
         } catch {
             // Neither exception reasons nor arbitrary method return values may escape as observations.
-            throw UIKitInspectionError.undeclaredKey
+            throw UIKitInspectionError.propertyAccessFailed("Cannot read \(type(of: object)).\(key) as a declared property or ivar.")
         }
     }
 
