@@ -127,30 +127,28 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             """
         parameters = Tool.Schema(properties: [
             "op": .string(description: "verify checks H5 interactions. switch_view selects a result or chat.", enumValues: Self.operations),
-            "guide": .string(description: "read only, instead of a path.", enumValues: ["h5"] + slotNames),
-            "steps": .array(description: "DOM checks on visible H5. With a new page use write + trigger preview.",
+            "guide": .string(description: "read instead of path.", enumValues: ["h5"] + slotNames),
+            "steps": .array(description: "Verify visible DOM. New H5: write with preview.",
                             items: .object(), maxItems: 8),
-            "path": .string(description: "read: file text (nextOffset if partial). edit: defaults to index.html."),
-            "offset": .integer(description: "read: continue from nextOffset.", minimum: 0),
-            "edits": .array(description: "edit: batch related changes in order, one commit. Each old must match once.",
+            "path": .string(description: "Read or edit. Edit defaults to index.html."),
+            "offset": .integer(description: "Resume read at nextOffset.", minimum: 0),
+            "edits": .array(description: "Atomic ordered edits. Each old must match once.",
                             items: .object(properties: ["path": .string(), "old": .string(), "new": .string()],
                                            required: ["old", "new"]), maxItems: 32),
-            "files": .object(description: "write: {path: text}. Entry is index.html; css, js, json, svg by relative path."),
+            "files": .object(description: "Relative paths to text. Entry index.html."),
             "title": .string(description: "write: page title."),
-            "replace_all": .boolean(description: "write: true removes files not listed in files."),
-            "old": .string(description: "Single edit: unique exact text."),
-            "new": .string(description: "edit: replacement text."),
+            "replace_all": .boolean(description: "Write removes unlisted files."),
+            "old": .string(description: "Unique match."),
+            "new": .string(description: "Replacement."),
             "paths": .array(description: "delete: files to remove.", items: .string()),
-            "state": .object(description: "write or set_state: {key: string or null}. Null removes the key. "
-                             + "The page reads appAgent.workspace.state and gets an appagent:state event."),
-            "target": .string(description: "write: optional slot. For display include trigger now or preview. show / hide: whole if omitted, h5 or "
-                              + "slot name. switch_view: workspace or chatPanel.",
+            "state": .object(description: "write/set_state: string values, null deletes."),
+            "target": .string(description: "write: slot. show/hide: h5, slot or omit for all. switch_view: workspace/chatPanel.",
                               enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
                                   !slotNames.contains(target)
                               }),
-            "trigger": .string(description: "now opens a ready result without a progress card or switches back to chatPanel. preview opens a Workspace preview with live progress. button attaches the display.",
+            "trigger": .string(description: "now displays, preview shows progress, button attaches.",
                                enumValues: ["button", "now", "preview"]),
-            "fullscreen": .boolean(description: "For now or preview on write, show or switch_view to workspace, collapse input to a floating ball. Default keeps the input bar and chat handle.")
+            "fullscreen": .boolean(description: "Collapse input on immediate or preview display.")
         ], required: ["op"])
     }
 

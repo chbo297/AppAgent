@@ -18,11 +18,7 @@ public enum HostInspectionScope: String, CaseIterable, Codable, Hashable, Sendab
     }
 
     public static let parameter: JSONSchema = .string(
-        description: """
-            Inspection scope: host (default) excludes AppAgent internals. appagent inspects \
-            only the SDK; all includes both. appagent/all require separate, turn-limited \
-            approval for reads and mutations. detail=full does not broaden scope.
-            """,
+        description: "host excludes SDK internals. appagent (SDK only) and all require separate approval per turn. detail never expands scope.",
         enumValues: allCases.map(\.rawValue),
         defaultValue: .string("host")
     )

@@ -12,38 +12,34 @@ public struct FileTool: ToolProtocol {
         """
     public let parameters = Tool.Schema(
         properties: [
-            "op": .string(
-                description: "Operation.",
-                enumValues: ["catalog", "list", "read", "search", "write", "delete", "reveal_path", "export"],
+            "op": .string(enumValues: ["catalog", "list", "read", "search", "write", "delete", "reveal_path", "export"],
                 defaultValue: .string("catalog")
             ),
             "uri": .string(
-                description: "Logical resource URI. For a single export, pass the exact verified URI here, including when requesting a ZIP."
+                description: "Verified resource URI, including single-file export."
             ),
             "uris": .array(
-                description: "Export only. Use instead of uri only when the user explicitly requests multiple items. Include only their verified URIs.",
+                description: "Only for explicit multi-item export. Verified URIs, no uri.",
                 items: .string()
             ),
-            "name": .string(description: "Optional delivered file name."),
-            "archive": .boolean(description: "ZIP the selected input. For one file, keep the same uri and set archive=true. Directories and multiple items are zipped automatically."),
+            "name": .string(description: "Export name."),
+            "archive": .boolean(description: "ZIP one file. Automatic for directories or multiple items."),
             "pattern": .string(
-                description: "Literal substring for content. Use target=files for filename globs. Narrow the URI when partial=true."
+                description: "Literal text or filename glob for target=files."
             ),
-            "target": .string(
-                description: "Search target.",
-                enumValues: ["content", "files"],
+            "target": .string(enumValues: ["content", "files"],
                 defaultValue: .string("content")
             ),
             "content": .string(description: "UTF-8 content for write."),
-            "order": .string(description: "Directory list order by filename.",
+            "order": .string(description: "List by filename.",
                              enumValues: ["name_asc", "name_desc"]),
             "offset": .integer(
-                description: "One-based offset for list entries or read lines.",
+                description: "List entry or read line.",
                 minimum: 1,
                 defaultValue: .number(1)
             ),
             "limit": .integer(
-                description: "Page size: list defaults to 20 entries, read to 500 lines, search to 50 matches.",
+                description: "Page size. Defaults: list 20, read 500, search 50.",
                 minimum: 1,
                 maximum: 2000
             ),

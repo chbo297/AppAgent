@@ -3,6 +3,15 @@ import XCTest
 @testable import AppAgent
 
 final class ToolDefinitionAuditTests: XCTestCase {
+    func testCompactReadParameters() {
+        let fields = SessionTool().modelParameters.properties
+        XCTAssertNil(fields["max_messages"])
+        XCTAssertNotNil(fields["limit"])
+        XCTAssertNotNil(fields["message_byte_offset"])
+        XCTAssertNotNil(FileTool().modelParameters.properties["scope"])
+        XCTAssertNotNil(ScreenshotTool().modelParameters.properties["target"])
+    }
+
     @MainActor
     func testCurrentOfferAndPolicyChanges() async throws {
         let agent = makeIsolatedAgent()

@@ -39,8 +39,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         switch facet {
         case .ui:
             return """
-                Inspect and operate native UI. Find controls with ui_hierarchy, view_tree or view_info.
-                Use view_activate, page_navigate or page_scroll for interaction. Use screenshot for pixels, web inspection for H5.
+                Inspect and operate native UI. For pixels use screenshot, for H5 use web inspection.
                 """
         case .objects:
             return """
@@ -64,20 +63,19 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
             return Tool.Schema(
                 properties: [
                     "scope": HostInspectionScope.parameter,
-                    "op": .string(description: "Operation; see the usage guide for what each one needs.",
-                                  enumValues: Self.uiOperations),
-                    "detail": .string(description: "ui_hierarchy only. 'summary' (default) or 'full' (very large).",
+                    "op": .string(enumValues: Self.uiOperations),
+                    "detail": .string(description: "ui_hierarchy. full can be large.",
                                       enumValues: ["summary", "full"],
                                       defaultValue: .string("summary")),
-                    "path": .string(description: "View path from ui_hierarchy / view_tree output, e.g. \"0/2/1\" (default window) or \"W1:0/2/1\" (window W1). Used by view_tree, view_info, view_activate and optionally page_scroll."),
-                    "maxDepth": .integer(description: "view_tree depth limit (default 12).", minimum: 1, maximum: 40),
-                    "target": .string(description: "page_navigate only: \"tab:<title or index>\", \"pop\", \"popToRoot\" or \"dismiss\"."),
-                    "event": .string(description: "view_activate only: UIControl event to send (default touchUpInside).",
+                    "path": .string(description: "Use path from hierarchy or tree, e.g. W1:0/2/1."),
+                    "maxDepth": .integer(description: "view_tree, default 12.", minimum: 1, maximum: 40),
+                    "target": .string(description: "page_navigate: tab:<title or index>, pop, popToRoot or dismiss."),
+                    "event": .string(description: "view_activate, default touchUpInside.",
                                      enumValues: ["touchUpInside", "touchDown", "touchUpOutside",
                                                   "valueChanged", "primaryActionTriggered"]),
-                    "direction": .string(description: "page_scroll only, required.",
+                    "direction": .string(description: "Required for page_scroll.",
                                          enumValues: ["up", "down", "left", "right"]),
-                    "amount": .number(description: "page_scroll only: screens to scroll (default 1).")
+                    "amount": .number(description: "Screens to scroll, default 1.")
                 ],
                 required: ["op"]
             )

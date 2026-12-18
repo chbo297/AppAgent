@@ -21,19 +21,18 @@ public struct ScreenshotTool: ToolProtocol {
         """
     public let parameters = Tool.Schema(
         properties: [
-            "target": .string(description: "app (default) captures windows or a view. workspace combines H5 and native content. screen includes chat.",
+            "target": .string(description: "app windows/views, workspace H5 and slots, screen including chat.",
                               enumValues: Target.allCases.map(\.rawValue), defaultValue: .string(Target.app.rawValue)),
-            "session_id": .string(description: "Workspace only. Defaults to this session. Must be visible. Never switches sessions."),
-            "wait": .boolean(description: "Workspace only. Set false to capture a transition immediately.",
+            "session_id": .string(description: "Visible workspace only, current by default."),
+            "wait": .boolean(description: "Workspace: false captures transitions.",
                              defaultValue: .bool(true)),
-            "scope": .string(description: "App only. Selects windows or views. Pixels may mix host and SDK content.",
+            "scope": .string(description: "App only. Pixels may include both scopes.",
                              enumValues: HostInspectionScope.allCases.map(\.rawValue), defaultValue: .string("host")),
-            "path": .string(description: "App only. Omit for all visible windows in scope. Use W<n>:root for one window or a view path for a subview."),
-            "maxWidth": .integer(description: "Maximum image width in pixels.",
-                                 minimum: 64, maximum: 4096, defaultValue: .number(1024)),
-            "save_as_file": .boolean(description: "App only. Return the saved PNG path.",
+            "path": .string(description: "App: W<n>:root or view path. Omit for all visible windows."),
+            "maxWidth": .integer(minimum: 64, maximum: 4096, defaultValue: .number(1024)),
+            "save_as_file": .boolean(description: "App: return PNG path.",
                                      defaultValue: .bool(false)),
-            "name": .string(description: "Optional file stem: letters, digits, '-' or '_'. Defaults to a timestamp.")
+            "name": .string(description: "PNG stem: letters, digits, - or _.")
         ],
         required: []
     )

@@ -357,12 +357,12 @@ extension ToolProtocol {
         var fields = schema.properties
         if workspaceContentTool != nil {
             fields[Tool.workspaceModeKey] = .string(
-                description: "First write only. Use continue to build on the selected result.",
+                description: "First write: continue updates the selected result.",
                 enumValues: ["new", "continue"])
         }
         if directCompletion != nil || completionAfterResult != nil {
             fields[Tool.completionKey] = .boolean(description:
-                "Set true if success of this final action completes the entire user request. Omit if explanation, comparison, other work or uncertainty remains.")
+                "True only if success alone fulfills the entire request. Omit for explanation or follow-up.")
         }
         return Tool.Schema(properties: fields, required: schema.required)
     }

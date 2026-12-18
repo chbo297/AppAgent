@@ -16,48 +16,39 @@ public struct SessionTool: SessionUIBoundTool {
 
     public let name = "session"
     public let description = """
-        Search/list/read conversations. Use read_image for attachments or historical screenshots, screenshot for current pixels.
-        models returns the current model, protocol and sanitized configuration URLs, never credentials or request history.
-        chat_panel adjusts the chat panel. Use workspace for result pages.
+        Manage conversations and chat_panel. read_image retrieves past images. models reports model, protocol and sanitized URLs.
         """
     public let parameters = Tool.Schema(
         properties: [
-            "op": .string(
-                description: "Operation.",
-                enumValues: [
+            "op": .string(enumValues: [
                     "search", "list", "read", "read_image", "create", "switch", "set_model", "models",
                     "rename", "archive", "delete", "archived", "restore", "merge", "chat_panel"
                 ],
                 defaultValue: .string("list")
             ),
-            "attachment_id": .string(description: "Uploaded image ID returned by read_image."),
-            "screenshot_id": .string(description: "Historical screenshot ID returned by read_image or shown in a tool result."),
-            "query": .string(description: "Search text for op='search'."),
-            "session_id": .string(description: "Target session ID."),
-            "title": .string(description: "Session title for create or rename."),
-            "model": .string(description: "providerName/modelId model reference."),
+            "attachment_id": .string(description: "read_image upload ID."),
+            "screenshot_id": .string(description: "read_image historical screenshot ID."),
+            "query": .string(),
+            "session_id": .string(),
+            "title": .string(description: "Create or rename."),
+            "model": .string(description: "providerName/modelId"),
             "source_session_ids": .array(
-                description: "Two or more source IDs for merge.",
+                description: "Merge at least two.",
                 items: .string()
             ),
-            "offset": .integer(description: "Zero-based message offset for read or image offset for read_image.", minimum: 0),
+            "offset": .integer(description: "Message or image index.", minimum: 0),
             "message_byte_offset": .integer(
-                description: "UTF-8 byte offset for a fragmented message.",
+                description: "Resume fragmented UTF-8 message.",
                 minimum: 0
             ),
             "limit": .integer(
-                description: "Maximum result count or page size. op='search' returns 1-10 results (default 5).",
+                description: "Search uses 1–10, default 5.",
                 minimum: 1,
                 maximum: 500,
                 defaultValue: .number(50)
             ),
-            "max_messages": .integer(
-                description: "Legacy tail page size for read.",
-                minimum: 1,
-                maximum: 500
-            ),
             "state": .string(
-                description: "op='chat_panel': collapsed (input bar only), half or full.",
+                description: "chat_panel only.",
                 enumValues: SessionChatPanel.allCases.map(\.rawValue)
             )
         ],

@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 精简文件、会话、截图、原生界面和工作区参数说明。会话读取统一展示 offset 和 limit，保留旧调用的分页语义。
+
 - 精简工具定义。设备与宿主信息、朗读与振动、网页读取与任务委派、网页检查按组加载。工作区支持按需读取 H5 和单个原生插槽的协议。
 - Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
 - Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Saved conversations keep their original field names.
