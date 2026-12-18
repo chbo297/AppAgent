@@ -4,6 +4,35 @@ import UIKit
 @testable import AppAgent
 
 final class HotfixScopeUITests: XCTestCase {
+    @MainActor
+    func testSeparateProvidersIsolateSameNamedSlotsAndEvents() async {
+        let saved = DefaultHotfixProvider()
+        let temporary = DefaultHotfixProvider()
+        let context = HostInspectionContext(sceneIdentifier: "test")
+        let first = saved.applySynchronously(name: "same", javascript: """
+            appagent.onEvent("enter", function () {
+                return false;
+            });
+            """, applyMode: "instant", summary: "saved")
+        XCTAssertTrue(first.success)
+        let visible = await temporary.list(context: context)
+        XCTAssertTrue(visible.isEmpty)
+        let probe = await temporary.remove(name: "same", context: context)
+        XCTAssertFalse(probe)
+        let second = await temporary.apply(name: "same", javascript: "'temp'", applyMode: "instant",
+                                           summary: "temp", context: context)
+        XCTAssertTrue(second.success)
+        let cleared = await temporary.remove(name: "same", context: context)
+        XCTAssertTrue(cleared)
+        let original = await saved.list(context: context)
+        XCTAssertEqual(original.first?.summary, "saved")
+        XCTAssertEqual(original.first?.enabled, true)
+        XCTAssertFalse(saved.deliverEvent("enter", toPatch: "same"))
+        let removed = await saved.remove(name: "same", context: context)
+        XCTAssertTrue(removed)
+        XCTAssertTrue(saved.deliverEvent("enter", toPatch: "same"))
+    }
+
     func testRuntimeInstallReportsItsLifetimeAndRejectsRestartBeforeReplacing() async throws {
         let provider = DefaultHotfixProvider()
         let tool = HotfixTool(provider: provider)
