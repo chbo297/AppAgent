@@ -45,8 +45,8 @@ public struct SessionSnapshot: Sendable, Codable {
     /// Increment when a new writer adds data an older reader must preserve on disk.
     public static let currentFormatVersion = 2
 
-    /// Version 0 is legacy. A malformed version field is represented as -1.
-    public internal(set) var formatVersion: Int
+    /// Missing or invalid versions decode as -1 and prevent writes.
+    public let formatVersion: Int
     /// A readable projection of an unsupported or partially decoded snapshot.
     public internal(set) var isHistoryReadOnly = false
     /// The saved format and conversation are understood. Only workspace data needed recovery.
@@ -57,20 +57,19 @@ public struct SessionSnapshot: Sendable, Codable {
     public let updatedAt: Date
     public let messages: [AIAgentMessage]
     public let metadata: [String: String]?
-    /// 每一轮的阶段与终局。后加的键，旧快照缺它就是空数组。
+    /// 每一轮的阶段与终局。
     public let turnRecords: [AIAgentTurnRecord]?
     /// Execution policy captured when the session was persisted.
-    /// Optional for backward compatibility with snapshots written before policy persistence.
     public let executionPolicy: AIAgentExecutionPolicy?
     public private(set) var archivedAt: Date?
     public let ownerAgentID: String?
-    /// 「在本会话中允许」的权限 id。后加的键，旧快照缺它就是没有授权。
+    /// 「在本会话中允许」的权限 id。
     public let permissionGrants: [String]?
 
-    /// 对话面板档位。后加的键，旧快照缺它就是半屏。
+    /// 对话面板档位。
     public let chatPanel: SessionChatPanel?
 
-    /// 工作区数据。后加的键，旧快照缺它就是空工作区。
+    /// 工作区数据。
     public let workspace: SessionWorkspace?
     public let selectedWorkspaceRunID: UUID?
 
@@ -107,11 +106,7 @@ public struct SessionSnapshot: Sendable, Codable {
     /// 可选的补充数据解码失败时保留聊天。无法读取已写入的执行策略时按只读恢复。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let version = container.contains(.formatVersion) ? (try? container.decode(Int.self, forKey: .formatVersion)) : 0
-        self.formatVersion = version ?? -1
-        let supportedVersion = version.map {
-            (0...Self.currentFormatVersion).contains($0)
-        } ?? false
+        self.formatVersion = (try? container.decode(Int.self, forKey: .formatVersion)) ?? -1
         self.id = try container.decode(String.self, forKey: .id)
         self.title = try container.decode(String.self, forKey: .title)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -125,7 +120,7 @@ public struct SessionSnapshot: Sendable, Codable {
             && (decodedRecords == nil || decodedRecords?.contains(where: {
                 $0.value == nil
             }) == true)
-        let unreadableHistory = !supportedVersion || decodedMessages == nil
+        let unreadableHistory = formatVersion != Self.currentFormatVersion || decodedMessages == nil
             || decodedMessages?.contains(where: \.recovered) == true || unreadableRecords
         if container.contains(.executionPolicy) {
             self.executionPolicy = (try? container.decode(AIAgentExecutionPolicy.self, forKey: .executionPolicy))
@@ -160,15 +155,7 @@ public struct SessionSnapshot: Sendable, Codable {
     }
 
     func belongs(to agentID: String?) -> Bool {
-        guard let agentID else {
-            return ownerAgentID == nil
-        }
-        if let ownerAgentID {
-            return ownerAgentID == agentID
-        }
-        // Older snapshots only have the generated ID. A loose prefix would let a claim a_b.
-        let prefix = NSRegularExpression.escapedPattern(for: agentID)
-        return id.range(of: "^\(prefix)_[0-9]{8}_[0-9]{6}_[0-9]{3,}$", options: .regularExpression) != nil
+        ownerAgentID == agentID
     }
 }
 
@@ -304,7 +291,7 @@ public actor FileSessionStorage: SessionStorage, DurableChatFilePurgeStorage, Ow
     }
 
     private func write(_ session: SessionSnapshot, to url: URL) throws {
-        guard !session.isHistoryReadOnly, (0...SessionSnapshot.currentFormatVersion).contains(session.formatVersion) else {
+        guard !session.isHistoryReadOnly, session.formatVersion == SessionSnapshot.currentFormatVersion else {
             throw SessionLifecycleError.historyReadOnly
         }
         if exists(url) {
@@ -317,9 +304,7 @@ public actor FileSessionStorage: SessionStorage, DurableChatFilePurgeStorage, Ow
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .prettyPrinted
-        var snapshot = session
-        snapshot.formatVersion = SessionSnapshot.currentFormatVersion
-        let data = try encoder.encode(snapshot)
+        let data = try encoder.encode(session)
         try data.write(to: url, options: .atomic)
     }
 

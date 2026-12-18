@@ -10,7 +10,7 @@ enum SessionHistoryMerge {
 
         for source in sources {
             var turns: [Int: Int] = [:]
-            var legacyTurn: Int?
+            var currentTurn: Int?
             var calls: [String: String] = [:]
             func mapTurn(_ old: Int) -> Int {
                 if let new = turns[old] { return new }
@@ -30,14 +30,13 @@ enum SessionHistoryMerge {
                 let turn: Int
                 if let old = message.turnID {
                     turn = mapTurn(old)
-                    legacyTurn = turn
+                } else if let currentTurn, !message.opensTurn {
+                    turn = currentTurn
                 } else {
-                    if message.opensTurn || legacyTurn == nil {
-                        nextTurn += 1
-                        legacyTurn = nextTurn
-                    }
-                    turn = legacyTurn!
+                    nextTurn += 1
+                    turn = nextTurn
                 }
+                currentTurn = turn
                 let content: [AIAgentMessage.Content] = try message.content.map {
                     switch $0 {
                     case .text(let text):

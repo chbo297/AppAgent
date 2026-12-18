@@ -88,10 +88,10 @@ final class SessionMergeTests: XCTestCase {
         XCTAssertEqual(merged.addUserMessage("next"), 3)
     }
 
-    func testLegacyTurnsAndRecordOnlyTurnsRemainDistinct() throws {
+    func testUnnumberedMessagesAndRecordOnlyTurnsRemainDistinct() throws {
         let now = Date()
         let snapshots = (0..<2).map { index in
-            SessionSnapshot(id: "\(index)", title: "legacy", createdAt: now, updatedAt: now,
+            SessionSnapshot(id: "\(index)", title: "Imported", createdAt: now, updatedAt: now,
                             messages: [.user("first"), .assistant("answer"), .user("second")],
                             turnRecords: [.init(turnID: 99, outcome: .interrupted)])
         }

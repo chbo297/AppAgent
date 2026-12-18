@@ -256,24 +256,6 @@ struct ChatAction: Codable, Sendable, Equatable {
     }
 }
 
-extension ChatAction {
-    private enum LegacyKey: String, CodingKey {
-        case content = "presentation"
-    }
-
-    init(from decoder: Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        toolName = try fields.decode(String.self, forKey: .toolName)
-        arguments = try fields.decode([String: JSONValue].self, forKey: .arguments)
-        if fields.contains(.content) {
-            content = try fields.decode(ChatActionContent.self, forKey: .content)
-        } else {
-            let legacy = try decoder.container(keyedBy: LegacyKey.self)
-            content = try legacy.decode(ChatActionContent.self, forKey: .content)
-        }
-    }
-}
-
 // MARK: - ToolProtocol
 
 /// Unified protocol for all tools — stateless and stateful share the same interface.

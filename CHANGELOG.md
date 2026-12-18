@@ -73,7 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 精简工具定义。设备与宿主信息、朗读与振动、网页读取与任务委派、网页检查按组加载。工作区支持按需读取 H5 和单个原生插槽的协议。
 - Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
-- Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Snapshot format 2 writes `workspaceSnapshot` and `chatAction.content` and reads earlier files. Older version-aware builds open format 2 read-only.
+- Session snapshots use format 2 with `workspaceSnapshot`, `chatAction.content` and explicit tool result flags. Other versions are read-only.
+- Session reads use `offset` and `limit` only. Session ownership uses the saved owner ID.
+- Removed the one-time model migration hook and text-based tool error inference.
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。

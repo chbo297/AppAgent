@@ -4,7 +4,7 @@ AppAgent tools conform to `ToolProtocol`. Tools are registered in `ToolCentral` 
 
 ## Compact tool definitions
 
-Expose the canonical parameters and the constraints needed for a first call. Keep compatibility handling in the executor. For example, `session read` advertises `offset` and `limit`. Existing calls with only `max_messages` still read the tail. For custom Workspace pages, request the relevant guide before writing unfamiliar bindings.
+Expose the canonical parameters and the constraints needed for a first call. Use `offset` and `limit` for `session read`. For custom Workspace pages, request the relevant guide before writing unfamiliar bindings.
 
 Count function definitions after provider mapping. Cache markers in the internal segment list are not callable tools.
 

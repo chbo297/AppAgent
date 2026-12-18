@@ -112,18 +112,15 @@ This is an SDK tool boundary, not an in-process security sandbox. Path protectio
 does not track copied data or hard links and cannot prevent another thread from
 replacing a file between validation and I/O.
 
-## Reading newer or partially damaged snapshots
+## Snapshot recovery
 
-File snapshots use `formatVersion` 2. Saved turns write `workspaceSnapshot` and
-`chatAction.content`. Readers also accept `workspacePresentation` and
-`chatAction.presentation` from earlier files. Current keys take precedence.
-
-Files without a version use version 0. Keep the identity and date fields readable when bumping the version
-for persisted changes older readers must preserve. A version-aware reader opens
-a newer snapshot as read-only history. Before writing or archiving, file storage
+Only the stored `ownerAgentID` identifies a session's owner.
+Only `formatVersion` 2 is writable. Turns store `workspaceSnapshot` and
+`chatAction.content`. Tool results store `images` and `isError` explicitly.
+Missing, malformed or unsupported versions allow read-only recovery of
+recognizable data without migration. Before writing or archiving, file storage
 also checks the destination on disk, covering saves from a stale writable session.
-Restoring from Trash moves the original bytes unchanged. Use a separate repository
-when running binaries released before the version check.
+Restoring from Trash moves the original bytes unchanged.
 
 Readable messages and turn records survive damage to neighboring records. If
 only workspace data is damaged, its readable pages and slots remain browsable.

@@ -102,7 +102,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **过程区刷新只走一条路径**：`runActivityKey` 通知经 `scheduleRunActivityRefresh` 合并，首个立即刷新、其后至多每 100 ms 一次；
   事件流只为 `.notice`（不发 runActivity 通知）催刷新。不要在事件流里对思考 / 工具事件再刷一遍：每次刷新都会重建时间线并重测行高。
 - **过程内容属于 Session，不属于 UI 消费者**：Core 在 `SessionUIState.runActivities` 按 turnID 保存临时 reasoning/工具内容；新 run 不清旧轮，重试只丢当前尝试，清历史时清空。`reloadFromSession` 按 turnID + startedAt 合并，切会话/重绑从所属 Session 重建，不用 VC 缓存补数据。wire 最终结果和 turnRecord 仍决定阶段/终局；reasoning 不跨重启持久化。
-- **旧快照兼容**：`turnID` 是后加的键，Optional 的合成 Decodable 用 `decodeIfPresent`，缺键即 nil；nil 时按「真的用户发言开新一轮」回退。
+- 消息没有 `turnID` 时，按用户发言划分轮次。
 - **整体替换消息列表也要带上编号**：`AISession.updateMessages` 把 `currentTurnID` 抬到新列表里的最大号（只往前走）。否则恢复快照 / 压缩回写 / 灌样例对话之后，下一条提问会复用旧号并被并进历史里的某一轮。
 
 ### 过程区的 Codex 风格输出

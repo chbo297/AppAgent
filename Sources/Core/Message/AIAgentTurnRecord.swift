@@ -42,33 +42,6 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     /// 本轮交付时的工作区内容，随历史保存。HTML 和宿主插槽共用相同的表示。
     public var workspaceSnapshot: SessionWorkspace?
 
-    // 旧键只用于读取。保存时由 Encodable 按属性名写入。
-    private enum LegacyKey: String, CodingKey {
-        case workspace = "workspacePresentation"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        turnID = try fields.decode(Int.self, forKey: .turnID)
-        startedAt = try fields.decode(Date.self, forKey: .startedAt)
-        endedAt = try fields.decodeIfPresent(Date.self, forKey: .endedAt)
-        requestStartedAt = try fields.decodeIfPresent(Date.self, forKey: .requestStartedAt)
-        stage = try fields.decode(AIAgentRunStage.self, forKey: .stage)
-        outcome = try fields.decodeIfPresent(Outcome.self, forKey: .outcome)
-        modelRef = try fields.decodeIfPresent(String.self, forKey: .modelRef)
-        roundCount = try fields.decodeIfPresent(Int.self, forKey: .roundCount)
-        notices = try fields.decodeIfPresent([String].self, forKey: .notices)
-        runID = try fields.decodeIfPresent(UUID.self, forKey: .runID)
-        reminderIDs = try fields.decodeIfPresent([UUID].self, forKey: .reminderIDs)
-        chatAction = try fields.decodeIfPresent(ChatAction.self, forKey: .chatAction)
-        if fields.contains(.workspaceSnapshot) {
-            workspaceSnapshot = try fields.decodeIfPresent(SessionWorkspace.self, forKey: .workspaceSnapshot)
-        } else {
-            let legacy = try decoder.container(keyedBy: LegacyKey.self)
-            workspaceSnapshot = try legacy.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
-        }
-    }
-
     /// Links to saved reminders, including after this chat is restored.
     public internal(set) var reminderIDs: [UUID]?
 
@@ -90,15 +63,13 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     /// 这一轮实际用的模型（`"providerName/modelId"`；运行期回退后是回退到的那个）。
     public var modelRef: String?
     /// 已进入的模型执行循环数（包括重试 / 模型回退），不是工具调用个数。
-    /// nil = 旧快照未记录；0 = 尚未进入循环。Optional 保证缺键的旧数据仍可解码。
+    /// nil 表示未记录，0 表示尚未进入循环。
     public var roundCount: Int?
     /// 本轮执行中给用户的说明（会话压缩、输出上限续写等），按发生顺序。nil = 没有。
-    /// Optional 保证缺键的旧快照仍可解码。
     public var notices: [String]?
     /// 开出这条记录的运行。clearHistory 归零编号后新 run 会复用旧编号，
     /// 写入方必须带上自己的 runID，对不上的迟到写入直接丢弃（旧 run 不能篡改新 run 的记录）。
-    /// nil = 旧快照未记录或测试手工开出的记录，只接受同样不带 runID 的写入。
-    /// Optional 保证缺键的旧快照仍可解码。
+    /// 未分配 runID 时，只接受同样不带 runID 的写入。
     public var runID: UUID?
 
     public init(

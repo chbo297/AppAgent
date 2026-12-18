@@ -9,27 +9,7 @@ import Foundation
 ///
 /// 只改会话数据（随会话落盘）；这个会话在屏幕上时 UI 层立即应用，否则切过去时再应用。
 /// 输入框是小球还是展开是全局的，不在这里改。
-struct SessionChatPanelExecutor: ToolProtocol {
-    let name = "session.chat_panel"
-
-    let description = """
-        Set how far this conversation's chat panel opens: collapsed (only the input bar), half or full. \
-        Use the workspace tool's switch_view operation to view the whole workspace and restore this detent later.
-        """
-    let parameters = Tool.Schema(
-        properties: [
-            "state": .string(
-                description: "collapsed, half or full.",
-                enumValues: SessionChatPanel.allCases.map(\.rawValue)
-            )
-        ],
-        required: ["state"]
-    )
-    let group: String = "session"
-    let safetyLevel: Tool.SafetyLevel = .moderate
-
-    init() {}
-
+struct SessionChatPanelExecutor {
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         guard let raw = arguments["state"]?.stringValue, let panel = SessionChatPanel(rawValue: raw) else {
             return .error("state must be collapsed, half or full.")

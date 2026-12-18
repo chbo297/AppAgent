@@ -12,80 +12,15 @@
 import Foundation
 
 /// Internal implementation used by the unified `session` tool.
-struct SessionLifecycleExecutor: ToolProtocol {
-    let name = "session.lifecycle"
-    let description = """
-        Introspect and manage your own conversation sessions. Choose an 'op':
-        - 'list': list every session you own (id, title, message count, created/updated time, \
-        whether it is the current session, its runtime status, whether it is streaming, and its model).
-        - 'read': read the full message history and runtime state of one session. \
-        Requires 'session_id'. Page from the beginning with offset/limit (default 0/50). \
-        Legacy max_messages returns a clamped recent page. Returns full content blocks and cursors. \
-        Pages also respect a byte budget. An oversized message returns message_json_fragment; \
-        concatenate its UTF-8 fragments using next_message_byte_offset at the same offset, \
-        then follow next_offset after the last fragment.
-        - 'create': create a new empty session. Optional 'title' and 'model' \
-        ("providerName/modelId"); without 'model' the agent's default model is used.
-        - 'switch': ask the host UI to display a session (make it the current one). Requires 'session_id'.
-        - 'set_model': point a session at another model. Requires 'model'; \
-        defaults to the current session when 'session_id' is omitted. Takes effect on the next turn.
-        - 'models': list the model references available right now (registered providers × their models), \
-        marking which one this session uses.
-        - 'rename': rename a session. Requires 'session_id' and 'title'.
-        - 'archive' ('delete' is an alias): recoverably archive an idle session by session_id. \
-        Cannot archive your current session. No automatic expiry.
-        - 'archived': list your recoverable archives.
-        - 'restore': restore an archive by session_id.
-        - 'merge': copy 2+ idle sessions into a NEW session in source_session_ids order. \
-        Sources remain unchanged, full history is kept, no LLM is called, current agent policy is used.
-        Permanent deletion and clear are unavailable. To start over use archive + create.
-        Use this to recall what was discussed in other conversations, to organize them, \
-        or to move work onto a different model.
-        """
-    let parameters = Tool.Schema(
-        properties: [
-            "op": .string(
-                description: "Operation to perform.",
-                enumValues: ["list", "read", "create", "switch", "set_model", "models", "rename",
-                             "archive", "delete", "archived", "restore", "merge"]
-            ),
-            "session_id": .string(description: "Owned target session ID for read/switch/rename/archive/delete/restore."),
-            "title": .string(description: "New title. Required for 'rename', optional for 'create'."),
-            "model": .string(description: "Model reference \"providerName/modelId\". Required for 'set_model', optional for 'create'."),
-            "source_session_ids": .array(description: "Two or more distinct owned idle session IDs for merge.",
-                                         items: .string()),
-            "offset": .integer(description: "Read: zero-based message index (default 0).", minimum: 0),
-            "message_byte_offset": .integer(description: "Read: UTF-8 byte cursor within an oversized message's JSON. Use the returned next_message_byte_offset with the same offset.", minimum: 0),
-            "limit": .integer(description: "Read: page size, default 50, clamped 1...500.", minimum: 1, maximum: 500),
-            "max_messages": .integer(
-                description: "For 'read': cap the number of most-recent messages returned (default 50).",
-                minimum: 1,
-                maximum: 500
-            )
-        ],
-        required: ["op"]
-    )
-    let group = "session"
-    let safetyLevel: Tool.SafetyLevel = .safe
-    let outputMaxBytes: Int? = 64 * 1024
-
-    func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        switch arguments["op"]?.stringValue {
-        case "list", "read", "models", "archived": return .safe
-        case "create", "rename", "switch", "set_model", "merge", "restore", "delete", "archive": return .moderate
-        case "clear": return .sensitive
-        default: return .moderate
-        }
-    }
-
-    init() {}
+struct SessionLifecycleExecutor {
+    let tool: SessionTool
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         guard let agent = session.agentMask?.agent else {
             return .error("Session is not attached to an agent; session management is unavailable.")
         }
         let op = arguments["op"]?.stringValue ?? ""
-        let known: Set<String> = ["op", "session_id", "title", "model", "max_messages",
+        let known: Set<String> = ["op", "session_id", "title", "model",
                                   "offset", "limit", "message_byte_offset", "source_session_ids"]
         guard arguments.keys.allSatisfy({ known.contains($0) }) else {
             let unknown = arguments.keys.filter { key in
@@ -99,7 +34,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
         for key in ["op", "session_id", "title", "model"] where arguments[key] != nil {
             guard arguments[key]?.stringValue != nil else { return .error("'\(key)' must be a string.") }
         }
-        if safetyLevel(for: arguments) != .safe, SessionToolAccess.isReadOnly(session) {
+        if tool.safetyLevel(for: arguments) != .safe, SessionToolAccess.isReadOnly(session) {
             return .error("Session mutations are disabled by the current or parent session's readOnly policy.")
         }
         do {
@@ -255,12 +190,10 @@ struct SessionLifecycleExecutor: ToolProtocol {
         }
         let iso = ISO8601DateFormatter()
         let all = target.messages
-        let legacy = try SessionToolAccess.integer(arguments, "max_messages", default: 50, clamp: 1...500)
-        let limit = try SessionToolAccess.integer(arguments, "limit", default: legacy, clamp: 1...500)
+        let limit = try SessionToolAccess.integer(arguments, "limit", default: 50, clamp: 1...500)
         let requestedOffset = try SessionToolAccess.integer(arguments, "offset", default: 0)
         guard requestedOffset >= 0 else { return .error("'offset' must be nonnegative.") }
-        let legacyTail = arguments["max_messages"] != nil && arguments["offset"] == nil && arguments["limit"] == nil
-        let offset = min(all.count, legacyTail ? max(0, all.count - limit) : requestedOffset)
+        let offset = min(all.count, requestedOffset)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .sortedKeys
@@ -321,7 +254,7 @@ struct SessionLifecycleExecutor: ToolProtocol {
         for message in all[offset..<(offset + min(limit, all.count - offset))] {
             let full = try encodeMessage(message)
             let candidate = page(messages + [full])
-            if candidate.stringValue.utf8.count > (outputMaxBytes ?? 65536) {
+            if candidate.stringValue.utf8.count > (tool.outputMaxBytes ?? 65536) {
                 if messages.isEmpty { return try fragment(full, start: 0) }
                 break
             }

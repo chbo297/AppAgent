@@ -43,9 +43,9 @@ public struct AppReminderPlan: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     /// Additional facts supplied by the user, such as materials to bring.
     public var note: String?
-    /// Older plans omit this key and show their summary by default.
+    /// An unspecified preference shows the summary.
     public var hideNotificationSummary: Bool?
-    /// How precisely the user specified the event. Legacy plans use their saved clock time.
+    /// Defaults to the saved clock time when no precision is specified.
     public var eventTime: EventTime?
     public var due: Date
     public var minutesBefore: Int

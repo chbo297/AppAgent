@@ -133,7 +133,7 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 纯 H5 和偏好视口布局的插槽，首个标准面板默认有底部、半屏、全屏三档，初始半屏。面板全屏取最高档，底层内容全屏取最低档。标题点按循环切档，方向键逐档切换，拖动松手后按位置和速度吸附。正文有溢出时优先滚动。
 
 - 可选 `data-appagent-snaps="collapsed 35% 70% 100%"`。写一个 `180px` 即固定高度。扣除顶部安全区与底部占用后计算可用内容高度，最小露出标题。无效项忽略，按实际高度排序去重，全部无效时恢复三档。
-- `data-appagent-initial="70%"` 指定初始档。省略时默认第二档，只有一档时使用该档。旧版明确指定的 `data-appagent-sheet-size` 和 `open` 仍生效。尺寸变化时优先保留原档。
+- `data-appagent-initial="70%"` 指定初始档。省略时默认第二档，只有一档时使用该档。显式指定的 `data-appagent-sheet-size` 和 `open` 仍生效。尺寸变化时优先保留原档。
 - `appAgent.workspace.setSheetSnap(sheet, "70%")` 切换已有档位，无效时返回 false。`appagent:sheetchange` 的 detail 包含 snap、index、detent、height、top、collapsedTop 和 changedByUser。原生插槽通过 `AppAgentWorkspaceSheetSlot` 接收稳定位置，非标准高度使用 custom 和实际 top。
 - 指定 `data-appagent-sheet-layout="viewport"` 选择主面板，或用 `data-appagent-sheet-layout="custom"` 保留原有 CSS 高度、open 与 medium/large 行为。宿主可用 `prefersViewportSheet` 选择首个标准面板。自定义 details 也可单独调用 `appAgent.workspace.enableSheetSwipe(element)`。
 
@@ -173,7 +173,7 @@ H5 快照与原生取图在同一轮主线程调用中发起。普通插槽默�
 - `h5`：`isShown`、`files`（相对路径 → 文本，入口 `index.html`）、`state`（String → String）。
 - `slots`：插槽名 → `isShown`、`content`（业务展示数据）、`state`（交互 / 视图配置），两份字典都是 String → String，
   各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽铺满整个页面（H5 之下），同一时间最多显示一个。
-  旧快照缺少 `content` 时读为空字典并保留 `state`。从文件恢复时会跳过内容为 null、类型错误或超限的插槽，
+  插槽必须保存 `content`，无内容时写空字典。从文件恢复时会跳过内容缺失、为 null、类型错误或超限的插槽，
   保留网页和其他健康插槽，包括历史答复中的工作区。这类会话可浏览，原文件保持只读，页面桥暂停调用宿主动作和原生插槽命令。
   H5 使用 `files` 和 `state`。
 - 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发

@@ -71,16 +71,6 @@ public struct SessionWorkspace: Codable, Sendable, Equatable {
             self.content = content
             self.state = state
         }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            isShown = try container.decode(Bool.self, forKey: .isShown)
-            state = try container.decode([String: String].self, forKey: .state)
-            // Older snapshots predate the content field and still carry their interaction state.
-            content = container.contains(.content)
-                ? try container.decode([String: String].self, forKey: .content)
-                : [:]
-        }
     }
 
     /// 整体是否显示。关掉时各层的设置都保留，再打开恢复原样。

@@ -31,46 +31,27 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
     }
 
-    func testLegacySlotWithoutContentSurvivesFileRestoreAndSave() async throws {
+    func testSlotWithEmptyContentSurvivesFileRestoreAndSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.removeItem(at: root)
         }
 
-        let id = "workspace_20240101_000000_001"
-        let date = "2024-01-01T00:00:00Z"
-        let legacy = """
-        {
-          "id": "\(id)", "title": "Legacy", "createdAt": "\(date)", "updatedAt": "\(date)",
-          "messages": [{"id": "message", "role": "user", "createdAt": "\(date)",
-                        "content": [{
-                            "type": "text", "text": "Keep the chat"
-                        }]}],
-          "workspace": {"title": "Legacy page", "isShown": true,
-                        "h5": {"isShown": true, "files": {
-                            "index.html": "<p>Saved page</p>"
-                        },
-                               "state": {
-                                   "tab": "details"
-                               }},
-                        "slots": {"canvas": {"isShown": true, "state": {
-                            "zoom": "2"
-                        }},
-                                  "details": {"isShown": false, "state": {
-                                      }, "content": {
-                                      "label": "Keep"
-                                  }}}}
-        }
-        """
+        let id = "workspace-id"
+        let date = Date()
         let file = root.appendingPathComponent("\(id).json")
-        try Data(legacy.utf8).write(to: file)
-        let expected = SessionWorkspace(isShown: true, title: "Legacy page",
+        let expected = SessionWorkspace(isShown: true, title: "Saved page",
             h5: .init(files: ["index.html": "<p>Saved page</p>"], state: ["tab": "details"]),
             slots: ["canvas": .init(isShown: true, state: ["zoom": "2"]),
                     "details": .init(content: ["label": "Keep"])])
 
-        let owner = agent(FileSessionStorage(directory: root))
+        let storage = FileSessionStorage(directory: root)
+        let owner = agent(storage)
+        try await storage.save(session: SessionSnapshot(
+            id: id, title: "Saved", createdAt: date, updatedAt: date,
+            messages: [.user("Keep the chat")], ownerAgentID: owner.id, workspace: expected
+        ))
         try await owner.restoreAll()
         let session = try XCTUnwrap(owner.session(id: id))
         XCTAssertEqual(session.messages.map(\.text), ["Keep the chat"])

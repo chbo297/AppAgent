@@ -15,7 +15,7 @@
 //  中间轮次的 assistant 消息都带着发起它们的那个 turnID，所以哪怕上下文压缩
 //  改写过消息列表，也不会把过程错挂到别的提问下面。
 //
-//  旧快照（turnID 为 nil）按顺序回退：带 toolResult 的 user 消息永远不是用户输入，
+//  没有 turnID 的消息按顺序回退：带 toolResult 的 user 消息永远不是用户输入，
 //  落进当前这一轮的过程里。
 //
 
@@ -35,7 +35,7 @@ public enum ChatMessageAssembler {
     /// - Parameters:
     ///   - messages: 会话的完整 wire 记录（`session.messages`）。
     ///   - turnRecords: 每一轮的持久状态（`session.turnRecords`）。没有记录的轮次
-    ///     （旧快照 / 灌进来的样例对话）按「已结束、无阶段信息」渲染。
+    ///     （例如样例对话）按「已结束、无阶段信息」渲染。
     ///   - streamingText: 进行中那一轮尚未落库的正文（`uiState.streamingText`）。
     ///     只有这一项仍来自 uiState——它是还没落盘的内容本身，不是状态。
     ///   - expandedTurnIDs: 用户手动展开过的轮次。每轮结束后过程区默认折叠，但用户
@@ -128,7 +128,7 @@ public enum ChatMessageAssembler {
                 || !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
             // 「总是显示思考过程」关闭时，成功完成、或流式中已开始输出最终结果的轮次隐藏过程入口；
-            // 报错 / 取消 / 中断 / 空回合与旧快照（nil）都保留入口。
+            // 报错 / 取消 / 中断 / 空回合与无轮次记录的消息都保留入口。
             let isAnsweredTurn: Bool
             switch record?.outcome {
             case .answered?: isAnsweredTurn = true
@@ -258,7 +258,7 @@ public enum ChatMessageAssembler {
                 continue
             }
             if message.isGenuineUserInput {
-                // 只有真的用户发言才开新的一轮。turnID 缺失（旧快照）时接着上一个编号。
+                // 只有真的用户发言才开新的一轮。turnID 缺失时接着上一个编号。
                 let key = message.turnID ?? ((turns.last?.key ?? 0) + 1)
                 turns.append(Turn(key: key, userText: message.text,
                                   userAttachments: message.attachments,

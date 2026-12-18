@@ -5,8 +5,10 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
     func testDamagedEntriesKeepReadableHistoryAndCannotOverwriteOriginal() async throws {
         let date = "2024-01-01T00:00:00Z"
         let messages = """
-          {"id":"u","role":"user","createdAt":"\(date)","turnID":1,"content":[{"type":"text","text":"Question"}]},
-          {"id":"a","role":"assistant","createdAt":"\(date)","turnID":1,"content":[
+          {"id":"u","role":"user","messageType":"user","source":"user","displayPolicy":"normal",
+           "createdAt":"\(date)","turnID":1,"content":[{"type":"text","text":"Question"}]},
+          {"id":"a","role":"assistant","messageType":"assistant","source":"agent","displayPolicy":"normal",
+           "createdAt":"\(date)","turnID":1,"content":[
             {
                 "type":"text","text":"Readable answer"
             },{
@@ -43,19 +45,30 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         }
     }
 
-    func testFutureVersionCanBeReadButBlocksOverwritingEvenFromFreshSnapshot() async throws {
-        try await withHistoryFile(messages: "", extra: ",\"futureField\":{\"keep\":true}",
-                                  version: SessionSnapshot.currentFormatVersion + 1) { owner, session, storage, file in
-            XCTAssertTrue(session.isHistoryReadOnly)
-            let loaded = try await storage.load(id: session.id)
-            XCTAssertEqual(loaded?.formatVersion, SessionSnapshot.currentFormatVersion + 1)
-            try await owner.sessionManager.saveAll()
-            try await Self.assertOriginalProtected(storage, session: session, at: file)
+    func testUnknownMessageTypeAndHostPayloadAreNotInferred() throws {
+        let message = try JSONEncoder().encode(AIAgentMessage.user("hello"))
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: message) as? [String: Any])
+        fields["messageType"] = "unknown"
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertThrowsError(try JSONDecoder().decode(AIAgentMessage.self, from: data))
+        let payload = Data(#"{"kind":"unknown"}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(HostContextPayload.self, from: payload))
+    }
+
+    func testUnsupportedVersionsBlockOverwritingEvenFromFreshSnapshot() async throws {
+        for version in [nil, 0, 1, SessionSnapshot.currentFormatVersion + 1] {
+            try await withHistoryFile(messages: "", extra: "", version: version) { owner, session, storage, file in
+                XCTAssertTrue(session.isHistoryReadOnly)
+                let loaded = try await storage.load(id: session.id)
+                XCTAssertEqual(loaded?.formatVersion, version ?? -1)
+                try await owner.sessionManager.saveAll()
+                try await Self.assertOriginalProtected(storage, session: session, at: file)
+            }
         }
     }
 
-    func testMalformedVersionDoesNotTreatSnapshotAsLegacy() async throws {
-        try await withHistoryFile(messages: "", extra: #","formatVersion":"1""#) { _, session, storage, file in
+    func testMalformedVersionIsReadOnly() async throws {
+        try await withHistoryFile(messages: "", extra: #","formatVersion":"1""#, version: nil) { _, session, storage, file in
             let loaded = try await storage.load(id: session.id)
             XCTAssertEqual(loaded?.formatVersion, -1)
             XCTAssertTrue(session.isHistoryReadOnly)
@@ -73,6 +86,8 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
          }},
          "slots":{"bad":{"isShown":true,"content":null,"state":{
              }},
+                  "missing_content":{"isShown":false,"state":{
+                  }},
                   "nil_slot":null,"array_slot":[],
                   "good":{"isShown":true,"content":{
                       "label":"Keep slot"
@@ -97,37 +112,16 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         }
     }
 
-    func testSavedTurnReadsOldKeysAndWritesOnlyCurrentKeys() throws {
-        let old = """
-        {
-            "turnID":1, "startedAt":0, "stage":"finished",
-            "workspacePresentation":{
-                "isShown":true, "title":"Saved answer", "slots":{},
-                "h5":{
-                    "isShown":true, "files":{
-                        "index.html":"<p>Saved</p>"
-                    }, "state":{}
-                }
-            },
-            "chatAction":{
-                "toolName":"open", "arguments":{},
-                "presentation":{
-                    "title":"Open again"
-                }
-            }
-        }
-        """
+    func testSavedTurnRoundTripsWorkspaceAndAction() throws {
+        var turn = AIAgentTurnRecord(turnID: 1, startedAt: Date(timeIntervalSinceReferenceDate: 1))
+        turn.workspaceSnapshot = SessionWorkspace(isShown: true, title: "Saved answer")
+        turn.chatAction = ChatAction(toolName: "open", arguments: [:], content: ChatActionContent(title: "Open again"))
         let decoder = JSONDecoder()
-        let turn = try decoder.decode(AIAgentTurnRecord.self, from: Data(old.utf8))
-        XCTAssertEqual(turn.workspaceSnapshot?.title, "Saved answer")
-        XCTAssertEqual(turn.chatAction?.content.title, "Open again")
         let saved = try JSONEncoder().encode(turn)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
         XCTAssertNotNil(object["workspaceSnapshot"])
-        XCTAssertNil(object["workspacePresentation"])
         let action = try XCTUnwrap(object["chatAction"] as? [String: Any])
         XCTAssertNotNil(action["content"])
-        XCTAssertNil(action["presentation"])
         XCTAssertEqual(try decoder.decode(AIAgentTurnRecord.self, from: saved), turn)
     }
 
@@ -136,7 +130,7 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         let extra = """
         ,"turnRecords":[{"turnID":1,"startedAt":"2024-01-01T00:00:00Z","stage":"finished",
           "outcome":{"answered":{}},"runID":"\(runID.uuidString)",
-          "workspacePresentation":{"isShown":true,"title":"Saved answer",
+          "workspaceSnapshot":{"isShown":true,"title":"Saved answer",
           "h5":{"isShown":true,"files":{
               "index.html":"<p>Saved answer</p>"
           },"state":{
@@ -182,7 +176,7 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
     }
 
     private func withHistoryFile(
-        messages: String, extra: String, version: Int? = nil,
+        messages: String, extra: String, version: Int? = SessionSnapshot.currentFormatVersion,
         verify: (AIAgent, AISession, FileSessionStorage, URL) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

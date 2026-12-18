@@ -487,7 +487,7 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertTrue(sent[3].text.contains("interrupted"))
     }
 
-    /// 旧快照没有 turnID，无从判断归属，一条都不能丢。
+    /// 消息没有 turnID 时，无从判断归属，一条都不能丢。
     func testStrippingOrphanTurnsKeepsMessagesWithoutTurnID() {
         let messages: [AIAgentMessage] = [
             AIAgentMessage(role: .user, content: [.text("老会话的提问")]),
@@ -1516,14 +1516,14 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertTrue(url.hasPrefix("data:image/png;base64,"), url)
     }
 
-    func testToolCallResultDecodesLegacySnapshotWithoutImages() throws {
-        // 旧 session 快照没有 images 键，不能因为加字段就解不开
-        let legacy = #"{"toolCallId":"c1","content":"hello"}"#
-        let decoded = try JSONDecoder().decode(AIAgentMessage.ToolCallResult.self,
-                                               from: Data(legacy.utf8))
-        XCTAssertEqual(decoded.toolCallId, "c1")
-        XCTAssertEqual(decoded.content, "hello")
-        XCTAssertTrue(decoded.images.isEmpty)
+    func testToolResultUsesExplicitErrorFlag() throws {
+        for failure in [true, false] {
+            let result = AIAgentMessage.ToolCallResult(toolCallId: "c1", content: "Error: example", isError: failure)
+            let data = try JSONEncoder().encode(result)
+            let decoded = try JSONDecoder().decode(AIAgentMessage.ToolCallResult.self, from: data)
+            XCTAssertEqual(decoded.isError, failure)
+            XCTAssertTrue(decoded.images.isEmpty)
+        }
     }
 
     // MARK: - web_fetch（纯函数部分，不发网络请求）
@@ -2442,7 +2442,7 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertTrue(record?.isFinished == true)
     }
 
-    /// turnRecords 随快照往返；旧快照（没有这个键）照常能解开。
+    /// turnRecords 随快照往返。
     func testTurnRecordsSurviveSnapshotRoundTrip() throws {
         let session = AISession(
             id: "s1",
@@ -2467,31 +2467,6 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(decoded.turnRecords?.first?.roundCount, 2)
         XCTAssertEqual(decoded.turnRecords?.last?.roundCount, 0)
         XCTAssertNil(decoded.turnRecords?.last?.outcome)
-
-        // 旧快照：没有 turnRecords 键也要能解开（FileSessionStorage 否则会整段丢会话）
-        let legacy = """
-        {"id":"s2","title":"Old","messages":[],"createdAt":0,"updatedAt":0}
-        """.data(using: .utf8)!
-        let old = try JSONDecoder().decode(SessionSnapshot.self, from: legacy)
-        XCTAssertNil(old.turnRecords)
-
-        // 旧的 turn record 可能存在，但其中没有 roundCount 键；缺键只能表示未知，
-        // 不能让整条记录解码失败。
-        let encodedRecord = try JSONEncoder().encode(
-            AIAgentTurnRecord(
-                turnID: 3,
-                startedAt: Date(timeIntervalSince1970: 0),
-                stage: .streaming,
-                roundCount: 4
-            )
-        )
-        var recordObject = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: encodedRecord) as? [String: Any]
-        )
-        recordObject.removeValue(forKey: "roundCount")
-        let legacyRecordData = try JSONSerialization.data(withJSONObject: recordObject)
-        let legacyRecord = try JSONDecoder().decode(AIAgentTurnRecord.self, from: legacyRecordData)
-        XCTAssertNil(legacyRecord.roundCount)
     }
 
     func testTurnRoundCountOnlyIncreasesBeforeTerminal() {
@@ -2868,10 +2843,9 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(session.currentTurnID, 3)
     }
 
-    /// turnID 是后加的键：本字段之前持久化的快照必须照常解码。
-    func testMessageWithoutTurnIDStillDecodes() throws {
-        let json = #"{"id":"m1","role":"user","content":[{"type":"text","text":"hi"}],"createdAt":0}"#
-        let message = try JSONDecoder().decode(AIAgentMessage.self, from: Data(json.utf8))
+    func testMessageWithoutTurnIDRoundTrips() throws {
+        let data = try JSONEncoder().encode(AIAgentMessage.user("hi"))
+        let message = try JSONDecoder().decode(AIAgentMessage.self, from: data)
 
         XCTAssertEqual(message.text, "hi")
         XCTAssertNil(message.turnID)

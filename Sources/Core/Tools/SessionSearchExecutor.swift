@@ -8,33 +8,7 @@ import Foundation
 /// Tool for searching past conversation sessions.
 ///
 /// Internal implementation used by the unified `session` tool.
-struct SessionSearchExecutor: ToolProtocol {
-    let name = "session.search"
-
-    let description = """
-        Search past conversation sessions or browse recent sessions. \
-        With no query: returns recent sessions with titles and timestamps. \
-        With a query: searches message content across all past sessions. \
-        Use this proactively when the user references something from a past conversation.
-        """
-    let parameters = Tool.Schema(
-        properties: [
-            "query": .string(
-                description: "Search keywords. Omit to browse recent sessions."
-            ),
-            "limit": .integer(
-                description: "Maximum sessions to return (default: 5).",
-                maximum: 10,
-                defaultValue: .number(5)
-            )
-        ],
-        required: []
-    )
-    let group: String = "session"
-    let safetyLevel: Tool.SafetyLevel = .safe
-
-    init() {}
-
+struct SessionSearchExecutor {
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         guard let agent = session.agentMask?.agent else {
             return .error("No agent available for session search.")

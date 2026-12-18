@@ -398,7 +398,7 @@ final class SessionManageTests: XCTestCase {
         XCTAssertEqual(agent.session(id: target.id)?.messages.count, 2)
     }
 
-    func testReadPagesEntireHistoryAndClampsLegacyCap() async throws {
+    func testReadPagesEntireHistoryAndClampsLimit() async throws {
         let agent = makeAgent()
         let current = await agent.createSession(title: "Reader")
         let target = await agent.createSession(title: "Long")
@@ -410,15 +410,18 @@ final class SessionManageTests: XCTestCase {
             texts += (page["messages"]?.arrayValue ?? []).compactMap { $0["text"]?.stringValue }
         }
         XCTAssertEqual(texts, (0..<120).map { "message \($0)" })
+        let unsupported = try await run(["op": .string("read"), "session_id": .string(target.id),
+                                         "max_messages": .number(1)], on: current)
+        XCTAssertNotNil(unsupported["error"])
         let small = try await run(["op": .string("read"), "session_id": .string(target.id),
-                                   "max_messages": .number(-10)], on: current)
+                                   "limit": .number(-10)], on: current)
         XCTAssertEqual(small["returned"]?.numberValue, 1)
-        XCTAssertEqual(small["offset"]?.numberValue, 119)
+        XCTAssertEqual(small["offset"]?.numberValue, 0)
         let large = try await run(["op": .string("read"), "session_id": .string(target.id),
-                                   "max_messages": .number(100_000)], on: current)
+                                   "limit": .number(100_000)], on: current)
         XCTAssertEqual(large["limit"]?.numberValue, 500)
         for number in [Double.nan, .infinity, -.infinity, Double.greatestFiniteMagnitude, Double(Int.max), 1.5] {
-            for key in ["offset", "limit", "max_messages", "message_byte_offset"] {
+            for key in ["offset", "limit", "message_byte_offset"] {
                 let rejected = try await run(["op": .string("read"), "session_id": .string(target.id),
                                              key: .number(number)], on: current)
                 XCTAssertNotNil(rejected["error"], "\(key): \(number)")

@@ -661,7 +661,7 @@ public final class AISession: @unchecked Sendable {
     }
 
     /// 归属校验：编号会因 clearHistory 复用，写记录必须认出自哪个 run。
-    /// nil == nil 也算匹配（旧快照与测试手工开出的记录不带 runID）。
+    /// nil == nil 也算匹配（手工开出的记录可能不带 runID）。
     private func turnRecord(_ record: AIAgentTurnRecord, isOwnedBy runID: UUID?) -> Bool {
         record.runID == runID
     }

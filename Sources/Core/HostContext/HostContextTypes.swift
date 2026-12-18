@@ -81,17 +81,13 @@ public enum HostContextPayload: Sendable, Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawKind = try container.decode(String.self, forKey: .kind)
-        switch Kind(rawValue: rawKind) {
+        switch try container.decode(Kind.self, forKey: .kind) {
         case .state:
             self = .state(try container.decode(HostState.self, forKey: .state))
         case .change:
             self = .change(try container.decode(HostStateChange.self, forKey: .change))
         case .event:
             self = .event(try container.decode(HostEvent.self, forKey: .event))
-        case nil:
-            // 旧版本落盘的形状（snapshot / delta）：内容已经过时，解成空状态，别让整条会话解不开。
-            self = .state(HostState(fields: [:]))
         }
     }
 

@@ -59,7 +59,7 @@ public struct AIAgentMessage: Sendable, Codable {
     /// 它们是一次提问内部的过程，不是用户又说了话。UI 依赖这个归属把过程收进
     /// agent 自己的过程区，而不是把工具结果渲染成用户气泡。
     ///
-    /// `nil` = 本字段引入之前持久化的旧快照；UI 侧按顺序回退推导，不影响解码。
+    /// `nil` = 未分配轮次；UI 侧按顺序回退推导，不影响解码。
     public let turnID: Int?
 
     public init(
@@ -92,72 +92,6 @@ public struct AIAgentMessage: Sendable, Codable {
         self.eventId = eventId
         self.causedByToolCallId = causedByToolCallId
         self.resultReference = resultReference
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case role
-        case content
-        case createdAt
-        case turnID
-        case messageType
-        case source
-        case displayPolicy
-        case trigger
-        case eventId
-        case causedByToolCallId
-        case resultReference
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let role = try container.decode(AIAgentMessageRole.self, forKey: .role)
-        let content = try container.decode([Content].self, forKey: .content)
-        self.init(
-            id: try container.decode(String.self, forKey: .id),
-            role: role,
-            content: content,
-            createdAt: try container.decode(Date.self, forKey: .createdAt),
-            turnID: try container.decodeIfPresent(Int.self, forKey: .turnID),
-            // 认不出的类型（旧版本落盘的宿主上下文）按内容重新推断，别让整条会话解不开。
-            messageType: (try? container.decodeIfPresent(
-                AIAgentMessageType.self,
-                forKey: .messageType
-            )) ?? nil,
-            source: try container.decodeIfPresent(
-                AIAgentMessageSource.self,
-                forKey: .source
-            ),
-            displayPolicy: try container.decodeIfPresent(
-                AIAgentMessageDisplayPolicy.self,
-                forKey: .displayPolicy
-            ),
-            trigger: try container.decodeIfPresent(String.self, forKey: .trigger),
-            eventId: try container.decodeIfPresent(String.self, forKey: .eventId),
-            causedByToolCallId: try container.decodeIfPresent(
-                String.self,
-                forKey: .causedByToolCallId
-            ),
-            resultReference: try? container.decodeIfPresent(
-                AIAgentResultReference.self, forKey: .resultReference
-            )
-        )
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(role, forKey: .role)
-        try container.encode(content, forKey: .content)
-        try container.encode(createdAt, forKey: .createdAt)
-        try container.encodeIfPresent(turnID, forKey: .turnID)
-        try container.encode(messageType, forKey: .messageType)
-        try container.encode(source, forKey: .source)
-        try container.encode(displayPolicy, forKey: .displayPolicy)
-        try container.encodeIfPresent(trigger, forKey: .trigger)
-        try container.encodeIfPresent(eventId, forKey: .eventId)
-        try container.encodeIfPresent(causedByToolCallId, forKey: .causedByToolCallId)
-        try container.encodeIfPresent(resultReference, forKey: .resultReference)
     }
 
     // MARK: - Convenience initializers
@@ -586,28 +520,6 @@ extension AIAgentMessage {
             self.images = images
             self.file = file
             self.isError = isError
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.toolCallId = try container.decode(String.self, forKey: .toolCallId)
-            self.content = try container.decode(String.self, forKey: .content)
-            self.sourceAttachmentID = try container.decodeIfPresent(String.self, forKey: .sourceAttachmentID)
-            self.sourceScreenshotID = try container.decodeIfPresent(String.self, forKey: .sourceScreenshotID)
-            self.images = try container.decodeIfPresent(
-                [ImageAttachment].self,
-                forKey: .images
-            ) ?? []
-            self.file = try container.decodeIfPresent(ChatFile.self, forKey: .file)
-            let decodedContent = self.content
-            self.isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
-                ?? Self.looksLikeError(decodedContent)
-        }
-
-        /// 旧快照兜底判定，仅在缺 `isError` 键时使用。
-        public static func looksLikeError(_ content: String) -> Bool {
-            content.hasPrefix("Error:")
-                || content.hasPrefix("Error：")
         }
     }
 

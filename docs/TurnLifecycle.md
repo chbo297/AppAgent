@@ -15,7 +15,7 @@ outcome = .answered | .empty | .failed(stage:message:) | .cancelled | .interrupt
 `.preparing`（组装 prompt/工具清单）→ `.requesting`（请求已发，等首个内容）→ `.streaming`（收到首个 delta / 工具调用）→ `.tooling`（执行工具，可能在等用户拍板）→ `.finished`。
 
 - **写入方只有 executor**：`LLMExecutor` 在 `addUserMessage` 之后 `openTurnRecord`，每次阶段变化 `advanceTurnStage`，终局 `closeTurnRecord`（**首次写入为准**，重复调用是 no-op）。记录带 `runID` 归属：clearHistory 归零编号后新 run 复用同号，旧 run 的迟到写入因 runID 对不上被丢弃，不能篡改新 run 的记录（消息面另有消息 ID 锚定，两层各防各的）。`persistTurnState` 1s 去抖、终局强制落盘。`SessionUIState.runStage` 仍在，但只作为「该刷新了」的通知源，**不再是数据源**。
-- **run 绑定自己分配的 turnID**：`addUserMessage` 返回锁内分配的编号，执行循环、消息归属与兜底收尾均显式传递它，不能在旧任务结束时重读已被新任务推进的 `currentTurnID`。`roundCount` 从 0 开始、进入循环后只增不减，终局后冻结；旧快照缺键为 nil。
+- **run 绑定自己分配的 turnID**：`addUserMessage` 返回锁内分配的编号，执行循环、消息归属与兜底收尾均显式传递它，不能在旧任务结束时重读已被新任务推进的 `currentTurnID`。`roundCount` 从 0 开始、进入循环后只增不减，终局后冻结。
 - **历史与发送视图分离**：压缩只能修改 `RunLoopState.providerMessages`；`currentMessages` 保留完整用户输入、工具往返和最终回答，用于 UI 与持久化。重试/换模型不能重新把压缩视图覆盖回历史。`CoreConcurrencyAuditTests` 同时覆盖成功、失败与工具续行。
 - **临时过程内容同样归 Session**：`TurnJournal` 在发事件前写 reasoning/工具内容到 `SessionUIState.runActivities`，按 runID/turnID 拦旧来源；UI 只读并组装。新 run 保留旧轮内容，重试只删当前尝试；notice 已在 turnRecord 保存，不再额外复制。临时内容不替代阶段/终局、不跨进程持久化。
 - **事件流只用于观察，取消订阅后 Session 继续执行**。显式停止和同会话的新请求由执行器处理：取消和异步准备之后都核对 runID；准备前被替换也明确返回取消，不能交给无结果兜底误报内部失败。并发上限的检查与同步启动由 `AISessionManager.startRunIfAdmitted` 在同一临界区完成。
@@ -23,8 +23,8 @@ outcome = .answered | .empty | .failed(stage:message:) | .cancelled | .interrupt
 - **每个终局都要有可见的说法**：`ChatMessageAssembler.placeholder(for:hasActivity:)` 把 `.empty` 渲染成「（本轮没有返回任何内容）」、`.cancelled` 成「（已停止）」、`.interrupted` 成「（上次运行被中断…）」；`.failed` 把 `failureMessage` 以 `Error: …` 接在已有正文**后面**（半截答案本身也是线索，不覆盖）。最终流错误由 executor 保存当前尝试已收到的正文，不能把重试/模型回退期间的失败尝试正文或未执行的工具调用塞进下一次请求。
 - **重启不自动重放**：`AISessionManager` 恢复后调 `session.markUnfinishedTurnsAsInterrupted()`，把上次没跑完的轮次标成 `.interrupted`，由用户决定要不要重问。在飞的 SSE 不可续、工具也不幂等，自动接着跑比中断更危险。
 - **记录 → 时间线的映射只写一遍**：`ChatMessageAssembler.apply(_:to:)`。重建（`assemble`）和流式中（VC 的 `applyActivity`）都调它，两条路径因此不可能各说各话。它也负责「有终局但 stage 没到 `.finished`（失败/取消/中断）时照样 `finish()`」——不然折叠行会一直转圈。重建必须先应用失败记录再收尾，不能提前 `finish()` 把最远阶段点亮到完成；后续请求失败仍根据已有工具结果保留走过的工具阶段。
-- **没有记录的轮次按「已结束、无阶段信息」渲染**：旧快照、灌进来的样例对话都是这种形状，不能因此转圈。
-- **旧快照可以缺少新字段**。缺少轮次记录时照常恢复。若个别记录无法解码，保留其余轮次并以只读方式浏览历史，原文件留待支持该格式的版本读取。
+- **没有记录的轮次按「已结束、无阶段信息」渲染**：样例对话可能没有轮次记录。
+- **损坏的轮次只读恢复**。若个别记录无法解码，保留其余轮次并以只读方式浏览历史，原文件留待支持该格式的版本读取。
 - **阶段不是单调的**：一轮里多次工具往返会在 `.streaming` ↔ `.tooling` 之间来回，所以 UI 侧 `AppAgentActivityTimeline` 另记一个 `furthestStage`（只增不减）来点亮「已走过」的格子，否则指示条会来回闪。
 - **失败停在出错那一步**：`outcome = .failed(stage:)` 不推进到 `.finished`，UI 只把对应阶段格标成红色警告，不再追加尾部警告。失败阶段格（`AppAgentRunStageStripView.onErrorTapped`）和过程摘要仍可展开过程；终局错误正文只在最终结果区显示，避免与过程区重复。「卡住时停在哪一步」是排查里最有用的一条信息，日志与诊断包也带上它。
 - **本地报错演示**：👻 响应区域调试面板的「报错演示」自动播放 10 轮，覆盖准备与请求失败、输出中断、工具失败、工具协议异常，以及并发工具逆序返回和收到部分结果后自动取消。后两个场景都先发起 A 再发起 B，等 B 的真实回执进入过程区才允许 A 继续或停止本轮。逆序轮按 A、B 提交历史，取消轮保留 B 的实时回执且不提交未齐的工具批次。演示复用真实执行器与聊天界面，通过隔离的假模型、假工具和内存会话运行，支持停止、重播和关闭。
@@ -33,8 +33,8 @@ outcome = .answered | .empty | .failed(stage:message:) | .cancelled | .interrupt
 - **「转圈」只有一个真相来源：`finishedAt`**。`ChatMessageAssembler.timeline(for:)` **不许**给「没有思考文本也没有工具往返」的轮次提前 return —— 那样返回的时间线没收尾（`isRunning == true`），折叠行会永远显示转圈的「思考中…」，而指示条早已走到「完成」。问一句「几点了」就是这种形状，实测踩过。配套地，`setStage(.finished)` 自己也会 `finish()`，让两个字段不可能各说各话。
 - **组装器不许丢掉「正在跑的那一轮」**：空轮过滤条件必须放行「记录存在且没有 outcome」的轮次。丢了它，`applyActivity` 的「最后一条 assistant 气泡」就落到**上一轮**的回复上——loading / 过程区显示到上一条答案的上面（实测踩过，`handleUIStateChange(runStageKey)` 在 `.preparing` 就会触发一次重建，那时本轮的 assistant 消息还没进 wire 记录）。
 - **`stop=tool_use` + 0 个工具调用 = 协议级异常，不是空回复**（OpenAI 兼容端点的 `tool_calls` 格式没被解析上就长这样）。**带正文也算异常**：那点正文通常是「我来看看当前页面…」这种过场话（实测收到过光秃秃一条 `...`），当成答案收下就会写进历史，下一轮模型拿它当自己的上一句、认为问题已经答过。处置顺序是「先换模型、再报错」：`LLMExecutor` 记一条 debug-log failure，然后按 `modelPolicy` 换下一个没试过的模型/协议重跑这一轮（同一个端点重试还是同样的解析结果，重试没意义）；fallback 用尽才 `finishWithError`。放它过去的话，界面就是「loading 转一圈然后什么都没有」——真机踩过。
-- **没有产出的失败 / 被中断轮次不进 wire**：这类轮次只剩用户那句话（没有任何 assistant 消息）。它必须留在 `session.messages` 里给界面显示，但发给模型前由 `LLMExecutor.strippingOrphanTurns(_:keeping:)` 按 `turnID` 剔掉——正在跑的那一轮永远保留，旧快照里没编号的一律保留。实测不剔的后果：同一句提问在历史里堆了 4 条，wire 上出现连续多条 `user`（Anthropic 侧对交替严格），模型在思考里写「用户问了好几次」，还白烧 token。
-- 用例：`Tests/Core/AppAgentCoreTests.swift` 锁「成功轮写 `.answered` + `.finished` + modelRef」「失败轮写 `.failed(stage:)` 且不推进到 `.finished`」「连 provider 都没有的轮次也有终局」「turnRecords 快照往返 + 旧快照无此键」「恢复时未完成轮标 `.interrupted` 且不改写已有终局」「失败轮恰好一个终止事件且 `failedStage == .requesting`」「成功轮停在 `.finished`」；`Tests/UI/ChatMessageAssemblerTests.swift` 锁四种终局的可见文案与「正在跑的一轮不被丢掉」；`Tests/UI/AppAgentActivityTimelineTests.swift` 锁 `furthestStage` 只增不减、`markFailed` 后 `finish()` 不把 stage 冲成 `.finished`。
+- **没有产出的失败 / 被中断轮次不进 wire**：这类轮次只剩用户那句话（没有任何 assistant 消息）。它必须留在 `session.messages` 里给界面显示，但发给模型前由 `LLMExecutor.strippingOrphanTurns(_:keeping:)` 按 `turnID` 剔掉——正在跑的那一轮永远保留，没有编号的消息一律保留。实测不剔的后果：同一句提问在历史里堆了 4 条，wire 上出现连续多条 `user`（Anthropic 侧对交替严格），模型在思考里写「用户问了好几次」，还白烧 token。
+- 用例：`Tests/Core/AppAgentCoreTests.swift` 锁「成功轮写 `.answered` + `.finished` + modelRef」「失败轮写 `.failed(stage:)` 且不推进到 `.finished`」「连 provider 都没有的轮次也有终局」「turnRecords 快照往返」「恢复时未完成轮标 `.interrupted` 且不改写已有终局」「失败轮恰好一个终止事件且 `failedStage == .requesting`」「成功轮停在 `.finished`」；`Tests/UI/ChatMessageAssemblerTests.swift` 锁四种终局的可见文案与「正在跑的一轮不被丢掉」；`Tests/UI/AppAgentActivityTimelineTests.swift` 锁 `furthestStage` 只增不减、`markFailed` 后 `finish()` 不把 stage 冲成 `.finished`。
 
 ## 打断与恢复（切后台 / 连接被撕掉）
 

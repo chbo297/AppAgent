@@ -267,8 +267,8 @@ final class ChatMessageAssemblerTests: XCTestCase {
         XCTAssertEqual(bubbles[3].activity?.items.count ?? 0, 0)
     }
 
-    /// 旧快照没有 turnID：按「真的用户发言开新一轮」回退，工具结果依旧不算用户输入。
-    func testLegacyMessagesWithoutTurnIDStillGroupCorrectly() {
+    /// 消息没有 turnID 时按用户发言分组，工具结果不另开一轮。
+    func testMessagesWithoutTurnIDStillGroupCorrectly() {
         let messages: [AIAgentMessage] = [
             AIAgentMessage(role: .user, content: [.text("旧的一问")]),
             AIAgentMessage(role: .assistant, content: [.toolUse(call("c1", "file_read"))]),
@@ -549,7 +549,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
         XCTAssertEqual(bubbles.last?.isActivityExpanded, false)
     }
 
-    func testLegacyPlainAnswerRetainsTimelineDataWithoutActivityEntry() {
+    func testPlainAnswerWithoutRecordRetainsTimelineDataWithoutActivityEntry() {
         let messages: [AIAgentMessage] = [
             AIAgentMessage(
                 role: .user,

@@ -225,9 +225,9 @@ final class SessionLifecycleTests: XCTestCase {
                 id: id, title: id, createdAt: date, updatedAt: date, messages: [.user(id)], ownerAgentID: ownerID
             ))
         }
-        let legacyID = "\(owner.id)_20240101_000000_001"
+        let unownedID = "\(owner.id)_20240101_000000_001"
         try await storage.archive(session: SessionSnapshot(
-            id: legacyID, title: "legacy", createdAt: date, updatedAt: date, messages: [.user("legacy")]
+            id: unownedID, title: "Unowned", createdAt: date, updatedAt: date, messages: []
         ))
         let trash = root.appendingPathComponent("trash", isDirectory: true)
         let foreign = trash.appendingPathComponent("foreign.json")
@@ -241,7 +241,7 @@ final class SessionLifecycleTests: XCTestCase {
         let pendingPayload = Data("pending cleanup".utf8)
         try pendingPayload.write(to: unrelatedMarker)
 
-        for id in ["foreign", "mismatched", "missing"] {
+        for id in ["foreign", "mismatched", "missing", unownedID] {
             do {
                 _ = try await owner.sessionManager.restoreArchivedSession(id)
                 XCTFail("Unexpected restore for \(id)")
@@ -255,8 +255,7 @@ final class SessionLifecycleTests: XCTestCase {
                 XCTAssertEqual(rejected, id)
             }
         }
-        let restored = try await owner.sessionManager.restoreArchivedSession(legacyID)
-        XCTAssertEqual(restored.messages.map(\.text), ["legacy"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trash.appendingPathComponent("\(unownedID).json").path))
         try await owner.sessionManager.purgeArchivedSession("mine")
         XCTAssertTrue(try Data(contentsOf: trash.appendingPathComponent("mine.json.purged")).isEmpty)
         XCTAssertEqual(try Data(contentsOf: foreign), foreignBytes)

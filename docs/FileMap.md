@@ -152,7 +152,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `AIAgentMessage.swift` | Provider 无关的消息类型，Content enum (text/toolUse/toolResult)，ToolCallResult 可带 ImageAttachment，Codable（`images` / `turnID` 键向后兼容旧快照）；`turnID` 是「这轮提问」的归属，`isGenuineUserInput` 区分「用户真的说了话」与工具结果 |
+| `AIAgentMessage.swift` | Provider 无关的消息类型，Content enum (text/toolUse/toolResult)，ToolCallResult 可带 ImageAttachment，Codable 持久化工具图片和错误状态；`turnID` 是「这轮提问」的归属，`isGenuineUserInput` 区分「用户真的说了话」与工具结果 |
 | `AIAgentEvent.swift` | 流式事件枚举 + AIAgentFinish 结果类型 |
 | `AIAgentError.swift` | AIAgentError + ModelError 错误枚举 |
 | `AIAgentTurnRecord.swift` | 一轮的持久状态：stage + outcome(.answered/.empty/.failed/.cancelled/.interrupted) + modelRef，随快照落盘，UI 的唯一状态来源 |

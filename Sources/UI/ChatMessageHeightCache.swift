@@ -24,7 +24,7 @@ import UIKit
 /// 原位定位；缓存身份必须活过重建，所以挂在 Core 分配、随快照落盘的 `turnID` 上。
 enum ChatRowIdentity: Hashable {
     /// 权威身份。一轮 = 1 个用户气泡 + 1 个 agent 回复，所以 `turnID + role` 唯一。
-    /// 组装器对旧快照也会合成 turn key，历史行同样走这一支。
+    /// 组装器对无编号消息也会合成 turn key，历史行同样走这一支。
     case turn(turnID: Int, role: ChatMessage.Role)
 
     /// 乐观占位行（还不知道 Core 会发几号）与调试固定回复。只在本次列表内有效，

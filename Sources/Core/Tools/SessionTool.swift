@@ -99,7 +99,7 @@ public struct SessionTool: SessionUIBoundTool {
         if op == "list" {
             manageArguments["op"] = .string("list")
         }
-        return try await SessionLifecycleExecutor().execute(
+        return try await SessionLifecycleExecutor(tool: self).execute(
             arguments: manageArguments,
             session: session
         )
