@@ -43,7 +43,7 @@ protocol OwnedSessionArchiveStorage: SessionStorage {
 /// including tool calls and tool results.
 public struct SessionSnapshot: Sendable, Codable {
     /// Increment when a new writer adds data an older reader must preserve on disk.
-    public static let currentFormatVersion = 1
+    public static let currentFormatVersion = 2
 
     /// Version 0 is legacy. A malformed version field is represented as -1.
     public internal(set) var formatVersion: Int

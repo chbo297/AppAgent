@@ -431,7 +431,7 @@ final class AppAgentVoiceInputCoordinator {
         case .send:
             // 顺序刻意如此：先把最终文本刷到气泡上（让用户看到识别结果），同时把消息交给 agent，
             // 面板留到最终文本真正渲染出来之后再关——直接 finish() 会让最终结果一闪而过甚至完全看不到。
-            presentFinalTranscript(finalText)
+            renderFinalTranscript(finalText)
             let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 delegate?.voiceInput(self, didRequestSend: trimmed)
@@ -449,7 +449,7 @@ final class AppAgentVoiceInputCoordinator {
     }
 
     /// 把最终文本写进气泡并渲染：收尾波浪停下，气泡只剩识别出来的那句话。
-    private func presentFinalTranscript(_ text: String) {
+    private func renderFinalTranscript(_ text: String) {
         guard var state = renderState else { return }
         state.recognitionState = .none
         state.transcriptText = text

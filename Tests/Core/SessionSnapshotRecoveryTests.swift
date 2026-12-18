@@ -97,6 +97,40 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         }
     }
 
+    func testSavedTurnReadsOldKeysAndWritesOnlyCurrentKeys() throws {
+        let old = """
+        {
+            "turnID":1, "startedAt":0, "stage":"finished",
+            "workspacePresentation":{
+                "isShown":true, "title":"Saved answer", "slots":{},
+                "h5":{
+                    "isShown":true, "files":{
+                        "index.html":"<p>Saved</p>"
+                    }, "state":{}
+                }
+            },
+            "chatAction":{
+                "toolName":"open", "arguments":{},
+                "presentation":{
+                    "title":"Open again"
+                }
+            }
+        }
+        """
+        let decoder = JSONDecoder()
+        let turn = try decoder.decode(AIAgentTurnRecord.self, from: Data(old.utf8))
+        XCTAssertEqual(turn.workspaceSnapshot?.title, "Saved answer")
+        XCTAssertEqual(turn.chatAction?.content.title, "Open again")
+        let saved = try JSONEncoder().encode(turn)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertNotNil(object["workspaceSnapshot"])
+        XCTAssertNil(object["workspacePresentation"])
+        let action = try XCTUnwrap(object["chatAction"] as? [String: Any])
+        XCTAssertNotNil(action["content"])
+        XCTAssertNil(action["presentation"])
+        XCTAssertEqual(try decoder.decode(AIAgentTurnRecord.self, from: saved), turn)
+    }
+
     func testDamagedSlotInSavedAnswerKeepsItsPageAndProtectsSnapshot() async throws {
         let runID = UUID()
         let extra = """

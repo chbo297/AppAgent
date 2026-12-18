@@ -258,7 +258,7 @@ final class AppAgentAttachmentPanelCoordinator: NSObject {
 
     /// 展开：没在屏幕上时先重读照片、从 `startHeight` 起步（键盘在时是键盘高度，输入栏不先掉到底；否则是收起档），
     /// 再滚到默认高度；收起途中再点加号直接滚回默认高度。输入栏和透明度都由展示高度回调逐帧驱动。
-    func present(animated: Bool, startHeight: CGFloat) {
+    func showPanel(animated: Bool, startHeight: CGFloat) {
         guard let geometry else {
             return
         }

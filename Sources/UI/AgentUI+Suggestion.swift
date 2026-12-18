@@ -2,7 +2,7 @@
 import UIKit
 
 extension AgentUI {
-    public var canPresentSuggestion: Bool {
+    public var canShowSuggestion: Bool {
         let vc = viewController
         let bar = vc.inputBar
         guard isVisible, vc.hasLaidOutInputBar, bar.window != nil, vc.presentedViewController == nil,
@@ -24,9 +24,9 @@ extension AgentUI {
     }
 
     /// The accessory follows the input bar, without changing the bar's hit testing or drag gestures.
-    public func presentSuggestion(_ message: AppInboxMessage, symbol: String, action: String,
+    public func showSuggestion(_ message: AppInboxMessage, symbol: String, action: String,
                                   onOpen: @escaping () -> Void, onClose: @escaping () -> Void) -> Bool {
-        guard canPresentSuggestion, let root = viewController.viewIfLoaded, suggestionBubble == nil else {
+        guard canShowSuggestion, let root = viewController.viewIfLoaded, suggestionBubble == nil else {
             return false
         }
         let bar = viewController.inputBar

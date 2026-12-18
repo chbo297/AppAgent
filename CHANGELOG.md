@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Use `AgentUI.canShowSuggestion` and `showSuggestion(_:symbol:action:onOpen:onClose:)` for suggestion bubbles. The notification callback is now `receive(_:opened:showReminder:)`.
+
 - 精简 `app_user_defaults` 和 `web_fetch` 的工具说明，下载大文件的处理提示只在响应截断时提供。（Codex）
 
 - 宿主使用播放类音频会话时跳过语音预热，长按仍可录音。结束时仅恢复仍由录音占用的配置。（IDEV、Codex）
@@ -71,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 精简工具定义。设备与宿主信息、朗读与振动、网页读取与任务委派、网页检查按组加载。工作区支持按需读取 H5 和单个原生插槽的协议。
 - Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
-- Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Saved conversations keep their original field names.
+- Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Snapshot format 2 writes `workspaceSnapshot` and `chatAction.content` and reads earlier files. Older version-aware builds open format 2 read-only.
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.
 - 工作区仅更新标题或状态时保留网页和滚动位置。浏览工作区时实时显示会话进度，隐藏的消息列表在重新展开时刷新。
 - `SystemPrompt.Kind` 区分可复用规则、本轮规则和记忆参考。标准 OpenAI Responses 将可复用规则放入首条 `developer`，其余按需写入 `instructions`。显式缓存网关、Anthropic Messages 和 Chat Completions 延续原有布局。

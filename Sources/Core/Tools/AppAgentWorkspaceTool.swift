@@ -381,7 +381,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             guard let binding else { return AppAgentViewSwitchError.notForeground.rawValue }
             let switched = try await binding.commit(self, arguments: arguments) {
                 guard let switchView = Self.switchView else { return false }
-                try present(target, session: binding.session, fullscreen: fullscreen, resultIsReady: resultIsReady, switchView: switchView)
+                try applyViewSwitch(target, session: binding.session, fullscreen: fullscreen, resultIsReady: resultIsReady, switchView: switchView)
                 return true
             }
             return switched == true ? nil : AppAgentViewSwitchError.notForeground.rawValue
@@ -395,7 +395,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     }
 
     @MainActor
-    private func present(
+    private func applyViewSwitch(
         _ target: AppAgentViewTarget, session: AISession, fullscreen: Bool, resultIsReady: Bool,
         switchView: (AppAgentViewTarget, AISession, Bool) throws -> Void
     ) throws {

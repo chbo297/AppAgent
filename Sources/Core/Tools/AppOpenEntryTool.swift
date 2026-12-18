@@ -128,7 +128,7 @@ public struct AppOpenEntryTool: ToolProtocol, SessionUIBoundTool {
             "submitted": .bool(true),
             "completion": .string("unconfirmed"),
             "entry_key": .string(entryKey),
-            "message": .string("Product entry request submitted for '\(entryKey)'; presentation and flow completion are unconfirmed.")
+            "message": .string("Product entry request submitted for '\(entryKey)'; screen visibility and flow completion are unconfirmed.")
         ]))
     }
 

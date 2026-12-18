@@ -6,6 +6,15 @@ import XCTest
 @MainActor
 final class AppSuggestionTests: XCTestCase {
     func testDisplayAndTapInBothDisplayStates() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.first(where: { scene in
+            scene is UIWindowScene && scene.activationState == .foregroundActive
+        }) as? UIWindowScene else {
+            throw XCTSkip("Suggestion taps require an active UIKit application")
+        }
+        let previousUI = AgentUI.foreground
+        defer {
+            previousUI?.show()
+        }
         let agent = AIAgent(id: UUID().uuidString,
                             profile: .init(autoPersist: false, registerBuiltInTools: false),
                             providerCentral: ModelProviderCentral(), memoryStorage: InMemoryMemoryStorage(),
@@ -13,26 +22,26 @@ final class AppSuggestionTests: XCTestCase {
         let session = try await agent.prepareInitialSession()
         let message = AppInboxMessage(title: "看一下附近的展览吗？", detail: "步行约 10 分钟")
         for mode in [AgentUI.DisplayState.collapsed, .expanded] {
-            let window = AppAgentWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 840))
+            let window = AppAgentWindow(windowScene: scene)
             let ui = AgentUI(agent: agent, session: session, window: window, displayState: mode)
             defer {
                 ui.hide()
                 ui.workspace.tearDown()
             }
-            XCTAssertFalse(ui.canPresentSuggestion)
+            XCTAssertFalse(ui.canShowSuggestion)
             ui.show()
             window.layoutIfNeeded()
             let bar = ui.viewController.inputBar
             var selected = false
-            func present() -> Bool {
-                ui.presentSuggestion(message, symbol: "clock", action: "查看", onOpen: {
+            func showSuggestion() -> Bool {
+                ui.showSuggestion(message, symbol: "clock", action: "查看", onOpen: {
                     selected = true
                 }, onClose: {
                     selected = false
                 })
             }
-            XCTAssertTrue(present())
-            XCTAssertFalse(present())
+            XCTAssertTrue(showSuggestion())
+            XCTAssertFalse(showSuggestion())
             let bubble = try XCTUnwrap(ui.suggestionBubble as? UIControl)
             bubble.layoutIfNeeded()
             XCTAssertTrue(window.bounds.contains(bubble.frame))
@@ -40,7 +49,7 @@ final class AppSuggestionTests: XCTestCase {
             bubble.sendActions(for: .touchUpInside)
             XCTAssertTrue(selected)
             XCTAssertNil(ui.suggestionBubble)
-            XCTAssertTrue(present())
+            XCTAssertTrue(showSuggestion())
             let close = try XCTUnwrap(ui.suggestionBubble?.subviews.compactMap { view in
                 view as? UIButton
             }.first)

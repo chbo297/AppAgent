@@ -114,8 +114,11 @@ replacing a file between validation and I/O.
 
 ## Reading newer or partially damaged snapshots
 
-File snapshots include `formatVersion`. Legacy files without the field use
-version 0. Keep the identity and date fields readable when bumping the version
+File snapshots use `formatVersion` 2. Saved turns write `workspaceSnapshot` and
+`chatAction.content`. Readers also accept `workspacePresentation` and
+`chatAction.presentation` from earlier files. Current keys take precedence.
+
+Files without a version use version 0. Keep the identity and date fields readable when bumping the version
 for persisted changes older readers must preserve. A version-aware reader opens
 a newer snapshot as read-only history. Before writing or archiving, file storage
 also checks the destination on disk, covering saves from a stale writable session.

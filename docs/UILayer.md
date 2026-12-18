@@ -69,7 +69,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 
 - **面板的可见区是 `viewportView`**（`clipsToBounds = true`）。别改成容器 frame（容器按设计
   「不参与裁切」，高度是满屏）也别用 `messageListFrame`（列表按完整 contentArea 布局，底边在
-  可见区外面——决策卡片踩过）。用例 `testPresentationStateReportsInputBarAndChatPanelAreas`
+  可见区外面——决策卡片踩过）。用例 `testUIStateReportsInputBarAndChatPanelAreas`
   就锁这一条，换成容器立刻失败。
 - **发射点有四个，少一个就漏报**：`applyInputBarFrame`（输入栏 / 面板容器 / 键盘）、
   `BODragScroll.didBecomeIdleAtDisplayHeight`（面板竖向移动停稳后报告最终遮挡，Workspace 只同步网页布局）、
@@ -77,7 +77,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **去重只比几何与显隐**，`reason` / `animation` 不参与：同一份画面不许报两次。
 - **`opacity` 必须逐级乘祖先 alpha**：面板淡出写在**容器**上，只看 viewport 自己的 alpha 会
   报出「已经透明了却还说在挡」的假遮挡。
-- 动画参数来自 `AppAgentInputBarFrameAnimation.presentation` 这一份（`makeAnimator` 也用它），
+- 动画参数来自 `AppAgentInputBarFrameAnimation.uiAnimation` 这一份（`makeAnimator` 也用它），
   键盘那条路则来自 `ambientKeyboardAnimation`——宿主要跟着同速动，拿到的必须是我们真正用的曲线。
 
 ### 对话列表：两层消息，别混为一谈

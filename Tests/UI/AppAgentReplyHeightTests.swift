@@ -276,7 +276,7 @@ final class AppAgentReplyHeightTests: XCTestCase {
 
     private func makeRunningController() async -> (AppAgentViewController, AISession, Int) {
         let agent = makeIsolatedAgent(profile: .init(autoPersist: false, registerBuiltInTools: false))
-        let session = await agent.createSession(title: "Presentation")
+        let session = await agent.createSession(title: "Reply height")
         let turnID = session.addUserMessage("问题")
         session.openTurnRecord(turnID: turnID, modelRef: nil)
         let controller = AppAgentViewController()

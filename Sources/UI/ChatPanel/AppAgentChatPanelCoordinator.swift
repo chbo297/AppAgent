@@ -255,7 +255,7 @@ final class AppAgentChatPanelCoordinator: NSObject {
             force: syncMode == .tracking,
             details: "displayHeight=\(displayHeight) syncMode=\(syncMode.label)"
         )
-        trace.observe("panel.presentation", on: listScrollView, source: source,
+        trace.observe("panel.layout", on: listScrollView, source: source,
                       force: syncMode == .tracking,
                       details: "displayHeight=\(displayHeight)") {
             updatePanelLayout(at: displayHeight)

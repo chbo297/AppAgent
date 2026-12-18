@@ -20,20 +20,20 @@ final class AppReminderTests: XCTestCase {
         let visible: (AppReminderPlan) -> Bool = { plan in
             plan == saved
         }
-        XCTAssertFalse(handler.receive("unrelated", opened: true, present: visible))
-        XCTAssertTrue(handler.receive(prefix + "0", opened: false, present: visible))
+        XCTAssertFalse(handler.receive("unrelated", opened: true, showReminder: visible))
+        XCTAssertTrue(handler.receive(prefix + "0", opened: false, showReminder: visible))
         XCTAssertFalse(handler.deliverPendingOpen { _ in
             XCTFail("Foreground delivery must not open the host")
         })
-        XCTAssertTrue(handler.receive(prefix + "0", opened: true, present: visible))
+        XCTAssertTrue(handler.receive(prefix + "0", opened: true, showReminder: visible))
         XCTAssertTrue(handler.deliverPendingOpen { plan in
             XCTAssertEqual(plan, saved)
         })
-        XCTAssertTrue(handler.receive(prefix + "0", opened: true, present: visible))
+        XCTAssertTrue(handler.receive(prefix + "0", opened: true, showReminder: visible))
         XCTAssertFalse(handler.deliverPendingOpen { _ in
             XCTFail("Duplicate delegate callback")
         })
-        XCTAssertTrue(handler.receive(prefix + "1", opened: true, present: visible))
+        XCTAssertTrue(handler.receive(prefix + "1", opened: true, showReminder: visible))
         try await store.complete(saved)
         XCTAssertTrue(handler.deliverPendingOpen { plan in
             XCTAssertNil(plan)

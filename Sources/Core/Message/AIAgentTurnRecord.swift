@@ -42,11 +42,31 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     /// 本轮交付时的工作区内容，随历史保存。HTML 和宿主插槽共用相同的表示。
     public var workspaceSnapshot: SessionWorkspace?
 
-    // 保持已保存会话的字段名，历史回答仍可恢复对应工作区。
-    private enum CodingKeys: String, CodingKey {
-        case workspaceSnapshot = "workspacePresentation"
-        case reminderIDs, chatAction, turnID, startedAt, endedAt, requestStartedAt
-        case stage, outcome, modelRef, roundCount, notices, runID
+    // 旧键只用于读取。保存时由 Encodable 按属性名写入。
+    private enum LegacyKey: String, CodingKey {
+        case workspace = "workspacePresentation"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        turnID = try fields.decode(Int.self, forKey: .turnID)
+        startedAt = try fields.decode(Date.self, forKey: .startedAt)
+        endedAt = try fields.decodeIfPresent(Date.self, forKey: .endedAt)
+        requestStartedAt = try fields.decodeIfPresent(Date.self, forKey: .requestStartedAt)
+        stage = try fields.decode(AIAgentRunStage.self, forKey: .stage)
+        outcome = try fields.decodeIfPresent(Outcome.self, forKey: .outcome)
+        modelRef = try fields.decodeIfPresent(String.self, forKey: .modelRef)
+        roundCount = try fields.decodeIfPresent(Int.self, forKey: .roundCount)
+        notices = try fields.decodeIfPresent([String].self, forKey: .notices)
+        runID = try fields.decodeIfPresent(UUID.self, forKey: .runID)
+        reminderIDs = try fields.decodeIfPresent([UUID].self, forKey: .reminderIDs)
+        chatAction = try fields.decodeIfPresent(ChatAction.self, forKey: .chatAction)
+        if fields.contains(.workspaceSnapshot) {
+            workspaceSnapshot = try fields.decodeIfPresent(SessionWorkspace.self, forKey: .workspaceSnapshot)
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKey.self)
+            workspaceSnapshot = try legacy.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
+        }
     }
 
     /// Links to saved reminders, including after this chat is restored.

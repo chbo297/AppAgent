@@ -16,7 +16,7 @@ public final class AppReminderNotificationHandler {
 
     /// Returns true for a handled tap, a stale alert, or an alert the host actually presented.
     public func receive(_ identifier: String, opened: Bool,
-                        present: (AppReminderPlan) -> Bool) -> Bool {
+                        showReminder: (AppReminderPlan) -> Bool) -> Bool {
         guard AppReminderStore.ownsNotification(identifier) else {
             return false
         }
@@ -30,7 +30,7 @@ public final class AppReminderNotificationHandler {
             guard let plan = try store.plan(forNotification: identifier) else {
                 return true
             }
-            return present(plan)
+            return showReminder(plan)
         } catch {
             return false
         }

@@ -100,7 +100,7 @@ final class HostToolsTests: XCTestCase {
         XCTAssertEqual(result["entry_key"]?.stringValue, "profile")
         XCTAssertEqual(
             result["message"]?.stringValue,
-            "Product entry request submitted for 'profile'; presentation and flow completion are unconfirmed."
+            "Product entry request submitted for 'profile'; screen visibility and flow completion are unconfirmed."
         )
 
         let pending = provider.pendingRequests

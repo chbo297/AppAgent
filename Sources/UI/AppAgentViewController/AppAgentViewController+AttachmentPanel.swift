@@ -62,7 +62,7 @@ extension AppAgentViewController {
         if presented {
             // 切回键盘的等待中又点了加号：面板本来就在，取消这次交接即可。
             attachmentPanelKeyboardHandoff = nil
-            attachmentPanelCoordinator.present(animated: animated, startHeight: effectiveKeyboardHeight)
+            attachmentPanelCoordinator.showPanel(animated: animated, startHeight: effectiveKeyboardHeight)
         } else if attachmentPanelKeyboardHandoff == nil {
             attachmentPanelCoordinator.collapse(animated: animated)
         }
@@ -140,13 +140,13 @@ extension AppAgentViewController {
 
     /// 附件变了：已读完但附件不在了（点叉、发送后清空）的勾选一并去掉，还在读图的保留。
     func syncRecentPhotoSelections() {
-        let present = Set(inputBar.attachments.map(\.id))
+        let attachmentIDs = Set(inputBar.attachments.map(\.id))
         let before = recentPhotoSelections.count
         recentPhotoSelections.removeAll { selection in
             guard let attachmentID = selection.attachmentID else {
                 return false
             }
-            return !present.contains(attachmentID)
+            return !attachmentIDs.contains(attachmentID)
         }
         if recentPhotoSelections.count != before {
             publishRecentPhotoSelections()

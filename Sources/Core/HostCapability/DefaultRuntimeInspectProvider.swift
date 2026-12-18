@@ -297,7 +297,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         var topController: String
         var containers: [String]
         var title: String?
-        /// 给模型看的页面称呼，随 presentation 变（app_ui 是页面名，app_runtime_inspect 是类名 + 说明）。
+        /// 给模型看的页面称呼，随检查视角变化（app_ui 是页面名，app_runtime_inspect 是类名 + 说明）。
         var displayName: String? = nil
     }
 

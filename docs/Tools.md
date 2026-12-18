@@ -131,7 +131,7 @@ prepared data. Switching back displays that data without replaying the navigatio
 
 On acceptance the tool returns `success: true`, `submitted: true` and
 `completion: "unconfirmed"`. Check host state before retrying. The provider throws
-if it cannot accept the request. Pending presentation alone is no reason to retry.
+if it cannot accept the request. Wait for the screen to appear before deciding whether to retry.
 
 ## Business actions that update the UI
 

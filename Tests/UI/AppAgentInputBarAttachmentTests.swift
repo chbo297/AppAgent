@@ -153,7 +153,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
             false
         }
         coordinator.updateLayout(frame: bounds, safeAreaInsets: safeArea, scale: 3)
-        coordinator.present(animated: false, startHeight: 0)
+        coordinator.showPanel(animated: false, startHeight: 0)
 
         let compact = try XCTUnwrap(coordinator.geometry)
         let compactHeight = compact.sourceRowHeight + safeArea.bottom
@@ -177,7 +177,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
             true
         }
         coordinator.updateLayout(frame: bounds, safeAreaInsets: safeArea, scale: 3)
-        coordinator.present(animated: false, startHeight: 0)
+        coordinator.showPanel(animated: false, startHeight: 0)
         let expanded = try XCTUnwrap(coordinator.geometry)
         XCTAssertTrue(coordinator.dragScrollView.panelView === panel)
         XCTAssertEqual(coordinator.displayHeight, expanded.defaultHeight, accuracy: 0.5)
@@ -235,7 +235,7 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
             scale: 3
         )
         let geometry = try XCTUnwrap(coordinator.geometry)
-        coordinator.present(animated: false, startHeight: 0)
+        coordinator.showPanel(animated: false, startHeight: 0)
         XCTAssertEqual(coordinator.displayHeight, geometry.defaultHeight, accuracy: 0.5)
         XCTAssertLessThanOrEqual(geometry.defaultHeight, geometry.fullHeight / 2)
         let panel = coordinator.panelView
@@ -376,9 +376,9 @@ final class AppAgentInputBarAttachmentTests: XCTestCase {
         let coordinator = AppAgentAttachmentPanelCoordinator()
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         coordinator.updateLayout(frame: bounds, safeAreaInsets: .zero, scale: 3)
-        coordinator.present(animated: false, startHeight: 0)
+        coordinator.showPanel(animated: false, startHeight: 0)
         coordinator.dismissAfterKeyboardShown()
-        coordinator.present(animated: false, startHeight: 0)
+        coordinator.showPanel(animated: false, startHeight: 0)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(coordinator.avoidsInputBar)
         XCTAssertFalse(coordinator.containerView.isHidden)

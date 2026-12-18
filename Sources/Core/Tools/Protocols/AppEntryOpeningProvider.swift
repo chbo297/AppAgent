@@ -28,7 +28,7 @@ public protocol AppEntryOpeningProvider: Sendable {
     /// A normal return from the closure means the host accepted/submitted the request. It does not
     /// confirm that the destination is visible or that the flow has completed.
     /// Throw when the request cannot be accepted/submitted. Once submitted, do not
-    /// throw solely because presentation is pending or its completion is unknown;
+    /// throw solely because the screen has yet to appear or its completion is unknown;
     /// reporting failure at that point can cause a duplicate request on retry.
     func prepareEntry(
         entryKey: String, parameters: [String: JSONValue], session: AISession

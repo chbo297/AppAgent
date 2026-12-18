@@ -49,7 +49,7 @@ AIAgent
     AISession
       context: AISessionContext
       workspace: SessionWorkspace (durable data)
-      uiState: SessionUIState (transient presentation data)
+      uiState: SessionUIState (transient UI data)
       LLMExecutor
         ModelProvider
         ToolProtocol
