@@ -1174,29 +1174,33 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             }
             view.center = point
             return "OK. center = \(view.center)"
-        case "alpha":
-            guard let alpha = Double(value) else { return "Invalid alpha '\(value)'." }
-            view.alpha = CGFloat(alpha)
-            return "OK. alpha = \(view.alpha)"
-        case "hidden", "isHidden":
-            view.isHidden = parseBool(value)
-            return "OK. hidden = \(view.isHidden)"
+        case "alpha", "hidden", "isHidden", "backgroundColor", "text", "title":
+            // 直接修改与可重放修改使用同一组属性写入逻辑，前者仍返回原有的文本回执。
+            let property = key == "isHidden" ? "hidden" : key == "title" ? "text" : key
+            let input: JSONValue
+            switch property {
+            case "alpha":
+                guard let alpha = Double(value) else {
+                    return "Invalid alpha '\(value)'."
+                }
+                input = .number(alpha)
+            case "hidden":
+                input = .bool(parseBool(value))
+            default:
+                input = .string(value)
+            }
+            do {
+                let edit = try NativeViewEdit(view: view, changes: [property: input], context: context)
+                _ = edit.apply()
+                return "OK. \(property) = \(readValue(from: view, key: property, context: context))"
+            } catch {
+                return error.localizedDescription
+            }
         case "cornerRadius":
             guard let radius = Double(value) else { return "Invalid cornerRadius '\(value)'." }
             view.layer.cornerRadius = CGFloat(radius)
             view.layer.masksToBounds = radius > 0
             return "OK. cornerRadius = \(view.layer.cornerRadius)"
-        case "backgroundColor":
-            guard let color = parseColor(value) else {
-                return "Invalid color '\(value)'. Use #RRGGBB / #RRGGBBAA / red|green|blue|clear|white|black."
-            }
-            view.backgroundColor = color
-            return "OK. backgroundColor = \(color)"
-        case "text", "title":
-            if let label = view as? UILabel { label.text = value; return "OK. text = \"\(value)\"" }
-            if let field = view as? UITextField { field.text = value; return "OK. text = \"\(value)\"" }
-            if let button = view as? UIButton { button.setTitle(value, for: .normal); return "OK. title = \"\(value)\"" }
-            return "\(type(of: view)) has no text/title to set."
         default:
             return writeProperty(on: view, keyPath: key, value: value, context: context)
         }
@@ -1499,7 +1503,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     }
 
     @MainActor
-    private static func containsExcludedView(_ view: UIView, context: HostInspectionContext) -> Bool {
+    static func containsExcludedView(_ view: UIView, context: HostInspectionContext) -> Bool {
         !HostInspectionUIKit.includes(view, context: context)
             || view.subviews.contains { containsExcludedView($0, context: context) }
     }
@@ -1804,6 +1808,28 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         return findReport(text: text, roots: roots, context: context)
     }
 
+    /// 宿主可补充自绘控件的可读文字。仅供查找，不能据此推断控件有可写的 text。
+    @MainActor
+    public static var renderedText: ((UIView) -> String?)?
+
+    /// 持久修改每次重新查找。只接受屏内原文唯一命中，不把占位符或辅助标签当正文。
+    @MainActor
+    public static func editableView(in root: UIView, text: String, context: HostInspectionContext = .init()) throws -> UIView? {
+        guard !text.isEmpty else {
+            return nil
+        }
+        var found: [FoundView] = []
+        collectMatches(in: root, path: "root", query: text, context: context, into: &found)
+        let matches = found.filter {
+            !$0.byAccessibility && $0.text == text && visibility(of: $0.view).rank == 0
+                && readValue(from: $0.view, key: "text", context: context) == text
+        }
+        guard matches.count <= 1 else {
+            throw NativeViewEdit.Failure("Multiple visible matches. Use view_find and narrow the search root.")
+        }
+        return matches.first?.view
+    }
+
     /// 与窗口无关的部分，测试可直接传普通根视图。
     @MainActor
     static func findReport(text: String, roots: [(view: UIView, path: String)],
@@ -1898,7 +1924,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         case let textView as UITextView:
             text = textView.text
         default:
-            return nil
+            text = renderedText?(view)
         }
         guard let text, textMatches(text, query) else {
             return nil

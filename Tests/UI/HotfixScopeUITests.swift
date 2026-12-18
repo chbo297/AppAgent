@@ -5,6 +5,65 @@ import UIKit
 
 final class HotfixScopeUITests: XCTestCase {
     @MainActor
+    func testEditBridgeFindsExactVisibleTextAndRestoresOnlyOwnedChanges() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        let label = UILabel(frame: root.bounds)
+        label.text = "Original"
+        root.addSubview(label)
+        let other = UILabel(frame: root.bounds)
+        other.text = "Original"
+        root.addSubview(other)
+        XCTAssertThrowsError(try DefaultRuntimeInspectProvider.editableView(in: root, text: "Original"))
+        other.isHidden = true
+        let script = """
+            var label = appagent.uiFind("root", "Original");
+            var restore = appagent.uiEdit(label, {
+                text: "Changed",
+                alpha: 0.5
+            });
+            var changed = appagent.uiFind("root", "Changed");
+            appagent.uiSet("0", "alpha", "0.8");
+            restore();
+            changed ? "ok" : "missing";
+            """
+        XCTAssertEqual(DefaultHotfixProvider.evaluate(script, root: root), "ok")
+        XCTAssertEqual(label.text, "Original")
+        XCTAssertEqual(label.alpha, 0.8, accuracy: 0.001)
+        XCTAssertNil(try DefaultRuntimeInspectProvider.editableView(in: root, text: "Orig"))
+        let bad = DefaultHotfixProvider.evaluate("""
+            appagent.uiEdit(appagent.uiFind("root", "Original"), {
+                text: "Wrong",
+                alpha: -1
+            });
+            """, root: root)
+        XCTAssertTrue(bad.hasPrefix("JS error:"), bad)
+        XCTAssertEqual(label.text, "Original")
+        HostInspectionUIKit.markAppAgentOwned(label)
+        XCTAssertNil(try DefaultRuntimeInspectProvider.editableView(in: root, text: "Original"))
+        XCTAssertThrowsError(try NativeViewEdit(view: label, changes: ["text": .string("Wrong")]))
+    }
+
+    @MainActor
+    func testRenderedTextAndPlaceholdersAreSearchableButNotEditableLabels() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        let field = UITextField(frame: root.bounds)
+        field.placeholder = "Placeholder"
+        root.addSubview(field)
+        let previous = DefaultRuntimeInspectProvider.renderedText
+        defer {
+            DefaultRuntimeInspectProvider.renderedText = previous
+        }
+        DefaultRuntimeInspectProvider.renderedText = {
+            $0 === root ? "Rendered" : nil
+        }
+        let report = DefaultRuntimeInspectProvider.findReport(text: "Rendered", roots: [(root, "root")])
+        XCTAssertTrue(report.contains("[root]"), report)
+        for text in ["Placeholder", "Rendered"] {
+            XCTAssertNil(try DefaultRuntimeInspectProvider.editableView(in: root, text: text))
+        }
+    }
+
+    @MainActor
     func testSeparateProvidersIsolateSameNamedSlotsAndEvents() async {
         let saved = DefaultHotfixProvider()
         let temporary = DefaultHotfixProvider()

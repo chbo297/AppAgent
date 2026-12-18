@@ -350,6 +350,46 @@ public actor DefaultHotfixProvider: HotfixProvider {
             AppAgentDebugLog.shared.record(.info, message: "JS: \(message)")
         }
 
+        // 同一组操作可在保存的页面回调和自定义脚本中独立调用。
+        let failEdit: (String) -> Void = { [weak hooks] message in
+            if hooks?.isEvaluating == true {
+                _ = reject(message)
+            }
+            throwJS(message)
+        }
+
+        let uiFind: @convention(block) (JSValue, String) -> UIView? = { target, text in
+            guard let base = target.isString ? resolveView(target.toString()) : target.toObject() as? UIView, !text.isEmpty else {
+                failEdit("uiFind requires a root view and nonempty text.")
+                return nil
+            }
+            do {
+                return try DefaultRuntimeInspectProvider.editableView(in: base, text: text, context: inspection)
+            } catch {
+                failEdit(error.localizedDescription)
+                return nil
+            }
+        }
+        let uiEdit: @convention(block) (JSValue, JSValue) -> JSValue? = { target, options in
+            guard let view = target.toObject() as? UIView, let fields = options.toDictionary(),
+                  JSONSerialization.isValidJSONObject(fields) else {
+                failEdit("uiEdit requires a view and changes.")
+                return nil
+            }
+            do {
+                let changes = try JSONDecoder().decode([String: JSONValue].self, from: JSONSerialization.data(withJSONObject: fields))
+                let restore = try NativeViewEdit(view: view, changes: changes, context: inspection).apply()
+                let undo: @convention(block) () -> Void = {
+                    restore()
+                }
+                return JSValue(object: undo, in: JSContext.current())
+            } catch {
+                failEdit(error.localizedDescription)
+                return nil
+            }
+        }
+        bridge["uiFind"] = uiFind
+        bridge["uiEdit"] = uiEdit
         bridge["uiTree"] = uiTree
         bridge["uiInfo"] = uiInfo
         bridge["uiSet"] = uiSet
