@@ -48,6 +48,63 @@ final class LLMStreamFailureTests: XCTestCase {
         XCTAssertEqual(results.map(\.content), ["retry A", "retry B"])
     }
 
+    func testLoopTerminationKeepsEveryToolCallAnsweredForLaterRequests() async throws {
+        let tool = ToolCallIDProbe()
+        let repeated: [ScriptedProvider.Step] = (1...5).map { index in
+            .events([
+                .toolCall(.init(id: "loop-\(index)", name: tool.name, arguments: ["value": .string("same")])),
+                .done(stopReason: .toolUse)
+            ])
+        }
+        let provider = ScriptedProvider(steps: repeated + [.events([.textDelta("完成"), .done(stopReason: .endTurn)])])
+        let central = ModelProviderCentral()
+        await central.register(name: "p", provider: provider)
+        let agent = makeAgent(central: central, policy: .init(primary: "p/m"))
+        await agent.toolCentral.register(tool)
+        let session = await agent.createSession()
+        let executor = LLMExecutor(
+            session: session,
+            retryPolicy: RetryPolicy(maxRetries: 0, baseDelay: 0, jitterFactor: 0)
+        )
+        var loopErrors = 0
+        for await event in executor.run("测试") {
+            if case .error(let error) = event, case .toolLoopDetected = error as? AIAgentError {
+                loopErrors += 1
+            }
+        }
+        XCTAssertEqual(loopErrors, 1)
+        XCTAssertEqual(provider.requests.count, 5)
+        assertEveryToolCallAnswered(session.messages)
+
+        var completions = 0
+        for await event in executor.run("继续") {
+            if case .completed = event {
+                completions += 1
+            }
+        }
+        XCTAssertEqual(completions, 1)
+        let followUp = try XCTUnwrap(provider.requests.last)
+        XCTAssertTrue(followUp.flatMap(\.toolCalls).contains { call in
+            call.id == "loop-5"
+        })
+        assertEveryToolCallAnswered(followUp)
+    }
+
+    private func assertEveryToolCallAnswered(
+        _ messages: [AIAgentMessage], file: StaticString = #filePath, line: UInt = #line
+    ) {
+        for (index, message) in messages.enumerated() where !message.toolCalls.isEmpty {
+            let next = messages.indices.contains(index + 1) ? messages[index + 1] : nil
+            let answered = Set(next?.content.compactMap { part -> String? in
+                guard case .toolResult(let result) = part else {
+                    return nil
+                }
+                return result.toolCallId
+            } ?? [])
+            XCTAssertEqual(Set(message.toolCalls.map(\.id)), answered, file: file, line: line)
+        }
+    }
+
     func testCoreActivitySurvivesUnobservedRunAndRejectsLateUpdates() async throws {
         let provider = ScriptedProvider(steps: [
             .events([

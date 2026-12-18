@@ -1479,6 +1479,13 @@ public final class LLMExecutor: @unchecked Sendable {
 
                 toolBatchMs = Int((ProcessInfo.processInfo.systemUptime - batchStart) * 1000)
 
+                // Add tool results as a user message. Wire 上必须是 user 角色，但它们是
+                // 这一轮内部的过程，不是用户又说了话——所以打上同一个 turnID。
+                let toolResultMessage = AIAgentMessage(
+                    role: .user, content: toolResultParts, turnID: turnID
+                )
+                state.currentMessages.append(toolResultMessage)
+
                 if let terminalError {
                     finishWithError(terminalError, messages: state.currentMessages)
                     return
@@ -1488,13 +1495,6 @@ public final class LLMExecutor: @unchecked Sendable {
                     finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
                     return
                 }
-
-                // Add tool results as a user message. Wire 上必须是 user 角色，但它们是
-                // 这一轮内部的过程，不是用户又说了话——所以打上同一个 turnID。
-                let toolResultMessage = AIAgentMessage(
-                    role: .user, content: toolResultParts, turnID: turnID
-                )
-                state.currentMessages.append(toolResultMessage)
                 let previous = preparation
                 preparation = nil
                 var completion: Tool.Completion?
@@ -1634,8 +1634,22 @@ public final class LLMExecutor: @unchecked Sendable {
             case .critical(let message):
                 Logger.error("LLMExecutor", "toolLoopCritical: \(message)")
                 let error = AIAgentError.toolLoopDetected(call.name)
-                journal.toolFailed(id: call.id, name: call.name, error: error)
-                return (results: [], terminalError: error, singleOutput: nil)
+                // The committed history must answer every call of this batch, or each later request is rejected.
+                let results = calls.map { pending -> AIAgentMessage.Content in
+                    if let pre = preResults[pending.id] {
+                        if let event = pre.event {
+                            recordToolEvent(event, journal: journal)
+                        }
+                        return pre.content
+                    }
+                    journal.toolFailed(id: pending.id, name: pending.name, error: error)
+                    return .toolResult(AIAgentMessage.ToolCallResult(
+                        toolCallId: pending.id,
+                        content: "Error: Not executed. \(error.localizedDescription); the run was stopped.",
+                        isError: true
+                    ))
+                }
+                return (results: results, terminalError: error, singleOutput: nil)
             case .warning(let message):
                 Logger.warning("LLMExecutor", "toolLoopWarning: \(message)")
                 let output = Tool.Output.text(message)
@@ -2281,6 +2295,62 @@ public final class LLMExecutor: @unchecked Sendable {
         return result
     }
 
+    /// Providers reject a tool call without a result in the next message. History can still hold one when
+    /// a run stops between the two, so the provider view answers it with an error instead.
+    static func closingUnansweredToolCalls(_ messages: [AIAgentMessage]) -> [AIAgentMessage] {
+        var result: [AIAgentMessage] = []
+        var index = messages.startIndex
+        while index < messages.endIndex {
+            let message = messages[index]
+            result.append(message)
+            index += 1
+            let calls = message.role == .assistant ? message.toolCalls : []
+            guard !calls.isEmpty else {
+                continue
+            }
+            var reply: AIAgentMessage?
+            if index < messages.endIndex, messages[index].role == .user,
+               messages[index].content.contains(where: { part in
+                   Self.toolResultID(part) != nil
+               }) {
+                reply = messages[index]
+                index += 1
+            }
+            let answered = Set(reply?.content.compactMap(Self.toolResultID) ?? [])
+            let missing = calls.filter { call in
+                !answered.contains(call.id)
+            }.map { call in
+                AIAgentMessage.Content.toolResult(AIAgentMessage.ToolCallResult(
+                    toolCallId: call.id,
+                    content: "Error: The run stopped before this tool call returned a result.",
+                    isError: true
+                ))
+            }
+            guard let reply else {
+                result.append(AIAgentMessage(role: .user, content: missing, turnID: message.turnID))
+                continue
+            }
+            guard !missing.isEmpty else {
+                result.append(reply)
+                continue
+            }
+            var content = reply.content
+            let lastResult = content.lastIndex { part in
+                Self.toolResultID(part) != nil
+            }
+            content.insert(contentsOf: missing, at: lastResult.map(content.index(after:)) ?? content.startIndex)
+            result.append(SimpleContextCompressor.replacingContent(of: reply, with: content))
+        }
+        return result
+    }
+
+    private static func toolResultID(_ part: AIAgentMessage.Content) -> String? {
+        guard case .toolResult(let result) = part else {
+            return nil
+        }
+        return result.toolCallId
+    }
+
     private static func precedingOrphanTurn(
         _ messages: [AIAgentMessage],
         currentTurnID: Int?,
@@ -2323,11 +2393,11 @@ public final class LLMExecutor: @unchecked Sendable {
         turnID: Int,
         isFirstIteration: Bool
     ) async -> [AIAgentMessage] {
-        let messages = Self.strippingOrphanTurns(rawMessages, keeping: turnID)
+        let messages = Self.closingUnansweredToolCalls(Self.strippingOrphanTurns(rawMessages, keeping: turnID))
         if messages.count != rawMessages.count {
             Logger.debug(
                 "LLMExecutor",
-                "strippingOrphanTurns: message count \(rawMessages.count) -> \(messages.count)"
+                "provider history: message count \(rawMessages.count) -> \(messages.count)"
             )
         }
 

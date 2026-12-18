@@ -497,6 +497,49 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(LLMExecutor.strippingOrphanTurns(messages, keeping: nil).count, 2)
     }
 
+    /// A run stopped between a tool call and its result must not make the session unusable.
+    func testProviderViewAnswersToolCallsLeftWithoutResults() {
+        func result(_ id: String) -> AIAgentMessage.Content {
+            .toolResult(AIAgentMessage.ToolCallResult(toolCallId: id, content: "ok"))
+        }
+        func calls(_ ids: [String], turn: Int) -> AIAgentMessage {
+            AIAgentMessage(role: .assistant, content: ids.map { id in
+                .toolUse(AIAgentMessage.ToolCall(id: id, name: "probe", arguments: [:]))
+            }, turnID: turn)
+        }
+        let messages: [AIAgentMessage] = [
+            AIAgentMessage(role: .user, content: [.text("第一轮")], turnID: 1),
+            calls(["a", "b"], turn: 1),
+            AIAgentMessage(role: .user, content: [result("a"), .text("note")], turnID: 1),
+            calls(["c"], turn: 1),
+            AIAgentMessage(role: .user, content: [.text("第二轮")], turnID: 2),
+            calls(["d"], turn: 2),
+            AIAgentMessage(role: .user, content: [result("d")], turnID: 2)
+        ]
+
+        let sent = LLMExecutor.closingUnansweredToolCalls(messages)
+
+        XCTAssertEqual(sent.count, messages.count + 1)
+        let partial = sent[2].content.compactMap { part -> String? in
+            guard case .toolResult(let result) = part else {
+                return nil
+            }
+            return result.isError ? "error:\(result.toolCallId)" : result.toolCallId
+        }
+        XCTAssertEqual(partial, ["a", "error:b"])
+        XCTAssertEqual(sent[2].text, "note")
+        XCTAssertEqual(sent[2].id, messages[2].id)
+        XCTAssertEqual(sent[4].role, .user)
+        XCTAssertEqual(sent[4].turnID, 1)
+        guard case .toolResult(let closed) = sent[4].content.first else {
+            return XCTFail("Expected a result for the unanswered call")
+        }
+        XCTAssertEqual(closed.toolCallId, "c")
+        XCTAssertTrue(closed.isError)
+        XCTAssertEqual(sent[5].text, "第二轮")
+        XCTAssertEqual(sent.suffix(2).map(\.id), messages.suffix(2).map(\.id))
+    }
+
     // MARK: - 上下文压缩
 
     /// 真机：一张 1MB 的截图按 base64 长度被估成 ~345k tokens（网关实际计费 ~28k），误触发压缩。
