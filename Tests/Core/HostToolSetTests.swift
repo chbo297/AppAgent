@@ -17,6 +17,25 @@ final class HostToolSetTests: XCTestCase {
         }
     }
 
+    func testSpecializedBuiltInsHaveRegisteredGroups() async {
+        let registry = ToolCentral()
+        let tools: [any ToolProtocol] = [
+            DeviceInfoTool(deferredGroup: ToolGroups.environment),
+            HostInfoTool(deferredGroup: ToolGroups.environment),
+            WebFetchTool(deferredGroup: ToolGroups.research),
+            DelegateTaskTool(deferredGroup: ToolGroups.research),
+            HapticTool(deferredGroup: ToolGroups.feedback),
+            TextToSpeechTool(deferredGroup: ToolGroups.feedback)
+        ]
+        for tool in tools {
+            await registry.register(tool)
+        }
+        let summaries = await registry.deferredGroupSummaries()
+        XCTAssertEqual(Set(summaries.keys), ["environment", "research", "feedback"])
+        XCTAssertNil(ClipboardTool().deferredGroup)
+        XCTAssertNil(ClarifyTool().deferredGroup)
+    }
+
     func testHostToolsArePrefixedAndKeepTheirLocalName() async throws {
         let central = ToolCentral()
         try await central.registerHost(HostToolSet(

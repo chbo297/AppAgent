@@ -38,8 +38,18 @@ public enum ToolGroups {
     /// 按需加载组 debug：调试与诊断工具，平时不发给模型，`load_tools` 后才可用。
     /// 宿主的调试工具也可以把 `deferredGroup` 设成它。
     public static let debug = "debug"
-    static let debugSummary = "debugging and diagnosis — app runtime objects and reflection, H5 page inspection, "
-        + "UserDefaults, and debug tools the host app adds."
+    static let environment = "environment"
+    static let feedback = "feedback"
+    static let research = "research"
+    static let webPage = "web_page"
+
+    static let builtInSummaries = [
+        debug: "Native runtime objects, reflection and UserDefaults.",
+        environment: "Device, OS, screen and host app build information.",
+        feedback: "Speak text or play haptic feedback.",
+        research: "Read a known public URL or delegate a bounded task.",
+        webPage: "Inspect H5 / WebView DOM, layout, console and scripts."
+    ]
 
     /// The host-introspection groups — everything that lets the agent read or
     /// modify the host app's live state. Useful to toggle as a unit.

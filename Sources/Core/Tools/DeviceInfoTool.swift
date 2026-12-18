@@ -14,17 +14,10 @@ import UIKit
 #endif
 
 public struct DeviceInfoTool: ToolProtocol {
+    public let deferredGroup: String?
     public let name = "device_info"
     public let description = """
-        Read the device and runtime environment the host app is running in. \
-        Pick a 'section' to keep the payload small, or omit it for everything:
-        - 'device': model identifier, simulator flag, screen size and scale.
-        - 'os': system name and version, process/system uptime.
-        - 'app': bundle id, version, build.
-        - 'storage': free/total capacity of the app's volume.
-        - 'memory': physical memory and whole-process footprint (includes SDKs, not a heap dump).
-        - 'locale': locale, preferred languages, time zone and UTC offset.
-        - 'power': low-power mode, thermal state, battery level and charging state.
+        Read device and runtime details. Prefer the relevant section.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -38,7 +31,9 @@ public struct DeviceInfoTool: ToolProtocol {
     public let group = "host-runtime"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
-    public init() {}
+    public init(deferredGroup: String? = nil) {
+        self.deferredGroup = deferredGroup
+    }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let section = arguments["section"]?.stringValue ?? "all"

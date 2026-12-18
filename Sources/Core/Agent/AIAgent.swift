@@ -362,12 +362,12 @@ public final class AIAgent: @unchecked Sendable {
 
         // Phase 3: Media tools
         if !disabled.contains("text_to_speech") {
-            await toolCentral.register(TextToSpeechTool())
+            await toolCentral.register(TextToSpeechTool(deferredGroup: ToolGroups.feedback))
         }
 
         // Phase 4: Advanced tools
         if !disabled.contains("delegate_task") {
-            await toolCentral.register(DelegateTaskTool())
+            await toolCentral.register(DelegateTaskTool(deferredGroup: ToolGroups.research))
         }
         if !disabled.contains("session") {
             await toolCentral.register(SessionTool())
@@ -378,13 +378,13 @@ public final class AIAgent: @unchecked Sendable {
             await toolCentral.register(ClipboardTool())
         }
         if !disabled.contains("haptic") {
-            await toolCentral.register(HapticTool())
+            await toolCentral.register(HapticTool(deferredGroup: ToolGroups.feedback))
         }
 
         // Network read access (group "web"). No host provider needed — unlike
         // web_search this one just fetches a URL the model already has.
         if !disabled.contains("web_fetch") {
-            await toolCentral.register(WebFetchTool())
+            await toolCentral.register(WebFetchTool(deferredGroup: ToolGroups.research))
         }
 
         // Phase 5: Host-introspection storage tools (group "host-storage")
@@ -392,10 +392,10 @@ public final class AIAgent: @unchecked Sendable {
             await toolCentral.register(AppUserDefaultsTool())
         }
         if !disabled.contains("device_info") {
-            await toolCentral.register(DeviceInfoTool())
+            await toolCentral.register(DeviceInfoTool(deferredGroup: ToolGroups.environment))
         }
         if !disabled.contains("host_info") {
-            await toolCentral.register(HostInfoTool(provider: hostInfoProvider))
+            await toolCentral.register(HostInfoTool(provider: hostInfoProvider, deferredGroup: ToolGroups.environment))
         }
 
         // Host runtime (group "host-runtime"). Requires UIKit for the default provider; hosts on

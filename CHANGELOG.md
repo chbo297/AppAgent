@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
 
 ### Changed
+
+- 精简工具定义。设备与宿主信息、朗读与振动、网页读取与任务委派、网页检查按组加载。工作区支持按需读取 H5 和单个原生插槽的协议。
 - Saving and applying endpoint settings each normalize the input once. Provider registration and model selection share the same ordered configuration.
 - Renamed `ChatActionPresentation` to `ChatActionContent` and `AIAgentTurnRecord.workspacePresentation` to `workspaceSnapshot`. Saved conversations keep their original field names.
 - Reminder reads reuse sorted plans while the file is unchanged. Repeating the same Workspace configuration skips tool installation across existing sessions.

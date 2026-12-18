@@ -14,6 +14,7 @@ import NaturalLanguage
 ///
 /// Reference: hermes-agent `text_to_speech` tool.
 public struct TextToSpeechTool: ToolProtocol {
+    public let deferredGroup: String?
     public let name = "text_to_speech"
     public let description = """
         Speak text aloud on the device. For a request to read the same text multiple times,
@@ -36,7 +37,9 @@ public struct TextToSpeechTool: ToolProtocol {
     public let group: String = "media"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
-    public init() {}
+    public init(deferredGroup: String? = nil) {
+        self.deferredGroup = deferredGroup
+    }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         guard let text = arguments["text"]?.stringValue, !text.isEmpty else {

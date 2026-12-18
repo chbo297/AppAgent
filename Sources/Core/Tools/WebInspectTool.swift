@@ -45,8 +45,8 @@ public struct WebInspectTool: ToolProtocol {
         required: ["op"]
     )
     public let group = "host-runtime"
-    /// 调试工具，按需加载（debug 组）。
-    public let deferredGroup: String? = ToolGroups.debug
+    /// 网页检查按需加载，独立于原生运行时。
+    public let deferredGroup: String? = ToolGroups.webPage
     public let safetyLevel: Tool.SafetyLevel = .sensitive
 
     /// 原生标注是可逆的 UI 修改；任意 JS 不继承 DOM 读取或标注的权限。

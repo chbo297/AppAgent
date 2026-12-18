@@ -12,13 +12,10 @@ import Foundation
 ///
 /// Reference: hermes-agent `delegate_task` tool.
 public struct DelegateTaskTool: ToolProtocol {
+    public let deferredGroup: String?
     public let name = "delegate_task"
     public let description = """
-        Spawn a sub-agent to work on a task in an isolated context. \
-        The sub-agent gets its own conversation and toolset. Only the final response is returned. \
-        Use for bounded analysis and research. Its workspace and todo list belong to the child. \
-        Write the user's display and perform bulk mutations in the calling session. A timeout can leave earlier writes applied. \
-        Pass all relevant info via 'context' — the sub-agent knows nothing about your conversation.
+        Delegate bounded analysis or research. A child has its own conversation and Workspace. Only final text returns.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -30,7 +27,9 @@ public struct DelegateTaskTool: ToolProtocol {
     public let group: String = "core"
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
-    public init() {}
+    public init(deferredGroup: String? = nil) {
+        self.deferredGroup = deferredGroup
+    }
 
     /// Maximum delegation depth to prevent unbounded recursion.
     private static let maxDepth = 2

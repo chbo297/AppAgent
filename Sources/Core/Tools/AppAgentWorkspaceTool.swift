@@ -73,6 +73,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     let slots: [AppAgentWorkspaceSlot]
     let hostGuide: String?
     private let slotNames: [String]
+    let guides: [String: String]
 
     /// - Parameters:
     ///   - slots: 宿主提供的插槽，通常就是 `AppAgentWorkspaceHost.workspaceSlots`；空表示只有 H5 层。
@@ -82,16 +83,12 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.slots = slots
         self.hostGuide = hostGuide
         var description = """
-            Present this conversation's result in H5 (full page by default), native slots or both. \
-            Background updates appear when this conversation is visible. Plain show keeps chat in place. \
-            Keep controls beside their items and inside safe areas. Mark only rows near the upper-left button \
-            with data-appagent-avoid-toggle, preserving container margins. For a draggable panel use \
-            <details data-appagent-sheet="attached" open><summary>Title</summary><div>Details</div></details>. \
-            First call includes the guide. Read only missing state, files or guidance. \
-            Batch related edits and checks. Pair reads with independent lookups.
+            Present H5, native slots or both in this session. Plain show keeps chat in place.
+            For custom pages read guide=h5 for layout, actions and checks, or guide=<slot> for its bindings.
+            Reuse guidance. Batch related edits and checks. Pair reads with independent lookups.
             """
         if !slots.isEmpty {
-            description += "\nOptional native slots (apply each slot’s layout guidance only to a page that uses that slot):"
+            description += "\nNative slots:"
             for slot in slots {
                 description += "\n- \(slot.name): \(slot.summary)"
             }
@@ -99,13 +96,14 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.description = description
         let slotNames = slots.map(\.name)
         self.slotNames = slotNames
-        var guide = Self.guide
-        if slots.contains(where: { slot in
-            !slot.commands.isEmpty && !slot.events.isEmpty
-        }) {
-            guide += "\nWhen a page and slot share selectable items, link selection both ways by stable ID. Prefer provided bindings and keep other controls independent."
-        }
+        var guides = ["h5": [Self.guide, hostGuide].compactMap {
+            $0
+        }.joined(separator: "\n\n")]
         for slot in slots {
+            var guide = slot.summary
+            if !slot.commands.isEmpty && !slot.events.isEmpty {
+                guide += "\nFor shared items, link selection both ways by stable ID. Keep independent controls separate."
+            }
             if !slot.commands.isEmpty || !slot.events.isEmpty {
                 guide += "\nUse appAgent.workspace.slot('\(slot.name)').invoke(name, args) returning {ok,result|error}, "
                     + "and .on(name, payload => ...) returning an unsubscribe function."
@@ -119,14 +117,17 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             if let design = slot.designGuide, !design.isEmpty {
                 guide += "\n\nH5 OVER SLOT \(slot.name) (follow when that slot is shown)\n" + design
             }
+            guides[slot.name] = guide
         }
-        if let hostGuide {
-            guide += "\n\n" + hostGuide
-        }
-        usageGuide = guide
+        self.guides = guides
+        usageGuide = """
+            Live visibility is reported by onScreen. Preserve user choices when updating in place.
+            For custom H5, read guide=h5 or a slot guide before relying on unfamiliar APIs.
+            Submit host data changes only on explicit request via hostApp.requestChanges and check receipts.
+            """
         parameters = Tool.Schema(properties: [
-            "op": .string(description: "read / write / edit / delete / set_state / clear change the H5 page; "
-                          + "verify checks H5 interactions; show / hide select layers; switch_view attaches a Workspace content selection button or switches the foreground UI.", enumValues: Self.operations),
+            "op": .string(description: "verify checks H5 interactions. switch_view selects a result or chat.", enumValues: Self.operations),
+            "guide": .string(description: "read only, instead of a path.", enumValues: ["h5"] + slotNames),
             "steps": .array(description: "DOM checks on visible H5. With a new page use write + trigger preview.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "read: file text (nextOffset if partial). edit: defaults to index.html."),
@@ -222,6 +223,12 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         let op = arguments["op"]?.stringValue ?? ""
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
+        }
+        if let requested = arguments["guide"] {
+            guard op == "read", arguments.count == 2, let name = requested.stringValue, let guide = guides[name] else {
+                return .error("Use read with guide=h5 or a registered slot name only.")
+            }
+            return .text(guide)
         }
         let fullscreen = arguments["fullscreen"] == .bool(true)
         let trigger = arguments["trigger"]?.stringValue

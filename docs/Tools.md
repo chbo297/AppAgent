@@ -237,6 +237,17 @@ The default `AIAgentProfile` registers built-in tools automatically. Pass `regis
 
 ## Deferred tool groups
 
+Standard installation defers device and host details (`environment`), speech and
+haptics (`feedback`), fetching a known URL and delegation (`research`), web
+inspection (`web_page`) and native inspection (`debug`). Explicit registrations
+of the six environment, feedback and research tools default to immediate use.
+
+Keep ordinary calls self-contained. Put fixed defaults and validation in code.
+Use operation guides for interpreting results and a targeted read for longer
+contracts. For example, `workspace(op: "read", guide: "h5")` returns the page
+contract. A registered slot name requests only that slot's commands and events.
+A guide read accepts no path and does not change the workspace.
+
 Assign a tool's `deferredGroup` and register a summary with `registerDeferredGroup`.
 AppAgent shows the model the groups it can still load. Once all available groups
 are loaded, subsequent requests omit `load_tools` and the group summaries.

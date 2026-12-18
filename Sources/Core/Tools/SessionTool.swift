@@ -16,14 +16,9 @@ public struct SessionTool: SessionUIBoundTool {
 
     public let name = "session"
     public let description = """
-        Use op='search' for past content, 'list' to browse sessions, and 'read' for a session's messages.
-        Use op='read_image' to list images in this conversation or reread one by attachment_id (upload) or screenshot_id (historical screen). For the current screen, capture again.
-        Use op='models' for the current session's model, protocol and sanitized base/request URLs. \
-        URLs omit credentials, query and fragment; unsafe or unknown URLs are null. \
-        Request URLs describe the current configuration, not a past request or redirect. \
-        API keys and authentication headers are not returned.
-        Use op='chat_panel' with state collapsed / half / full to set how far this conversation's chat panel \
-        opens (the workspace has its own workspace tool).
+        Search/list/read conversations. Use read_image for attachments or historical screenshots, screenshot for current pixels.
+        models returns the current model, protocol and sanitized configuration URLs, never credentials or request history.
+        chat_panel adjusts the chat panel. Use workspace for result pages.
         """
     public let parameters = Tool.Schema(
         properties: [

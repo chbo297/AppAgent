@@ -39,11 +39,8 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         switch facet {
         case .ui:
             return """
-                See and operate the host app's native screen like a user. Use it to find which page is \
-                showing, what it is for and what is on it (ui_hierarchy, view_tree, view_info), and to tap a \
-                control (view_activate), switch tab / go back / dismiss (page_navigate) or scroll \
-                (page_scroll). Pages are named by what they are, not by code. Not for content inside a web \
-                page or for pixels (use screenshot). The first call returns the full usage guide.
+                Inspect and operate native UI. Find controls with ui_hierarchy, view_tree or view_info.
+                Use view_activate, page_navigate or page_scroll for interaction. Use screenshot for pixels, web inspection for H5.
                 """
         case .objects:
             return """

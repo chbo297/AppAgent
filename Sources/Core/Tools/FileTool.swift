@@ -8,8 +8,7 @@ import Foundation
 public struct FileTool: ToolProtocol {
     public let name = "file"
     public let description = """
-        Use op='catalog' to discover available roots. Use op='list' before reading an unknown path. Skill references use the skill tool.
-        Use op='export' to attach files to the current reply automatically.
+        Discover roots with catalog and unknown paths with list. Export attaches files to this reply. Use skill for skill files.
         """
     public let parameters = Tool.Schema(
         properties: [

@@ -13,6 +13,24 @@ final class SessionWorkspaceTests: XCTestCase {
                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: storage)
     }
 
+    func testWorkspaceGuideReadsAreScopedAndReadOnly() async throws {
+        let session = await agent(InMemorySessionStorage()).createSession(title: "Guides")
+        let slot = AppAgentWorkspaceSlot(name: "feed", summary: "Feed", commands: ["pick": "id"])
+        let tool = AppAgentWorkspaceTool(slots: [slot])
+        let read: [String: JSONValue] = ["op": .string("read"), "guide": .string("feed")]
+        let output = try await tool.execute(arguments: read, session: session)
+        XCTAssertTrue(output.stringValue.contains("Command pick"))
+        for extra: [String: JSONValue] in [["op": .string("write")], ["path": .string("index.html")], ["guide": .string("missing")]] {
+            let request = read.merging(extra) { _, new in
+                new
+            }
+            guard case .error = try await tool.execute(arguments: request, session: session) else {
+                return XCTFail("Invalid guide requests must fail")
+            }
+        }
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+    }
+
     func testLegacySlotWithoutContentSurvivesFileRestoreAndSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -604,11 +622,14 @@ final class SessionWorkspaceTests: XCTestCase {
         let first = AppAgentWorkspaceSlot(name: "one", summary: "One", commands: ["pick": "id"], events: ["tap": "id"])
         let second = AppAgentWorkspaceSlot(name: "two", summary: "Two", commands: ["pick": "id"], events: ["tap": "id"])
         let hint = "link selection both ways"
-        let passive = try XCTUnwrap(AppAgentWorkspaceTool(slots: [readOnly]).usageGuide)
+        let passive = try XCTUnwrap(AppAgentWorkspaceTool(slots: [readOnly]).guides["feed"])
         XCTAssertFalse(passive.contains(hint))
         let active = AppAgentWorkspaceTool(slots: [first, second])
         XCTAssertFalse(active.description.contains(hint))
-        let guide = try XCTUnwrap(active.usageGuide)
+        XCTAssertFalse(try XCTUnwrap(active.usageGuide).contains(hint))
+        XCTAssertFalse(try XCTUnwrap(active.guides["h5"]).contains("Command pick"))
+        let guide = try XCTUnwrap(active.guides["one"])
+        XCTAssertFalse(guide.contains("SLOT two"))
         XCTAssertEqual(guide.components(separatedBy: hint).count, 2)
     }
 

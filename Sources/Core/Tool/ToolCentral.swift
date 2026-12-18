@@ -124,8 +124,8 @@ public actor ToolCentral {
     private var toolFactories: [String: any ToolFactory] = [:]
     /// 已注册的宿主工具集，按 namespace 索引；同一 namespace 再次注册即整组替换。
     private var hostSets: [String: HostToolSet] = [:]
-    /// 按需加载组：组名 → 一句话用途。SDK 的 debug 组预置，宿主工具不必等内置工具注册完才能加入。
-    private var deferredGroups: [String: String] = [ToolGroups.debug: ToolGroups.debugSummary]
+    /// 按需加载组：组名 → 一句话用途。预置 SDK 摘要，仅展示会话可用的组。
+    private var deferredGroups: [String: String] = ToolGroups.builtInSummaries
 
     public init() {}
 

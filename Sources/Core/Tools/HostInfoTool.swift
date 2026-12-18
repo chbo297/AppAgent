@@ -15,6 +15,7 @@ public protocol HostInfoProvider: Sendable {
 /// Bundle metadata is available without host code. A host may inject a provider
 /// to add non-sensitive product or environment fields under `custom`.
 public struct HostInfoTool: ToolProtocol {
+    public let deferredGroup: String?
     public let name = "host_info"
     public let description = """
         Read host app identity and runtime build information. \
@@ -35,7 +36,8 @@ public struct HostInfoTool: ToolProtocol {
 
     private let provider: (any HostInfoProvider)?
 
-    public init(provider: (any HostInfoProvider)? = nil) {
+    public init(provider: (any HostInfoProvider)? = nil, deferredGroup: String? = nil) {
+        self.deferredGroup = deferredGroup
         self.provider = provider
     }
 

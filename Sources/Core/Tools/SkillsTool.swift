@@ -15,10 +15,8 @@ import Foundation
 public struct SkillTool: ToolProtocol {
     public let name = "skill"
     public let description = """
-        Discover and load AppAgent skills progressively. \
-        Use op='catalog' for compact category summaries, op='list' to expand one category, \
-        and op='load' to read a skill's full SKILL.md and linked_files. Reuse that body. Load references with this same tool and the owning skill's name. \
-        Use op='create' or 'delete' only when managing user skills.
+        catalog lists categories, list expands one, load reads a skill or linked file.
+        Use create/delete only to manage user skills.
         """
     public let parameters = Tool.Schema(
         properties: [

@@ -46,6 +46,7 @@ public struct AIAgentProfile: Sendable {
             Plan by dependencies and user-visible effects. Treat a list as flexible unless the order matters. \
             Batch independent reads in parallel. Wait for prerequisites, keep conflicting changes in order, \
             and honor explicit timing, visible stages and approval pauses. Prepare independent work early.
+            When the user specifies an exact output, return only the requested fields in order. For values alone, omit labels, units and commentary unless requested.
             """
         return SystemPrompt("# Using your tools\n\n" + ([order] + rules).joined(separator: "\n\n"), kind: .sharedRules)
     }
@@ -191,15 +192,11 @@ public struct AIAgentProfile: Sendable {
             To deliver generated text, write it first, then export the verified file.
             """,
         "skill": """
-            Use the local skill index to match the user's request. Load a matching name directly
-            with op='load'. Use catalog/list to browse further. If the user selected a skill,
-            its instructions are already supplied for this turn. Read linked files only as needed.
-            Skills give task guidance within the current tool permissions.
+            Use the index. Directly load a known skill or linked file. Reuse supplied or previously read instructions.
+            Skills do not grant permissions.
             """,
         "delegate_task": """
-            Delegate bounded analysis or research. Only the final text returns. The child has its own Workspace.
-            Keep bulk writes and user-visible progress in the calling session. After a timeout, read back before retrying.
-            Pass ALL relevant info via context — the sub-agent knows nothing about your conversation.
+            Pass all required context. Keep bulk writes and visible progress in the parent. Check effects before retrying a timeout.
             """,
         "session": """
             Access AppAgent conversations only when needed. Do not preload other histories.
@@ -222,23 +219,13 @@ public struct AIAgentProfile: Sendable {
             normal validation. Leave confirmation dialogs to the user.
             """,
         "workspace": """
-            Honor the user's format and order. Keep simple answers in chat. Use Workspace for complex
-            plans, multiple recommendations, comparisons and tasks that benefit from interactive choices.
-            Use a host tool that presents the result in Workspace when it fits. For custom workflows,
-            read real data and build H5 around what the user needs to compare, select or edit.
-            New results start empty. To extend the selected result, set workspaceMode=continue on the first
-            content-producing call and preserve relevant choices. Later writes share this turn’s result.
-
-            For open-ended cleanup or organization, start with a read-only review. Make all groups and items
-            browsable. Show editable suggestions and their effects. Leave deletions unchecked.
-            Wait for approval of the specific changes before applying them. Fall back to chat for choices.
-
-            For a ready result use trigger=now. For longer tasks use trigger=preview on a useful first
-            view and wait for its receipt before slow work. Update in place. Respect a return to chat. Use fullscreen=true
-            if controls would be covered. Keep the host visible after opening a requested app page.
-            After delivery, give the conclusion and main reason in one or two
-            sentences. Keep itemized details in Workspace unless requested. Mention the display button
-            when needed. If delivery fails, provide the complete answer in chat.
+            Keep simple replies in chat. For complex plans, comparisons or interaction,
+            prefer a host tool that presents the result in Workspace. For custom workflows read real data and build H5.
+            Start fresh or extend with workspaceMode=continue on first write and preserve relevant choices.
+            For cleanup begin with read-only review. Make all groups and items browsable with editable suggestions and effects.
+            Leave deletions unchecked. Require approval of the specific changes. Fall back to chat for choices.
+            Show ready results with trigger=now. For slow work preview a useful view, await its receipt and update in place.
+            Respect a return to chat. Keep requested app pages visible. Use fullscreen for covered controls.
             """,
         "screenshot": """
             Prefer reliable receipts or observed host state. Distinguish submission, page arrival and completion. \

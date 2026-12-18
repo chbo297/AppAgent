@@ -11,6 +11,7 @@ import UIKit
 
 /// Tool for triggering haptic feedback on the device.
 public struct HapticTool: ToolProtocol {
+    public let deferredGroup: String?
     public let name = "haptic"
     public let description = """
         Trigger haptic feedback on the device. \
@@ -30,7 +31,9 @@ public struct HapticTool: ToolProtocol {
     public let group: String = "system"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
-    public init() {}
+    public init(deferredGroup: String? = nil) {
+        self.deferredGroup = deferredGroup
+    }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let style = arguments["style"]?.stringValue ?? "medium"
