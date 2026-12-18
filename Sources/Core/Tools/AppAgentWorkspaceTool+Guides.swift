@@ -1,0 +1,169 @@
+// 首层索引和工具可读的详情来自同一组条目。带点的名称与宿主插槽名互斥。
+extension AppAgentWorkspaceTool {
+    private struct Topic {
+        let key: String
+        let summary: String
+        let detail: String
+
+        init(_ name: String, _ title: String, _ usage: String, _ detail: String) {
+            key = "h5." + name
+            summary = "- " + title + " [" + key + "] " + usage
+            self.detail = detail
+        }
+    }
+
+    static let h5Guides: [String: String] = {
+        let components = [
+            Topic("sheet", "Bottom Sheet", """
+                Drag between collapsed, half and full screen with continuous scrolling.
+                  <details data-appagent-sheet><summary>…</summary><div>…</div></details>
+                """, """
+                Keep the built-in grip and gestures. First child summary stays visible when collapsed.
+                It can be empty or contain controls. Put scrolling content in one sibling div. No text required.
+                Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
+                The first sheet uses viewport layout without a slot or when the slot prefers it. To choose the
+                main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
+                scrolling and scrolls to the top before collapsing. Inertia continues across the boundary.
+                Viewport defaults: data-appagent-snaps="collapsed 50% 100%". Separate stops with spaces
+                (collapsed, % of available height or px). One stop fixes height. data-appagent-initial must
+                match a stop (default second or only stop). appAgent.workspace.setSheetSnap(sheet, snap)
+                selects a stop. appagent:sheetchange reports detail.snap and detail.top on commit.
+                For CSS-managed height instead use data-appagent-sheet-layout="custom", open and
+                --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
+                """),
+            Topic("glass", "Glass", """
+                Over a native slot use data-appagent-glass on a panel or button, or
+                  data-appagent-glass="interactive" on a button group. Keep backgrounds transparent.
+                """, """
+                The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
+                group alone, with ordinary button or aa-tab children and their own click handlers.
+                Add borders, dividers or shadows only where the design explicitly shows them.
+                iOS 26 Liquid Glass supports press feedback on compact controls (short side up to 100 pt,
+                up to 8 buttons). Panels keep web gestures. Older systems use blur. Without a native slot
+                use CSS backdrop-filter. Offline captures approximate the material.
+                """),
+            Topic("icon", "Icon", "SF Symbol <aa-icon name=\"house\"></aa-icon>.", """
+                Symbols follow CSS color. Default size is 1em. Use size (number in px or CSS length)
+                or --aa-icon-size. Use src for local artwork or name="host:assetName" for an available
+                host image. Images keep their colors. Missing images set data-aa-missing.
+                """),
+            Topic("label", "Icon + Text", "Use <aa-label icon=\"house\">…</aa-label> alone or inside a button.", """
+                Inline by default. Add vertical to stack. Use --aa-gap and --aa-icon-size or supply
+                artwork as a child with slot="icon".
+                """),
+            Topic("selection", "Selection", "<aa-selection>…</aa-selection> styles selected content.", """
+                Wrap any content. Set --aa-selection (background), --aa-active (text) and --aa-radius.
+                This only draws the highlight. Manage selection in the page or use aa-tabbar for tabs.
+                """),
+            Topic("tabbar", "Tab Bar", """
+                <aa-tabbar><aa-tab icon="house" selected>…</aa-tab>…</aa-tabbar>
+                  Handles selection. Use change for page content.
+                """, """
+                Direct aa-tab children share the row equally. Mark one selected. Use disabled to exclude a tab.
+                change exposes event.detail.tab. To cancel selection call preventDefault() on click.
+                With manual on aa-tabbar the page sets selected itself. Use slot="icon" for custom artwork.
+                Style with --aa-gap, --aa-icon-size, --aa-radius, --aa-selection (background) and --aa-active
+                (selected text). For glass use data-appagent-glass="interactive" on the transparent bar.
+                """),
+            Topic("feedback", "Feedback", """
+                appAgent.ui.toast(text), appAgent.workspace.runAction(button, asyncTask) for busy buttons,
+                  <aa-loading></aa-loading>, <aa-empty></aa-empty>, <aa-skeleton></aa-skeleton>
+                """, """
+                toast accepts a second options object with type (success or error) and duration in ms.
+                runAction calls the task, blocks repeat taps, shows a delayed spinner and restores the button
+                on completion. Handle task errors in the page.
+                aa-loading accepts label and size in px. aa-empty accepts title, description and slot="icon".
+                aa-skeleton accepts rows, width, height, radius and shape="circle".
+                """)
+        ]
+        let topics = [
+            Topic("workspace", "Files & views", """
+                Write index.html and related files together. No network. Use trigger=preview
+                  to show progress. Update in place with edit or set_state. Preserve choices and flag partial results.
+                """, """
+                Relative files only. index.html up to 1 MiB, css/js/json/svg up to 512 KiB each, 128 files
+                and 4 MiB total. write merges within the current result unless replace_all. clear_h5 only
+                resets H5 and title. Batch edits with unique old strings in order.
+                H5 starts visible over at most one native slot. Use write target to select a slot.
+                show_layer and hide_layer without target preserve layer settings. Showing a layer keeps
+                chat in place unless triggered. Files reload asynchronously. previewError preserves saved data.
+                Background sessions appear when selected. onScreen is a snapshot. focused means chat yielded.
+                Read without path for live diagnostics when visible.
+                Completed displays are saved per answer. switch_view target=workspace trigger=button attaches
+                existing content. now or preview collapses chat. fullscreen=true turns the input into a ball.
+                Restore chat with target=chatPanel trigger=now. In H5 await appAgent.workspace.switchView(target)
+                and check ok or code. For workspace the second argument can set fullscreen to true.
+                """),
+            Topic("verify", "Checks", """
+                Test key interactions with steps on write/edit or verify (isolated DOM).
+                  Check a real change. Native effects require receipts. Capture on request or for visual uncertainty.
+                """, """
+                Use visible H5. Each step needs an action, unique CSS target and an expected result.
+                Example step: action=tap, target="#more", observe="#panel", property=visible, equals=true.
+                Actions: tap, dragUp, dragDown, scroll (bring target into view), input (commit string value),
+                type (before commit), assert. Scroll offscreen targets into view first.
+                Observe target or set observe to another selector. property is text, value, valid, checked,
+                open, visible, height, aria-current, aria-selected or aria-expanded. Set equals to the final
+                value (array in DOM order for multiple matches) or change to increase, decrease or different.
+                assert requires equals and can supply the preceding action's check. requiresDevice indicates
+                an untested native effect. A failed check does not roll back saved content.
+                """),
+            Topic("layout", "Layout & touch", """
+                Use a scrollable full page without a slot. Over a slot, transparent areas
+                  pass touches through. Check live.touch.passesToSlot before claiming the slot is draggable.
+                  Respect safe areas. data-appagent-avoid-toggle clears an overlapping top-left row.
+                """, """
+                Use fluid widths (center long text up to about 640px). With no reference use system type
+                and one accent. Allow wrapping and usable touch targets. Standalone number inputs enforce min/max on change.
+                Use CSS env(safe-area-inset-*) or appAgent.workspace.layout.insets. layout is null until the
+                first native update. Listen for appagent:layout. layout.overlays gives kind and rect in viewport
+                CSS px for input, ball and chat. data-appagent-top positions a floating label. Put
+                data-appagent-avoid-toggle on the inner row with padding and decoration on its container.
+                Over a slot, painted or scrolling elements keep touches unless pointer-events:none. Scroll
+                and sheet drags temporarily capture touches. For explicit pass-through areas call
+                appAgent.workspace.setTouchRegions(regions) with up to 64 viewport CSS px rectangles [x,y,w,h]
+                or polygons with a points array of 3–256 [x,y] pairs. [] passes nothing. Resize clears
+                manual regions and emits appagent:layout. appAgent.workspace.useAutoTouchRegions() restores auto.
+                """),
+            Topic("state", "State", "Supply verified state with write. Read appAgent.workspace.state[key] as text.", """
+                Bind incremental results to the same view. set_state updates without reloading and sends
+                appagent:state on window with the new state in event.detail. In H5 use
+                appAgent.workspace.setState(key, value) with a string or null to delete. JSON.stringify
+                objects. Use nonempty keys up to 256 bytes and at most 128 KiB total.
+                """),
+            Topic("actions", "App actions", """
+                Keep local actions in the DOM. For registered actions await hostApp.invoke(name, args).
+                  Check ok and show errors inline. For data changes use only hostApp.requestChanges(name, args)
+                  on explicit submit. Check per-item receipts, reload verified data and keep drafts on cancel or failure.
+                """, """
+                Pass a JSON object. invoke and requestChanges share one in-flight call. Await ok and result
+                or error. The default invoke timeout is 12 s. Use invoke for reads and opening App pages.
+                Accepted page opens reveal the App and minimize chat. hostApp.send(name, args) returns only
+                whether the request was sent. Use it only when no result is needed. Never use send or invoke
+                to bypass native confirmation of data changes.
+                """),
+            Topic("demo", "Demos", "Use samples only for requested demos. Label each 示例 and keep sample actions local.", """
+                Keep samples out of real recommendations. Keep general App actions and local interactions
+                working. Show 演示中暂未接入 inline for unfinished controls. Mention the demo in the reply.
+                """)
+        ]
+        let entries = components + topics
+        var guides = Dictionary(uniqueKeysWithValues: entries.map {
+            ($0.key, $0.detail)
+        })
+        guides["h5"] = """
+            For design references or requirements documents load design-to-page.
+
+            COMPONENTS
+            Prefer these built-ins. No lookup for defaults or your own content. For customization or an
+            unknown API, read only the relevant guide with workspace read guide=<key in brackets>.
+            Check options before rebuilding. Configure or combine first. Implement only missing parts.
+            \(components.map(\.summary).joined(separator: "\n"))
+
+            PAGE
+            Use responsive layouts, clear hierarchy, compact row actions and native HTML buttons or details.
+            \(topics.map(\.summary).joined(separator: "\n"))
+            """
+        return guides
+    }()
+}

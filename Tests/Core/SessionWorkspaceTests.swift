@@ -31,30 +31,78 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
     }
 
-    func testSheetCustomizationGuideIsLoadedOnDemand() async throws {
-        let session = await agent(InMemorySessionStorage()).createSession(title: "Sheet")
+    func testWorkspaceGuideIndexMatchesReadableDetails() async throws {
+        let session = await agent(InMemorySessionStorage()).createSession(title: "Guides")
+        let tool = AppAgentWorkspaceTool()
+        let overview = try XCTUnwrap(tool.guides["h5"])
+        let entries = overview.components(separatedBy: "[h5.").dropFirst().map {
+            "h5." + $0.components(separatedBy: "]")[0]
+        }
+        XCTAssertEqual(Set(entries), Set(tool.guides.keys).subtracting(["h5"]))
+        XCTAssertEqual(entries.count, Set(entries).count)
+        for key in entries {
+            let read: [String: JSONValue] = ["op": .string("read"), "guide": .string(key)]
+            let detail = try await tool.execute(arguments: read, session: session)
+            XCTAssertEqual(detail.stringValue, tool.guides[key])
+            XCTAssertFalse(detail.stringValue.isEmpty)
+            XCTAssertFalse(detail.stringValue.contains(overview))
+            XCTAssertEqual(tool.safetyLevel(for: read), .safe)
+        }
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+    }
+
+    func testWorkspaceGuideKeepsDefaultsShortAndCustomizationSeparate() throws {
+        let tool = AppAgentWorkspaceTool()
+        let overview = try XCTUnwrap(tool.guides["h5"])
+
+        // 只约束通用首读预算。宿主增补和按需详情独立演进。
+        XCTAssertLessThan(overview.count, 3000)
+        XCTAssertTrue(overview.contains("Bottom Sheet [h5.sheet]"))
+        XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>…</summary><div>…</div></details>"))
+        XCTAssertTrue(overview.contains("hostApp.requestChanges"))
+        XCTAssertTrue(overview.contains("explicit submit"))
+        XCTAssertTrue(overview.contains("示例"))
+        let examples = [
+            ("sheet", "continuous scrolling", "data-appagent-snaps"),
+            ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
+            ("icon", "<aa-icon ", "data-aa-missing"),
+            ("label", "<aa-label ", "vertical"),
+            ("selection", "<aa-selection>", "--aa-selection"),
+            ("tabbar", "<aa-tabbar><aa-tab ", "event.detail.tab"),
+            ("feedback", "appAgent.workspace.runAction", "duration"),
+            ("workspace", "index.html", "switchView"),
+            ("verify", "steps", "dragDown"),
+            ("layout", "data-appagent-avoid-toggle", "setTouchRegions"),
+            ("state", "appAgent.workspace.state", "appagent:state"),
+            ("actions", "hostApp.invoke", "hostApp.send"),
+            ("demo", "Demos", "演示中暂未接入")
+        ]
+        for (topic, usage, option) in examples {
+            let detail = try XCTUnwrap(tool.guides["h5." + topic])
+            XCTAssertTrue(overview.contains(usage), topic)
+            XCTAssertFalse(overview.contains(option), topic)
+            XCTAssertTrue(detail.contains(option), topic)
+        }
+    }
+
+    func testGuideDetailsAreIsolatedFromHostSlotsAndLayerTargets() throws {
         let slot = AppAgentWorkspaceSlot(name: "sheet", summary: "Host slot")
-        let tool = AppAgentWorkspaceTool(slots: [slot], hostGuide: "Host actions")
-        guard case .string(_, let names, _) = tool.parameters.properties["guide"] else {
-            return XCTFail("Missing guide selector")
+        let collision = AppAgentWorkspaceSlot(name: "h5.sheet", summary: "Invalid slot")
+        let tool = AppAgentWorkspaceTool(slots: [slot, collision], hostGuide: "Host actions")
+        guard case .string(_, let names, _) = tool.parameters.properties["guide"],
+              case .string(_, let targets, _) = tool.parameters.properties["target"] else {
+            return XCTFail("Missing guide or layer selector")
         }
         XCTAssertEqual(Set(names ?? []), Set(tool.guides.keys))
-        guard case .string(_, let targets, _) = tool.parameters.properties["target"] else {
-            return XCTFail("Missing layer selector")
-        }
-        XCTAssertFalse(try XCTUnwrap(targets).contains("h5.sheet"))
+        XCTAssertEqual(Set(targets ?? []), ["h5", "sheet", "workspace", "chatPanel"])
         XCTAssertEqual(tool.guides["sheet"], slot.summary)
-        let overview = try XCTUnwrap(tool.guides["h5"])
-        XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>"))
-        XCTAssertTrue(overview.contains("guide=h5.sheet"))
-        XCTAssertFalse(overview.contains("data-appagent-snaps"))
-        XCTAssertTrue(overview.contains("Host actions"))
-        let read: [String: JSONValue] = ["op": .string("read"), "guide": .string("h5.sheet")]
-        let detail = try await tool.execute(arguments: read, session: session)
-        XCTAssertTrue(detail.stringValue.contains("data-appagent-snaps"))
-        XCTAssertTrue(detail.stringValue.contains("data-appagent-initial"))
-        XCTAssertFalse(detail.stringValue.contains("Host actions"))
-        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+        let plain = AppAgentWorkspaceTool()
+        let overview = try XCTUnwrap(plain.guides["h5"])
+        XCTAssertEqual(tool.guides["h5"], overview + "\n\nHost actions")
+        XCTAssertFalse(overview.contains("Host actions"))
+        for (name, text) in plain.guides where name != "h5" {
+            XCTAssertEqual(tool.guides[name], text)
+        }
     }
 
     func testSlotWithEmptyContentSurvivesFileRestoreAndSave() async throws {

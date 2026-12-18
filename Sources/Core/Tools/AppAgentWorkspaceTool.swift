@@ -18,7 +18,7 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     public let summary: String
 
     /// 这个插槽显示时，盖在上面的 H5 该怎么设计（布局、交互、与插槽视图的配合）。
-    /// 随 workspace 使用手册一起交给模型；nil 表示没有额外要求。
+    /// 在模型读取此插槽的手册时提供。nil 表示没有额外要求。
     public let designGuide: String?
 
     /// Names and payload descriptions shared by generated pages and the host allowlist.
@@ -83,9 +83,8 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.slots = slots
         self.hostGuide = hostGuide
         var description = """
-            Present H5, native slots or both in this session. show_layer keeps chat in place unless trigger is set. clear_h5 resets H5 and title only.
-            For custom pages read guide=h5 for layout, actions and checks, or guide=<slot> for its bindings.
-            Reuse guidance. Batch related edits and checks. Pair reads with independent lookups.
+            Present H5, native slots or both. For custom pages read guide=h5 for built-ins and usage.
+            Add guide=<slot> for slot bindings. Reuse prior reads. Pair reads with independent lookups.
             """
         if !slots.isEmpty {
             description += "\nNative slots:"
@@ -96,10 +95,10 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.description = description
         let slotNames = slots.map(\.name)
         self.slotNames = slotNames
-        var guides = ["h5": [Self.guide, hostGuide].compactMap {
-            $0
-        }.joined(separator: "\n\n")]
-        guides["h5.sheet"] = Self.sheetGuide
+        var guides = Self.h5Guides
+        if let hostGuide, !hostGuide.isEmpty {
+            guides["h5"]?.append("\n\n" + hostGuide)
+        }
         for slot in slots {
             var guide = slot.summary
             if !slot.commands.isEmpty && !slot.events.isEmpty {
@@ -122,14 +121,13 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         }
         self.guides = guides
         usageGuide = """
-            Live visibility is reported by onScreen. Preserve user choices when updating in place.
-            For custom H5, read guide=h5 or a slot guide before relying on unfamiliar APIs.
+            onScreen reports current visibility. Preserve user choices on updates.
             Submit host data changes only on explicit request via hostApp.requestChanges and check receipts.
             """
         parameters = Tool.Schema(properties: [
             "op": .string(description: "verify checks H5 interactions. switch_view selects a result or chat.", enumValues: Self.operations),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
-            "steps": .array(description: "Verify visible DOM. New H5: write with preview.",
+            "steps": .array(description: "Isolated DOM checks. Syntax in h5.verify.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "Read or edit. Edit defaults to index.html."),
             "offset": .integer(description: "Resume read at nextOffset.", minimum: 0),
@@ -587,122 +585,4 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         }
         return .object(result)
     }
-}
-
-// MARK: - 按需读取的工作区手册
-
-extension AppAgentWorkspaceTool {
-    static let guide = """
-        LIFECYCLE
-        - The workspace has the H5 page (default shown) and, if the App provides them, native slot views under
-          it (default hidden; one shown at a time). show_layer / hide_layer with target h5 or a slot name toggle that layer;
-          without target they toggle the whole workspace and keep the layer settings.
-        - write can select a slot via target and open it with trigger preview or now in one call. A background conversation may edit and
-          show its own workspace; it appears when that conversation is on screen. onScreen in a result says
-          the workspace is on screen at the time of that call. A page action can change this before your next call. focused means the conversation panel has yielded to the workspace. Content changes acknowledge the session update immediately. show_layer / hide_layer
-          and read without a path also report live diagnostics when visible; file changes reload asynchronously.
-        - Pass initial state with write to commit the page and its verified data together. When delivering
-          incrementally, batch verified updates with edit or set_state and mark partial results or failures.
-          now and preview also request the workspace immediately. A previewError preserves committed data.
-          Update the existing view without switching again.
-        - From front to back: input bar (or floating ball), conversation panel, workspace H5 over the native slot.
-        - A successful reply that creates a display saves its H5 and slot data and selects it for the session's
-          workspace. The button below the reply selects that answer's content and preserves workspace visibility.
-          Use switch_view target workspace trigger button to attach existing content to the reply.
-          now and preview collapse chat to its handle. fullscreen=true replaces the input with a ball.
-          Tap it or switch to chatPanel with trigger now to restore chat.
-        - Check key interactions on an isolated copy of visible H5. Pass steps to write/edit or verify.
-          Each step: action (tap/input/type/scroll/dragUp/dragDown/assert), unique CSS target, optional observe selector,
-          property (text/value/valid/checked/open/visible/height/aria-current/aria-selected/aria-expanded), and equals (final value,
-          array for multiple observations) or change (increase/decrease/different). Check a real change for interaction.
-          input commits a string value, type only types it. A check can follow as assert. Scroll offscreen targets first. requiresDevice means native
-          effects are untested. Use action receipts for confirmation. Capture the workspace on request or when a material visual question remains unresolved.
-
-        FILES
-        - index.html is the entry (at most 1 MiB); other css, js, json or svg files by relative path (each at
-          most 512 KiB, 4 MiB and 128 files in total). Fetching the network is blocked.
-        - Prefer one write for related files or one edit with an edits array of old/new pairs and a shared path. Each old must
-          match once in order. write merges files within the current result unless replace_all.
-          Read by path only when needed.
-
-        STATE
-        - Page state is text by key: the page reads appAgent.workspace.state[key] and writes
-          appAgent.workspace.setState(key, value) (value a string or null; JSON.stringify objects).
-          At most 128 KiB in total. set_state changes it from here without a reload; the page receives an
-          appagent:state event with the new state.
-
-        APP ACTIONS (only actions the App allows, see the App's notes below)
-        - window.hostApp.invoke(name, args) waits for the App and returns a Promise of {ok: true, result} or
-          {ok: false, error}. Use it to read information or when the page must know the action really ran.
-          One call runs at a time; no answer within 12 s resolves {ok: false}.
-        - window.hostApp.send(name, args) fires the action without waiting and returns true once sent (false for
-          bad arguments). Use it when the page does not need the outcome.
-        - For registered data changes, call hostApp.requestChanges(name, args) only on explicit submit.
-          It waits for native confirmation. Check ok and per-item receipts, then reload authoritative data.
-          Keep drafts on cancellation or failure. Never use send or invoke to bypass confirmation.
-        - For a button that opens an App page, use invoke and show its
-          error inline on failure. When the App accepts the action the SDK reveals the App and collapses chat to its minimum height.
-
-        DEMOS
-        - Use sample data only when the user explicitly asks for a prototype or demo. Label each sample on its
-          card with "示例" and keep fictional items out of real recommendations; actions on a sample stay on the page.
-        - Keep general App actions and local interactions (tabs, filters, expand) working. Show "演示中暂未接入"
-          inline for unfinished controls, without an alert or toast. Mention briefly in the reply that the page is a demo.
-
-        LAYOUT AND DESIGN
-        - For a page built or revised from a design reference or requirements document, load design-to-page.
-        - Use HTML buttons and details. Standalone number inputs enforce declared min/max on change. Handle page-local
-          interactions in the DOM. Call hostApp only for an action provided by the App.
-        - Draggable bottom sheet with grip: <details data-appagent-sheet><summary>Header</summary><div>Body</div></details>.
-          Use as is. Only for customization, read guide=h5.sheet.
-        - Local SF Symbols: <aa-icon name="house" size="22"></aa-icon>, <aa-label icon="briefcase">Work</aa-label>.
-          Add vertical to stack. Use src on aa-icon for artwork. <aa-selection> wraps custom content.
-        - <aa-tabbar><aa-tab icon="location.fill" selected>Home</aa-tab>…</aa-tabbar> aligns and selects on click.
-          Use manual for custom selection. Style with CSS (--aa-icon-size, --aa-active, --aa-selection) or slot="icon".
-        - Optional feedback: appAgent.ui.toast(text), appAgent.workspace.runAction(button, asyncTask),
-          <aa-loading>, <aa-empty title="…"> and <aa-skeleton rows="3">.
-        - For frosted glass over a native slot, use data-appagent-glass on panels or buttons,
-          data-appagent-glass="interactive" on a compact button group. Keep backgrounds transparent.
-        - With no native slot shown, use a scrollable full-screen page. For a visible slot, follow its design guide.
-        - CSS env(safe-area-inset-*) and appAgent.workspace.layout.insets describe the
-          system edges. Use layout.overlays (kind and rect in viewport CSS pixels) for input bar, ball
-          and chat panel clearance. appagent:layout publishes updates. The latest layout is null until
-          the first native layout.
-        - H5 buttons may await appAgent.workspace.switchView("workspace") or switchView("chatPanel").
-          For fullscreen viewing pass a second options argument with fullscreen set to true when targeting workspace.
-          The promise returns ok and, on failure, a code. Use layout events for geometry.
-        - For upper-left clearance use <h1 data-appagent-avoid-toggle>Title</h1> on the inner row.
-          The SDK insets overlapping content. Keep decoration and padding on its container.
-        - The screen may be narrow or wide (landscape, iPad): use fluid layouts, cap reading width
-          (max-width about 640px, centered) instead of fixed widths.
-        - Give the primary content a clear type hierarchy and consistent alignment and spacing. Without a reference
-          design, use a system font and one accent color.
-        - In repeated rows, group related controls in one compact action area beside the content. Keep secondary
-          actions visually quiet and avoid giving each one its own row or card. Let long text wrap and keep touch
-          targets usable at narrow widths and larger text sizes.
-        - Choose a layout for the task. For a result updated in stages, bind the page to supplied state and update
-          the same interface as data arrives.
-        - data-appagent-top automatically positions a floating label clear of the Workspace button.
-
-        TOUCH (a slot shown)
-        - Transparent areas pass touches to the slot. Painted or scrolling elements keep touches,
-          except pointer-events: none. Scrolling and sheet drags temporarily capture touches.
-        - For exact control call appAgent.workspace.setTouchRegions(regions) with the native view areas in CSS
-          viewport px: each region is [x, y, w, h] or {points: [[x, y], ...]} (3-256 points), up to 64. The
-          page then owns the regions until it calls setTouchRegions again ([] passes nothing); only a viewport
-          resize clears them, followed by an appagent:layout event. useAutoTouchRegions() returns to the
-          automatic mode.
-        - Check live.touch.passesToSlot before telling the user the native view can be dragged.
-        """
-
-    private static let sheetGuide = """
-        - Keep the built-in grip and gestures. Put header controls in summary and all scrolling content in one sibling div.
-          Style with CSS (e.g. border-radius). Use data-appagent-sheet="attached" for flush edges.
-        - data-appagent-sheet-layout="viewport" selects the main sheet (automatic without a slot or when preferred by the slot).
-          It expands before scrolling and scrolls back to the top before collapsing, with inertia.
-        - Viewport defaults: data-appagent-snaps="collapsed 50% 100%". Separate stops by spaces (collapsed, % or px).
-          One stop fixes height. data-appagent-initial must match a stop (default second, or only stop).
-          appAgent.workspace.setSheetSnap(sheet, snap) selects a stop. appagent:sheetchange reports detail.snap and detail.top.
-        - For CSS-managed height instead, use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
-        """
 }

@@ -57,10 +57,9 @@ public actor SkillsManager {
             For a visual reference, compare the major regions in viewport proportions: anchored or floating
             edges, panel height, spacing and scroll boundaries. Match materials, colors, type and corners.
             Only reproduce visible borders, dividers, gradients and shadows. A text-only brief guides behavior and hierarchy.
-            Treat visible interaction cues as behavior. A grabber on a bottom sheet calls for drag-to-collapse
-            and expand. Match its initial position; keep the useful summary or primary control visible when collapsed.
-            Build real controls. Match icons even beside text with aa-icon, aa-label or artwork. Avoid glyph substitutes.
-            Prefer aa-tabbar for tabs (workspace guide=h5). Never use a full screenshot as the UI.
+            Use the built-ins in workspace guide=h5. Match visible interaction cues, including a bottom sheet's
+            initial position and what stays visible when collapsed. Keep controls functional and use matching
+            icons or artwork even beside text. Avoid glyph substitutes. Never use a full screenshot as the UI.
             Show the initial layout, then fill its sections in place. Compare a rendered screenshot with the
             reference at the same viewport proportions. For key interactions, run workspace verify and assert the intended
             state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.
