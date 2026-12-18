@@ -99,6 +99,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         var guides = ["h5": [Self.guide, hostGuide].compactMap {
             $0
         }.joined(separator: "\n\n")]
+        guides["h5.sheet"] = Self.sheetGuide
         for slot in slots {
             var guide = slot.summary
             if !slot.commands.isEmpty && !slot.events.isEmpty {
@@ -127,7 +128,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             """
         parameters = Tool.Schema(properties: [
             "op": .string(description: "verify checks H5 interactions. switch_view selects a result or chat.", enumValues: Self.operations),
-            "guide": .string(description: "read instead of path.", enumValues: ["h5"] + slotNames),
+            "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
             "steps": .array(description: "Verify visible DOM. New H5: write with preview.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "Read or edit. Edit defaults to index.html."),
@@ -224,7 +225,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         }
         if let requested = arguments["guide"] {
             guard op == "read", arguments.count == 2, let name = requested.stringValue, let guide = guides[name] else {
-                return .error("Use read with guide=h5 or a registered slot name only.")
+                return .error("Use read with a listed guide only.")
             }
             return .text(guide)
         }
@@ -588,7 +589,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     }
 }
 
-// MARK: - 使用手册（第一次调用时随结果交给模型，见 ToolProtocol.usageGuide）
+// MARK: - 按需读取的工作区手册
 
 extension AppAgentWorkspaceTool {
     static let guide = """
@@ -652,9 +653,8 @@ extension AppAgentWorkspaceTool {
         - For a page built or revised from a design reference or requirements document, load design-to-page.
         - Use HTML buttons and details. Standalone number inputs enforce declared min/max on change. Handle page-local
           interactions in the DOM. Call hostApp only for an action provided by the App.
-        - Sheets draw the grip; put summary before one scrollable body. Viewport sheets start half open;
-          data-appagent-snaps="collapsed 35% 70% 100%" overrides stops. appAgent.workspace.setSheetSnap(sheet,"70%").
-          For custom CSS sizing use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
+        - Draggable bottom sheet with grip: <details data-appagent-sheet><summary>Header</summary><div>Body</div></details>.
+          Use as is. Only for customization, read guide=h5.sheet.
         - Local SF Symbols: <aa-icon name="house" size="22"></aa-icon>, <aa-label icon="briefcase">Work</aa-label>.
           Add vertical to stack. Use src on aa-icon for artwork. <aa-selection> wraps custom content.
         - <aa-tabbar><aa-tab icon="location.fill" selected>Home</aa-tab>…</aa-tabbar> aligns and selects on click.
@@ -693,5 +693,16 @@ extension AppAgentWorkspaceTool {
           resize clears them, followed by an appagent:layout event. useAutoTouchRegions() returns to the
           automatic mode.
         - Check live.touch.passesToSlot before telling the user the native view can be dragged.
+        """
+
+    private static let sheetGuide = """
+        - Keep the built-in grip and gestures. Put header controls in summary and all scrolling content in one sibling div.
+          Style with CSS (e.g. border-radius). Use data-appagent-sheet="attached" for flush edges.
+        - data-appagent-sheet-layout="viewport" selects the main sheet (automatic without a slot or when preferred by the slot).
+          It expands before scrolling and scrolls back to the top before collapsing, with inertia.
+        - Viewport defaults: data-appagent-snaps="collapsed 50% 100%". Separate stops by spaces (collapsed, % or px).
+          One stop fixes height. data-appagent-initial must match a stop (default second, or only stop).
+          appAgent.workspace.setSheetSnap(sheet, snap) selects a stop. appagent:sheetchange reports detail.snap and detail.top.
+        - For CSS-managed height instead, use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
         """
 }

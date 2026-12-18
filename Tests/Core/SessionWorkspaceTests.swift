@@ -31,6 +31,32 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
     }
 
+    func testSheetCustomizationGuideIsLoadedOnDemand() async throws {
+        let session = await agent(InMemorySessionStorage()).createSession(title: "Sheet")
+        let slot = AppAgentWorkspaceSlot(name: "sheet", summary: "Host slot")
+        let tool = AppAgentWorkspaceTool(slots: [slot], hostGuide: "Host actions")
+        guard case .string(_, let names, _) = tool.parameters.properties["guide"] else {
+            return XCTFail("Missing guide selector")
+        }
+        XCTAssertEqual(Set(names ?? []), Set(tool.guides.keys))
+        guard case .string(_, let targets, _) = tool.parameters.properties["target"] else {
+            return XCTFail("Missing layer selector")
+        }
+        XCTAssertFalse(try XCTUnwrap(targets).contains("h5.sheet"))
+        XCTAssertEqual(tool.guides["sheet"], slot.summary)
+        let overview = try XCTUnwrap(tool.guides["h5"])
+        XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>"))
+        XCTAssertTrue(overview.contains("guide=h5.sheet"))
+        XCTAssertFalse(overview.contains("data-appagent-snaps"))
+        XCTAssertTrue(overview.contains("Host actions"))
+        let read: [String: JSONValue] = ["op": .string("read"), "guide": .string("h5.sheet")]
+        let detail = try await tool.execute(arguments: read, session: session)
+        XCTAssertTrue(detail.stringValue.contains("data-appagent-snaps"))
+        XCTAssertTrue(detail.stringValue.contains("data-appagent-initial"))
+        XCTAssertFalse(detail.stringValue.contains("Host actions"))
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+    }
+
     func testSlotWithEmptyContentSurvivesFileRestoreAndSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
