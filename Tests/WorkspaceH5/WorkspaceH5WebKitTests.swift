@@ -209,6 +209,48 @@ extension H5Tests {
     }
 
     static func webKitTests() {
+        run("glass/shared controls preserve DOM actions and reject covered or stale targets") {
+            let browser = try H5Browser(content: page("""
+                <nav data-appagent-glass="interactive" style="position:fixed;left:20px;top:20px;width:48px;display:grid">
+                  <button style="height:48px" onclick="window.count++">A</button>
+                  <button style="height:48px" disabled>B</button>
+                </nav>
+                <aside data-appagent-glass style="position:fixed;top:220px;width:200px;height:180px"></aside>
+                <script>window.count = 0</script>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("two surfaces") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.count == 2
+            }
+            guard let items = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]],
+                  let keys = items[0]["buttons"] as? [[NSNumber]], keys.count == 1,
+                  let key = keys.first?.first?.intValue else {
+                throw AppAgentWorkspaceH5Error.invalid("expected a single enabled glass button")
+            }
+            try require((items[1]["buttons"] as? [Any])?.isEmpty == true, "panel is passive")
+            try browser.assertJS("getComputedStyle(document.querySelector('nav')).borderTopWidth === '0px'")
+            _ = try browser.evaluate("""
+                window.__appAgentGlassClick(6, \(key), 35, 35);
+                window.__appAgentGlassClick(7, \(key), 35, 85);
+                window.__appAgentGlassClick(7, \(key), 35, 35);
+                const cover = document.createElement('div');
+                cover.style.cssText = 'position:fixed;inset:0';
+                document.body.appendChild(cover);
+                window.__appAgentGlassClick(7, \(key), 35, 35);
+                """)
+            try browser.assertJS("window.count === 1")
+            _ = try browser.evaluate("document.body.replaceChildren()")
+            try browser.wait("removed glass clears native views") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.isEmpty == true
+            }
+            try browser.layout(active: false)
+            try browser.assertJS("window.count === 1")
+        }
+
         run("verify/body drag preserves a usable wrapped summary and verifies content transitions") {
             let html = """
                 <details id="sheet" data-appagent-sheet open>

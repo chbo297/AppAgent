@@ -27,7 +27,7 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
         html, body {
             background: \(background); min-height: 100%;
         }
-        \(AppAgentWorkspaceSheet.styleSheet(reservingTopControl: true))
+        \(AppAgentWorkspaceSheet.styleSheet(reservingTopControl: true, hasSlot: content.hasSlot))
         </style></head>
         """
         resources = content.resources.mapValues { text in

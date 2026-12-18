@@ -9,7 +9,7 @@
 import UIKit
 import WebKit
 
-private final class AppAgentWorkspaceWebView: WKWebView {
+private final class AppAgentWorkspaceWebView: AppAgentWorkspaceGlassWebView {
     var touchPolicy = AppAgentWorkspaceUIPolicy()
     var touchPolicyActive = false
     var hasSlot = false
@@ -39,6 +39,7 @@ private final class AppAgentWorkspaceWebView: WKWebView {
     }
 
     func invalidateTouchPolicy() {
+        resetGlass()
         touchPolicy.invalidate(size: bounds.size)
         touchPolicyActive = false
     }
@@ -745,6 +746,11 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             performSlotCommand(body, callID: callID)
             return
         }
+        // 首帧可能在画布变为可见之前到达。材质只参与本页布局，不执行宿主动作。
+        if type == "glass", isWorkspaceActive, isPageReady, webView.hasSlot {
+            webView.updateGlass(body, epoch: webView.touchPolicy.epoch)
+            return
+        }
         guard isWorkspaceActive, isPageReady, canHandleBridgeMessage() else {
             // 页面在等 invoke 的结果，不回就一直占着「同一时间只跑一个」；send 不等结果，直接丢掉。
             if type == "invoke" || type == "requestChanges", let callID = Self.integer(body["callID"]) {
@@ -960,6 +966,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                     renderer.cgContext.restoreGState()
                 }
             }
+            capturedWebView?.drawGlassFallback(in: webFrame)
             webImage?.draw(in: webFrame)
             if toggleBackdrop.superview === view {
 

@@ -647,8 +647,8 @@ extension AppAgentWorkspaceTool {
           For custom CSS sizing use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
         - Optional feedback: appAgent.ui.toast(text), appAgent.workspace.runAction(button, asyncTask),
           <aa-loading>, <aa-empty title="…"> and <aa-skeleton rows="3">.
-        - CSS backdrop filters sample web content. Over a native slot, use a translucent tint to reveal
-          the underlying view. A workspace screenshot includes the native slot when visual inspection is needed.
+        - For frosted glass over a native slot, use data-appagent-glass on panels or buttons,
+          data-appagent-glass="interactive" on a compact button group. Keep backgrounds transparent.
         - With no native slot shown, use a scrollable full-screen page. For a visible slot, follow its design guide.
         - CSS env(safe-area-inset-*) and appAgent.workspace.layout.insets describe the
           system edges. Use layout.overlays (kind and rect in viewport CSS pixels) for input bar, ball

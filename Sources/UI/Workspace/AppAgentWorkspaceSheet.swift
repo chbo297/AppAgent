@@ -1,7 +1,7 @@
 /// Workspace 预览与宿主保存页共用的 H5 底部面板。页面声明标记以启用样式和手势。
 public enum AppAgentWorkspaceSheet {
     /// 放在页面自有样式之前，以便业务页面覆盖。
-    public static func styleSheet(reservingTopControl: Bool) -> String {
+    public static func styleSheet(reservingTopControl: Bool, hasSlot: Bool = true) -> String {
         """
         :root {
             --appagent-top-controls: \(reservingTopControl ? 56 : 0)px;
@@ -90,6 +90,19 @@ public enum AppAgentWorkspaceSheet {
         }
         details[data-appagent-sheet] > summary::-webkit-details-marker {
             display: none;
+        }
+        :where(button[data-appagent-glass], [data-appagent-glass="interactive"]) {
+            border-radius: 999px;
+        }
+        [data-appagent-glass], [data-appagent-glass="interactive"] button {
+            background: transparent;
+            border: none;
+            box-shadow: none;
+            -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+        }
+        [data-appagent-glass] {
+            \(hasSlot ? "" : "background: rgba(255,255,255,.72); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);")
         }
         details[data-appagent-sheet] > summary::before {
             content: "";

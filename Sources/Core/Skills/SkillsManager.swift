@@ -55,8 +55,8 @@ public actor SkillsManager {
             Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
             and other variable content to current app data. Use a neutral empty state when data is unavailable.
             For a visual reference, compare the major regions in viewport proportions: anchored or floating
-            edges, panel height, spacing and scroll boundaries. Match visible materials, colors, typography,
-            corners, borders, gradients and shadows. A text-only brief guides behavior and hierarchy.
+            edges, panel height, spacing and scroll boundaries. Match materials, colors, type and corners.
+            Only reproduce visible borders, dividers, gradients and shadows. A text-only brief guides behavior and hierarchy.
             Treat visible interaction cues as behavior. A grabber on a bottom sheet calls for drag-to-collapse
             and expand. Match its initial position; keep the useful summary or primary control visible when collapsed.
             Build interactive elements separately from artwork. Do not use a full screenshot as the UI.

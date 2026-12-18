@@ -121,6 +121,10 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 
 优先直接使用上传的设计图，需要重看历史附件时用 `session read_image`。设计链接由宿主工具提供指定画板图片，文件封面或登录页不能用于还原画板。没有画板且缺少参考图时，请用户补充截图。页面控件可独立操作，应对照截图并在副本中验证关键交互。保存会话预览不会改变宿主原页。用户明确要求长期替换时，使用宿主提供的保存与启用能力，核对目标页效果并告知关闭入口。
 
+在原生插槽上叠加玻璃时，给面板或单个 `button` 加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。保持背景透明，按设计指定圆角。未标记的页面保持原样。
+
+iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按钮组支持系统按压反馈，面板保留网页手势。早期系统使用模糊材质，无原生插槽时使用 CSS 模糊。离屏截图以半透明底色近似原生材质。
+
 需要跟手拖动的底部面板时，页面可以直接声明下面的元素。
 
 ```html
@@ -276,6 +280,8 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 接收命令使用 `slotCommand`（slot、binding、command、args、callID）。SDK 验证当前文档、会话、绑定和能力声明；
 宿主独立展示保存页时可以复用 `AppAgentWorkspaceSlotBridge.script`。
 带原生插槽时，`AppAgentWorkspaceTouchBridge.script` 提供同一套穿透调度。滚动或拖动页内面板时，网页暂时接住新触摸，停稳后恢复自动穿透。 自动模式将 SDK 面板及把手视为完整交互区域，吸附动画结束或取消后再按最终几何恢复穿透。
+
+预览与保存页共用 `AppAgentWorkspaceGlassWebView` 和触摸脚本。渲染器传入 `hasSlot` 生成样式，核对文档和激活状态后将 `glass` 消息交给 `updateGlass(_:epoch:)`，触摸布局失效时调用 `resetGlass()`。每页最多处理前 8 个标记，每组最多 8 个可见按钮。松手时重新验证布局版本与命中元素，再触发原按钮的点击。
 
 布局分别提供系统安全区与实际遮挡。读取 `window.appAgent.workspace.layout` 或监听 `appagent:layout`。
 首个布局前为 null。快照包含 version、active、hasSlot、epoch、width、height、insets、inputMode 和 overlays。

@@ -289,6 +289,7 @@ enum AppAgentWorkspaceBridgeScript {
 // Workspace 和宿主保存页共用触摸穿透。渲染器提供 layout、post 和 announceLayout。
 public enum AppAgentWorkspaceTouchBridge {
     public static let script = """
+            \(AppAgentWorkspaceGlassBridge.script)
             let revision = 0;
             let motions = 0;
             let manual = false;
@@ -389,7 +390,7 @@ public enum AppAgentWorkspaceTouchBridge {
                     return false;
                 }
                 if ((typeof isWorkspaceSheetTouchTarget === "function" && isWorkspaceSheetTouchTarget(element))
-                    || contentTags.test(element.tagName.toUpperCase())) {
+                    || element.hasAttribute("data-appagent-glass") || contentTags.test(element.tagName.toUpperCase())) {
                     return true;
                 }
                 if (!transparentColor(style.backgroundColor) || style.backgroundImage !== "none"
@@ -506,6 +507,7 @@ public enum AppAgentWorkspaceTouchBridge {
                 });
             }
             function touchContentChanged() {
+                glassLayout.schedule();
                 if (!touchMonitoring || manual) {
                     return;
                 }
@@ -552,12 +554,14 @@ public enum AppAgentWorkspaceTouchBridge {
                 }
             }
             function touchScrolled() {
+                glassLayout.schedule();
                 if (!manual) {
                     revokeTouchRegions();
                     deferTouchMeasurementForScroll();
                 }
             }
             function touchViewportChanged() {
+                glassLayout.schedule();
                 revokeTouchRegions();
                 if (manual && !viewportLayoutFrame) {
                     viewportLayoutFrame = requestAnimationFrame(() => {
@@ -602,6 +606,7 @@ public enum AppAgentWorkspaceTouchBridge {
                         });
                         touchSizeObserver.observe(document.documentElement);
                     } else {
+                        glassLayout.clear();
                         touchContentObserver.disconnect();
                         touchSizeObserver.disconnect();
                         cancelAnimationFrame(touchMeasureFrame);
@@ -613,6 +618,7 @@ public enum AppAgentWorkspaceTouchBridge {
                         motions = 0;
                     }
                 }
+                glassLayout.schedule();
                 if (geometryChanged && enabled) {
                     touchRegionsRevoked = false;
                     revokeTouchRegions();
