@@ -10,6 +10,12 @@ struct AppAgentWorkspaceProgress: Equatable {
 
     init(stage: AIAgentRunStage, text: String, toolTitle: String?,
          request: SessionRunActivity.RequestProgress? = nil) {
+        if stage == .streaming, request?.phase == .backoff, let action = request?.actionTitle {
+            isGenerating = false
+            detail = ""
+            title = action + "…"
+            return
+        }
         isGenerating = stage == .streaming
         detail = isGenerating ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : ""
         switch stage {

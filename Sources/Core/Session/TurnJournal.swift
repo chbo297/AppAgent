@@ -164,14 +164,16 @@ final class TurnJournal: @unchecked Sendable {
         persist(session, false)
     }
 
-    /// 给用户的过程说明：事件流里实时展示，同时记进本轮记录，重建界面后仍在。
-    func notice(_ text: String) {
+    /// 临时状态只发事件，进度由当前请求驱动，避免恢复后重放。
+    func notice(_ text: String, transient: Bool = false) {
         guard let session, let turnID, isActive() else {
             return
         }
-        session.appendTurnNotice(turnID: turnID, text: text, runID: runID)
-        persist(session, false)
-        session.uiState.notifyChange(SessionUIState.runActivityKey)
+        if !transient {
+            session.appendTurnNotice(turnID: turnID, text: text, runID: runID)
+            persist(session, false)
+            session.uiState.notifyChange(SessionUIState.runActivityKey)
+        }
         continuation.yield(.notice(text))
     }
 

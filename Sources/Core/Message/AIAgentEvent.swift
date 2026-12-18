@@ -26,7 +26,7 @@ public enum AIAgentEvent: Sendable {
     /// Token usage update.
     case usage(inputTokens: Int, outputTokens: Int)
     /// 执行过程中给用户看的一句说明（如「会话已压缩」「回复达到输出上限，正在继续」）。
-    /// 同时记在本轮 `AIAgentTurnRecord.notices`，重建界面后仍可见；不进消息历史。
+    /// 请求重试只在当下显示，其他说明保存在本轮 `AIAgentTurnRecord.notices`，均不进消息历史。
     case notice(String)
 }
 
