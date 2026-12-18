@@ -9,7 +9,7 @@ import XCTest
 final class StreamInterruptionTests: XCTestCase {
 
     func testNetworkRetryExhaustionAndRecoveryShareOneTerminal() async throws {
-        for failures in [1, 7] {
+        for failures in [1, 2, 7] {
             let provider = failures == 1
                 ? NetworkFailureProvider(failures: failures, error: URLError(.networkConnectionLost))
                 : NetworkFailureProvider(failures: failures)
@@ -43,11 +43,12 @@ final class StreamInterruptionTests: XCTestCase {
                 }
             }
             XCTAssertEqual(terminals, 1)
-            XCTAssertEqual(provider.attempts, failures == 1 ? 2 : 7)
+            XCTAssertEqual(provider.attempts, min(failures + 1, 7))
             XCTAssertEqual(fallback.attempts, 0, "连接故障即使有半截正文也不探测其他模型")
             let record = try XCTUnwrap(session.turnRecord(turnID: 1))
             XCTAssertEqual(record.roundCount, 1)
-            if failures == 1 {
+            XCTAssertTrue(record.notices?.isEmpty ?? true)
+            if failures < 7 {
                 XCTAssertNil(finalError)
                 XCTAssertNil(session.uiState.lastError)
                 XCTAssertNil(record.failureMessage)
@@ -329,7 +330,7 @@ final class StreamInterruptionTests: XCTestCase {
             XCTAssertEqual(terminals, 1)
             XCTAssertEqual(provider.attempts, 2)
             XCTAssertEqual(record.roundCount, 1)
-            XCTAssertEqual(record.notices?.count, 1)
+            XCTAssertTrue(record.notices?.isEmpty ?? true)
             let failures = AppAgentDebugLog.shared.failures().filter {
                 $0.sessionId == session.id && $0.kind == .failure
             }

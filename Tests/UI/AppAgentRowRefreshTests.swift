@@ -506,6 +506,29 @@ final class AppAgentRowRefreshTests: XCTestCase {
         XCTAssertEqual(view.detailScrollView.contentOffset.y, maximum, accuracy: 0.5)
     }
 
+    func testIncomingActivityRespectsReadingPositionUntilPinnedAgain() {
+        let view = AppAgentActivityView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
+        var timeline = AppAgentActivityTimeline()
+        timeline.setStage(.streaming)
+        let text = String(repeating: "正在处理数据，继续分析。\n", count: 20)
+        timeline.appendThinking(text)
+        view.configure(with: timeline, expanded: true)
+        view.layoutIfNeeded()
+        let bottom = view.detailScrollView.bo_maximumContentOffsetY
+        XCTAssertGreaterThan(bottom, 0)
+        let reading = AppAgentActivityDetailPosition(offsetY: bottom / 2, isPinnedToBottom: false)
+        for _ in 0..<3 {
+            timeline.appendThinking(text)
+            view.configure(with: timeline, expanded: true, detailPosition: reading)
+            view.layoutIfNeeded()
+            XCTAssertEqual(view.detailScrollView.contentOffset.y, reading.offsetY, accuracy: 0.5)
+        }
+        view.configure(with: timeline, expanded: true, detailPosition: .pinnedToBottom)
+        view.layoutIfNeeded()
+        XCTAssertGreaterThan(view.detailScrollView.contentOffset.y, bottom)
+        XCTAssertEqual(view.detailScrollView.contentOffset.y, view.detailScrollView.bo_maximumContentOffsetY, accuracy: 0.5)
+    }
+
     private func completedReply() -> ChatMessage {
         completedReply(turnID: nil)
     }

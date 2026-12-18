@@ -29,7 +29,7 @@ extension SessionRunActivity.RequestProgress {
         case .receiving:
             action = "等待模型内容"
         case .arguments:
-            action = "生成工具参数"
+            return "生成工具参数"
         case .backoff:
             return "准备第 \(retry + 1) 次重试"
         }
@@ -366,16 +366,16 @@ public struct AppAgentActivityTimeline: Equatable {
     public func headerTitle(now: Date = Date()) -> String {
         if isRunning {
             let round = "第 \(max(1, roundCount)) 轮 · "
+            if stage == .requesting || stage == .streaming,
+               let progress = requestProgress, progress.phase == .backoff, let action = progress.actionTitle {
+                return round + action + "…"
+            }
             switch stage {
             case .preparing:
                 return round + "准备请求…"
             case .requesting:
                 let elapsed = max(0, Int(now.timeIntervalSince(requestStartedAt ?? startedAt)))
                 if let requestProgress, let action = requestProgress.actionTitle {
-                    // The elapsed time belongs to the previous attempt, not the upcoming retry.
-                    if requestProgress.phase == .backoff {
-                        return round + action + "…"
-                    }
                     if elapsed >= 30 && (requestProgress.phase == .sent || requestProgress.phase == .receiving) {
                         return round + action + " · 已等 \(elapsed) 秒"
                     }

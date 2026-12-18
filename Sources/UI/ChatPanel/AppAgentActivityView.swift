@@ -285,14 +285,19 @@ final class AppAgentActivityView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         detailScrollView.layoutIfNeeded()
-        guard !detailScrollView.isHidden else { return }
+        guard !detailScrollView.isHidden, !detailScrollView.isTracking,
+              !detailScrollView.isDragging, !detailScrollView.isDecelerating else {
+            return
+        }
         let maximum = detailScrollView.bo_maximumContentOffsetY
         // 贴底态跟随明细追加；否则夹取存下来的位置 —— 存的值可能比当前最大 offset 大
         // （明细收缩过），读的时候夹一次就够，不必回写。
         let targetY = detailPosition.isPinnedToBottom
             ? maximum
             : min(maximum, max(0, detailPosition.offsetY))
-        detailScrollView.bo_setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        if abs(detailScrollView.contentOffset.y - targetY) > 0.5 {
+            detailScrollView.bo_setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        }
     }
 
     private func attributedRow(_ item: AppAgentActivityItem, showsMissingResult: Bool) -> NSAttributedString {

@@ -105,8 +105,9 @@ final class AppAgentActivityTimelineTests: XCTestCase {
             var timeline = AppAgentActivityTimeline(startedAt: start)
             timeline.setStage(.requesting)
             timeline.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: runtime))
+            let action = phase == .arguments ? title : "重试 1 · " + title
             XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(5)),
-                           "第 1 轮 · 重试 1 · " + title + " · 5 秒")
+                           "第 1 轮 · " + action + " · 5 秒")
             if phase == .receiving || phase == .sent {
                 XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(65)),
                                "第 1 轮 · 重试 1 · " + title + " · 已等 65 秒")
@@ -114,7 +115,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
             XCTAssertEqual(timeline.stage, .requesting)
             let workspace = AppAgentWorkspaceProgress(stage: .requesting, text: "", toolTitle: nil,
                                                       request: runtime.requestProgress)
-            XCTAssertEqual(workspace.title, "重试 1 · " + title + "…")
+            XCTAssertEqual(workspace.title, action + "…")
             timeline.setStage(.streaming)
             XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 正在输出…")
         }
@@ -124,6 +125,29 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         timeline.setStage(.requesting)
         timeline.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: waiting))
         XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(47)), "第 1 轮 · 准备第 2 次重试…")
+        timeline.setStage(.streaming)
+        XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 准备第 2 次重试…")
+        let workspace = AppAgentWorkspaceProgress(stage: .streaming, text: "半截", toolTitle: nil,
+                                                  request: waiting.requestProgress)
+        XCTAssertEqual(workspace.title, "准备第 2 次重试…")
+        XCTAssertTrue(workspace.detail.isEmpty)
+    }
+
+    func testRecoveredRequestsDoNotAppendOrCloseThinkingOnReload() {
+        var record = AIAgentTurnRecord(turnID: 1, startedAt: Date(), stage: .streaming,
+                                       roundCount: 15, notices: [
+                                           "第 13 轮 · 45 秒未收到模型内容，重试 1/2",
+                                           "第 13 轮 · 模型请求中断，重试 2/2"
+                                       ])
+        var timeline = AppAgentActivityTimeline()
+        timeline.appendThinking("继续处理")
+        ChatMessageAssembler.apply(record, to: &timeline)
+        XCTAssertEqual(timeline.items.last?.state, .running)
+        XCTAssertEqual(timeline.noticeCount, 0)
+        record.notices?.append("对话超出模型长度上限，已自动压缩较早的内容后重试")
+        ChatMessageAssembler.apply(record, to: &timeline)
+        ChatMessageAssembler.apply(record, to: &timeline)
+        XCTAssertEqual(timeline.noticeCount, 1)
     }
 
     func testRetryHistoryDoesNotReplaceLiveProgress() {
@@ -143,7 +167,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         rebuilt.appendThinking("分析")
         ChatMessageAssembler.apply(record, to: &rebuilt)
         XCTAssertEqual(rebuilt.headerTitle(), "第 13 轮 · 思考中…")
-        XCTAssertEqual(rebuilt.noticeCount, 1)
+        XCTAssertEqual(rebuilt.noticeCount, 0)
     }
 
     /// 摘要取最新一段思考的最后一行；没有思考时退化成工具名序列。

@@ -178,6 +178,13 @@ public enum ChatMessageAssembler {
         timeline.wasCancelled = record.outcome == .cancelled
         timeline.setStage(record.stage)
         for (index, text) in (record.notices ?? []).enumerated() {
+            // 旧会话把请求重试存成了永久通知，重建时不要让它盖住最新步骤。
+            if text.contains("重试"), text.range(
+                of: #"^(第 [0-9]+ 轮 · .+，重试 [0-9]+/[0-9]+|(尚未连上模型服务|模型请求中断)，正在重试（[0-9]+/[0-9]+）)$"#,
+                options: .regularExpression
+            ) != nil {
+                continue
+            }
             timeline.appendNotice(text, index: index)
         }
         if let failedStage = record.failedStage {

@@ -1249,7 +1249,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     if classified.isTransportFailure {
                         retryingTransport = true
                         let reason = stallReason ?? (connecting ? "尚未连上模型服务" : "模型请求中断")
-                        journal.notice("第 \(round) 轮 · \(reason)，重试 \(state.retryCount)/\(retryLimit)")
+                        journal.notice("第 \(round) 轮 · \(reason)，重试 \(state.retryCount)/\(retryLimit)", transient: true)
                     }
                     uiState.advanceRequest(.backoff, requestID: requestID)
                     do {
