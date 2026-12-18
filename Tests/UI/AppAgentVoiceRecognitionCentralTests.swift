@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import AVFoundation
 import XCTest
 @testable import AppAgent
 
@@ -54,6 +55,76 @@ final class AppAgentVoiceRecognitionCentralTests: XCTestCase {
 
         configured = true
         XCTAssertTrue(central.activeRecognizer === stub)
+    }
+}
+
+final class RecordingAudioSessionTests: XCTestCase {
+    private final class Audio: VoiceAudioSession {
+        var category = AVAudioSession.Category.playback
+        var mode = AVAudioSession.Mode.spokenAudio
+        var categoryOptions: AVAudioSession.CategoryOptions = [.mixWithOthers]
+        var allowHapticsAndSystemSoundsDuringRecording = false
+        var activations: [Bool] = []
+        var failActivation = false
+
+        func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                         options: AVAudioSession.CategoryOptions) {
+            self.category = category
+            self.mode = mode
+            categoryOptions = options
+            if options.contains(.duckOthers) {
+                categoryOptions.insert(.mixWithOthers)
+            }
+        }
+
+        func setAllowHapticsAndSystemSoundsDuringRecording(_ value: Bool) {
+            allowHapticsAndSystemSoundsDuringRecording = value
+        }
+
+        func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
+            activations.append(active)
+            if active && failActivation {
+                throw CocoaError(.userCancelled)
+            }
+        }
+    }
+
+    func testPlaybackSkipsPrewarmButExplicitRecordingRestoresHost() throws {
+        for category in [AVAudioSession.Category.playback, .playAndRecord, .multiRoute] {
+            XCTAssertFalse(RecordingAudioSession.canPrewarm(category: category))
+        }
+        XCTAssertTrue(RecordingAudioSession.canPrewarm(category: .soloAmbient))
+        let audio = Audio()
+        var recording = try RecordingAudioSession(audio)
+        try recording.activate()
+        XCTAssertEqual(audio.category, .record)
+        try recording.restore()
+        XCTAssertEqual(audio.activations, [true, false])
+        XCTAssertEqual(audio.category, .playback)
+        XCTAssertEqual(audio.mode, .spokenAudio)
+        XCTAssertEqual(audio.categoryOptions, [.mixWithOthers])
+        XCTAssertFalse(audio.allowHapticsAndSystemSoundsDuringRecording)
+    }
+
+    func testFailedActivationRestoresWithoutDeactivatingHost() throws {
+        let audio = Audio()
+        audio.failActivation = true
+        var recording = try RecordingAudioSession(audio)
+        XCTAssertThrowsError(try recording.activate())
+        try recording.restore()
+        XCTAssertEqual(audio.activations, [true])
+        XCTAssertEqual(audio.category, .playback)
+    }
+
+    func testHostReconfigurationTakesPrecedence() throws {
+        let audio = Audio()
+        var recording = try RecordingAudioSession(audio)
+        try recording.activate()
+        audio.setCategory(.playAndRecord, mode: .voiceChat, options: [])
+        try recording.restore()
+        XCTAssertEqual(audio.activations, [true])
+        XCTAssertEqual(audio.category, .playAndRecord)
+        XCTAssertEqual(audio.mode, .voiceChat)
     }
 }
 #endif

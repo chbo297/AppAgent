@@ -125,6 +125,87 @@ extension AppAgentVoiceRecognitionProviding {
     }
 }
 
+// AVAudioSession 与宿主共享，录音只负责撤销自己仍持有的配置。
+protocol VoiceAudioSession: AnyObject {
+    var category: AVAudioSession.Category {
+        get
+    }
+    var mode: AVAudioSession.Mode {
+        get
+    }
+    var categoryOptions: AVAudioSession.CategoryOptions {
+        get
+    }
+    var allowHapticsAndSystemSoundsDuringRecording: Bool {
+        get
+    }
+
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                     options: AVAudioSession.CategoryOptions) throws
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ value: Bool) throws
+    func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
+}
+
+extension AVAudioSession: VoiceAudioSession {
+}
+
+struct RecordingAudioSession {
+    private let session: any VoiceAudioSession
+    private let previous: Configuration
+    private let applied: Configuration
+    private var activated = false
+
+    private struct Configuration: Equatable {
+        let category: AVAudioSession.Category
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+        let haptics: Bool
+
+        init(_ session: any VoiceAudioSession) {
+            category = session.category
+            mode = session.mode
+            options = session.categoryOptions
+            haptics = session.allowHapticsAndSystemSoundsDuringRecording
+        }
+    }
+
+    static func canPrewarm(category: AVAudioSession.Category) -> Bool {
+        // isOtherAudioPlaying 看不到同一进程的播报。只跳过预热，长按仍可录音。
+        ![.playback, .playAndRecord, .multiRoute].contains(category)
+    }
+
+    init(_ session: any VoiceAudioSession) throws {
+        self.session = session
+        previous = Configuration(session)
+        try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+
+        // 系统可能补全类别选项，以实际配置判断宿主是否已接管。
+        applied = Configuration(session)
+    }
+
+    mutating func activate() throws {
+        try session.setActive(true, options: [])
+        activated = true
+    }
+
+    func restore() throws {
+        guard Configuration(session) == applied else {
+            return
+        }
+        if activated {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            guard Configuration(session) == applied else {
+                return
+            }
+        }
+        if previous.haptics != applied.haptics {
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(previous.haptics)
+        }
+        try session.setCategory(previous.category, mode: previous.mode, options: previous.options)
+    }
+}
+
 // Mutable recognition state is isolated to `audioQueue`.
 public final class AppAgentVoiceRecognitionManager: NSObject, @unchecked Sendable, AppAgentVoiceRecognitionProviding {
     public static let shared = AppAgentVoiceRecognitionManager()
@@ -223,16 +304,15 @@ public final class AppAgentVoiceRecognitionManager: NSObject, @unchecked Sendabl
     private var finalText = ""
     private var partialText = ""
     private var activeSessionUsesDebugAudioBypass = false
+    private var recordingSession: RecordingAudioSession?
 
-    /// 是否允许「预热」：系统语音识别 + 麦克风权限都已授权、且当前没有其他音频在播放。
-    /// 预热会激活 `.record` 会话并 duck 其他音频，所以有其他音频在放（或系统要求次要音频静音）时不预热。
     public var canPrewarmNow: Bool {
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return false }
         let session = AVAudioSession.sharedInstance()
-        guard session.recordPermission == .granted else { return false }
-        if session.isOtherAudioPlaying { return false }
-        if session.secondaryAudioShouldBeSilencedHint { return false }
-        return true
+        return SFSpeechRecognizer.authorizationStatus() == .authorized
+            && session.recordPermission == .granted
+            && !session.isOtherAudioPlaying
+            && !session.secondaryAudioShouldBeSilencedHint
+            && RecordingAudioSession.canPrewarm(category: session.category)
     }
 
     /// 当前是否已进入录音/识别阶段。跨线程读取，用 `configLock` 保护。
@@ -469,15 +549,8 @@ public final class AppAgentVoiceRecognitionManager: NSObject, @unchecked Sendabl
         log("speech recognizer ready locale=\(speechRecognizer.locale.identifier) session=\(shortSessionID(sessionID))")
 
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: [.duckOthers])
-            do {
-                try audioSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
-                log("audio session allows haptics and system sounds during recording session=\(shortSessionID(sessionID))")
-            } catch {
-                log("allow haptics during recording failed error=\(error.localizedDescription) session=\(shortSessionID(sessionID))")
-            }
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+            recordingSession = try RecordingAudioSession(AVAudioSession.sharedInstance())
+            try recordingSession?.activate()
             log("audio session active session=\(shortSessionID(sessionID))")
         } catch {
             log("audio session unavailable error=\(error.localizedDescription) session=\(shortSessionID(sessionID))")
@@ -704,7 +777,12 @@ public final class AppAgentVoiceRecognitionManager: NSObject, @unchecked Sendabl
         audioEngine = nil
         recognizer = nil
 
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try recordingSession?.restore()
+        } catch {
+            log("restore audio session failed error=\(error.localizedDescription)")
+        }
+        recordingSession = nil
         activeSessionUsesDebugAudioBypass = false
         // 只清音量镜像。节流计数随 tap 闭包一起释放，不需要（也不该）在这里跨隔离域去写。
         setAudioLevel(0)

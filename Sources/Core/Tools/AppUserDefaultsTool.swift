@@ -13,21 +13,13 @@ import Foundation
 // are immutable. Foundation does not annotate UserDefaults as Sendable on every SDK.
 public struct AppUserDefaultsTool: ToolProtocol, @unchecked Sendable {
     public let name = "app_user_defaults"
-    public let description = """
-        Read and modify the host app's UserDefaults. Default scope 'host' excludes SDK \
-        namespaces; 'appagent' selects SDK keys only, and 'all' selects both. \
-        Non-host scopes require explicit inspection approval. Choose an 'op':
-        - 'read': read the value for 'key'.
-        - 'write': set 'key' to 'value' (string/number/bool/array/object).
-        - 'remove': delete 'key'.
-        - 'list': list stored keys (optional 'prefix' filter).
-        """
+    public let description = "Inspect or change app preferences in UserDefaults."
     public let parameters = Tool.Schema(
         properties: [
-            "op": .string(description: "Operation.", enumValues: ["read", "write", "remove", "list"]),
-            "key": .string(description: "Defaults key. Required for read/write/remove."),
-            "value": .string(description: "Value to store for 'write'. JSON is parsed when possible, else stored as a string."),
-            "prefix": .string(description: "Optional key prefix filter for 'list'."),
+            "op": .string(enumValues: ["read", "write", "remove", "list"]),
+            "key": .string(description: "Required except for list."),
+            "value": .string(description: "For write, pass text or JSON as a string."),
+            "prefix": .string(description: "Filter list by key prefix."),
             "scope": HostInspectionScope.parameter
         ],
         required: ["op"]

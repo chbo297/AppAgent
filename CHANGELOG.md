@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 精简 `app_user_defaults` 和 `web_fetch` 的工具说明，下载大文件的处理提示只在响应截断时提供。（Codex）
+
+- 宿主使用播放类音频会话时跳过语音预热，长按仍可录音。结束时仅恢复仍由录音占用的配置。（IDEV、Codex）
+
 - 热修复和运行时检查统一校验内存管理调用，支持直接调用 `new`、`copy`、`mutableCopy` 并接管返回对象。（IDEV、Codex）
 
 - 精简文件、会话、截图、原生界面和工作区参数说明。会话读取统一展示 offset 和 limit，保留旧调用的分页语义。
