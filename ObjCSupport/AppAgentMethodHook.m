@@ -191,6 +191,13 @@ static NSString *UnboxNumber(id value, char code, void *out) {
     return nil;
 }
 
+static BOOL IsKVCRead(NSString *selector) {
+    return [selector isEqualToString:@"valueForKey:"] || [selector isEqualToString:@"valueForKeyPath:"]
+        || [selector isEqualToString:@"dictionaryWithValuesForKeys:"];
+}
+
+static BOOL RestrictedSelectorArgument(NSString *selector);
+
 /// 按类型编码把 value 写进 out；返回失败原因，成功返回 nil。对象只写指针，保活由调用方负责。
 static NSString *UnboxValue(id value, const char *type, void *out) {
     BOOL isNull = value == nil || value == [NSNull null];
@@ -237,6 +244,11 @@ static id ArgumentAt(NSInvocation *invocation, NSUInteger index) {
 
 static BOOL SetArgumentAt(NSInvocation *invocation, NSUInteger index, id value, NSError **error) {
     const char *type = SkipQualifiers([invocation.methodSignature getArgumentTypeAtIndex:index]);
+
+    // 转交 SEL 时无法校验后续实参或接管返回值。普通调用和 hook 改参共用此处。
+    if (*type == ':' && [value isKindOfClass:NSString.class] && RestrictedSelectorArgument(value)) {
+        return HookFail(error, [NSString stringWithFormat:@"%@ cannot be passed as a selector argument", value]);
+    }
     NSMutableData *buffer = [NSMutableData dataWithLength:MAX(TypeSize(type), sizeof(void *))];
     NSString *failure = UnboxValue(value, type, buffer.mutableBytes);
     if (failure) {
@@ -351,6 +363,13 @@ static void InvokeOriginal(NSInvocation *invocation, SEL alias) {
     if (index >= count) {
         return HookFail(error, [NSString stringWithFormat:@"argument index %lu out of range (method takes %lu)",
                                 (unsigned long)index, (unsigned long)count]);
+    }
+    NSString *selector = NSStringFromSelector(_invocation.selector);
+    if (index == 0 && IsKVCRead(selector)) {
+        NSString *reason = [AppAgentMethodHook invocationRejectionForSelector:selector firstArgument:value];
+        if (reason) {
+            return HookFail(error, reason);
+        }
     }
     return SetArgumentAt(_invocation, index + 2, value, error);
 }
@@ -599,6 +618,10 @@ static BOOL ManagesMemory(NSString *selector) {
     return [selectors containsObject:selector];
 }
 
+static BOOL RestrictedSelectorArgument(NSString *selector) {
+    return ManagesMemory(selector) || InOwnershipFamily(selector) || IsKVCRead(selector);
+}
+
 static NSString *HookRejection(NSString *selector) {
     static NSSet<NSString *> *reserved;
     static dispatch_once_t once;
@@ -787,14 +810,31 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
     if ([family isEqualToString:@"alloc"] || [family isEqualToString:@"init"]) {
         return [NSString stringWithFormat:@"%@ is in the %@ family and cannot be called; use newObject", selector, family];
     }
-    if (([selector isEqualToString:@"valueForKey:"] || [selector isEqualToString:@"valueForKeyPath:"])
-        && [firstArgument isKindOfClass:NSString.class]) {
-        // KVC calls a method named like the key, so each key is checked as a selector.
-        for (NSString *key in [firstArgument componentsSeparatedByString:@"."]) {
-            NSString *keyRejection = [self invocationRejectionForSelector:key firstArgument:nil];
-            if (keyRejection) {
-                return [NSString stringWithFormat:@"key %@", keyRejection];
-            }
+    if (!firstArgument || !IsKVCRead(selector)) {
+        return nil;
+    }
+
+    // KVC 可能按键名调用方法。先检查整批键，避免前面的 getter 已经执行。
+    NSArray *keys;
+    if ([selector isEqualToString:@"dictionaryWithValuesForKeys:"]) {
+        if (![firstArgument isKindOfClass:NSArray.class]) {
+            return @"dictionaryWithValuesForKeys: expects an array of keys";
+        }
+        keys = firstArgument;
+    } else {
+        if (![firstArgument isKindOfClass:NSString.class]) {
+            return @"KVC expects a string key";
+        }
+        keys = [selector isEqualToString:@"valueForKeyPath:"]
+            ? [firstArgument componentsSeparatedByString:@"."] : @[firstArgument];
+    }
+    for (id key in keys) {
+        if (![key isKindOfClass:NSString.class]) {
+            return @"KVC expects a string key";
+        }
+        NSString *reason = [self invocationRejectionForSelector:key firstArgument:nil];
+        if (reason) {
+            return [NSString stringWithFormat:@"key %@", reason];
         }
     }
     return nil;
@@ -841,15 +881,6 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
         if (required && ![arguments.firstObject isKindOfClass:required]) {
             HookFail(error, [NSString stringWithFormat:@"%@ expects %@, got %@. Pass the object returned by callClass or newObject.",
                              selector, NSStringFromClass(required), NSStringFromClass(object_getClass(arguments.firstObject))]);
-            return nil;
-        }
-    }
-    for (NSUInteger index = 0; index < expected; index++) {
-        id value = arguments[index];
-        // Forwarders such as performSelector: and target-action can call a selector later, outside this check.
-        if (*SkipQualifiers([signature getArgumentTypeAtIndex:index + 2]) == ':' && [value isKindOfClass:NSString.class]
-            && (ManagesMemory(value) || InOwnershipFamily(value))) {
-            HookFail(error, [NSString stringWithFormat:@"%@ cannot be passed as a selector argument", value]);
             return nil;
         }
     }

@@ -73,7 +73,7 @@ typedef void (^AppAgentMethodHookHandler)(AppAgentHookInvocation *invocation);
     NS_SWIFT_NAME(returnsRetained(selector:));
 
 /// 反射调用：`target` 是对象或 Class（调类方法）。参数按方法签名拆箱；返回装箱后的值（void / nil 为 NSNull）。
-/// 选择子和 KVC 键名共用反射检查。SEL 参数不能是内存管理方法或 alloc / new / copy / mutableCopy / init 家族；
+/// KVC 单键、路径和批量读取均先检查键名。SEL 参数禁止转交 KVC 读取、内存管理和所有权家族方法。
 /// new / copy / mutableCopy 家族的返回值由这里接管所有权。
 + (nullable id)invokeTarget:(id)target
                    selector:(NSString *)selector
