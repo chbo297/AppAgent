@@ -896,6 +896,12 @@ public final class AISession: @unchecked Sendable {
             var next: [String: any ToolProtocol] = [:]
             next.reserveCapacity(tools.count)
             for tool in tools {
+
+                // app_ui 复用原 provider，但可用参数随本次调试工具清单变化。
+                if (tool as? RuntimeInspectTool)?.facet == .ui {
+                    next[tool.name] = tool
+                    continue
+                }
                 #if canImport(UIKit)
                 if tool is AppAgentWorkspaceTool {
                     next[tool.name] = tool

@@ -68,6 +68,12 @@ public protocol RuntimeInspectProvider: Sendable {
                              argumentCount: Int, context: HostInspectionContext) async -> String?
 }
 
+/// Supports structured verification of a single temporary change. Other providers
+/// keep their text receipts and always return control to the model.
+public protocol ViewPropertyReceiptProvider: RuntimeInspectProvider {
+    func writeViewProperty(path: String, key: String, value: String, context: HostInspectionContext) async -> Tool.Output
+}
+
 public extension RuntimeInspectProvider {
     /// 默认不支持 KVC 写，需具体 provider 覆盖实现。
     func setPropertyValue(keyPath: String, value: String, ofClass className: String?, context: HostInspectionContext) async -> String {

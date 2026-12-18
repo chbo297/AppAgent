@@ -246,8 +246,8 @@ public actor ToolCentral {
             for name in groups.keys.sorted() {
                 lines.append("- \(name): \(groups[name] ?? "")")
             }
-            lines.append("Call `\(LoadToolsTool.toolName)` with the group name before using these; "
-                         + "they stay available for the rest of this conversation.")
+            lines.append("Call `\(LoadToolsTool.toolName)` with the group name. "
+                         + "Use new tools and parameters only after they appear in the next request.")
         }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }

@@ -283,14 +283,61 @@ final class RuntimeInspectViewTests: XCTestCase {
         XCTAssertTrue(stale.hasPrefix("没有"), stale)
     }
 
+    func testCurrentViewReadbackAndReview() {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+        let label = UILabel(frame: CGRect(x: 20, y: 20, width: 100, height: 40))
+        label.text = "Before"
+        root.addSubview(label)
+
+        func write(_ property: ViewPropertyReadback, _ value: String, path: String = "0") -> Tool.Output {
+            DefaultRuntimeInspectProvider.writeAndVerify(path: path, property: property, value: value,
+                                                        context: .init(), root: root)
+        }
+
+        guard case .json(.object(let text)) = write(.text, "After") else {
+            return XCTFail("Expected a text receipt")
+        }
+        XCTAssertEqual(label.text, "After")
+        XCTAssertEqual(text["previous"], .string("Before"))
+        XCTAssertEqual(text["readback"], .string("After"))
+        XCTAssertEqual(text["needsReview"], .bool(false))
+        guard case .error = write(.hidden, "typo") else {
+            return XCTFail("Invalid input must not change the view")
+        }
+        XCTAssertFalse(label.isHidden)
+        guard case .json(.object(let hidden)) = write(.hidden, "YES") else {
+            return XCTFail("Expected a visibility receipt")
+        }
+        XCTAssertTrue(label.isHidden)
+        XCTAssertEqual(hidden["previous"], .string("false"))
+        XCTAssertEqual(hidden["readback"], .string("true"))
+        XCTAssertEqual(hidden["needsReview"], .bool(false))
+        guard case .json(.object(let invisible)) = write(.text, "Off screen") else {
+            return XCTFail("Expected a receipt")
+        }
+        XCTAssertEqual(invisible["needsReview"], .bool(true))
+        guard case .error = write(.text, "Moved", path: "1") else {
+            return XCTFail("Never confirm a lost target")
+        }
+        XCTAssertEqual(label.text, "Off screen")
+        let button = UIButton(frame: label.frame)
+        button.setTitle("Selected", for: .selected)
+        button.isSelected = true
+        root.addSubview(button)
+        guard case .json(.object(let inactiveTitle)) = write(.text, "Normal", path: "1") else {
+            return XCTFail("Expected a state-specific receipt")
+        }
+        XCTAssertEqual(inactiveTitle["needsReview"], .bool(true))
+    }
+
     func testValueParsers() {
         XCTAssertEqual(DefaultRuntimeInspectProvider.parseRect("10, 20,30,40"), CGRect(x: 10, y: 20, width: 30, height: 40))
         XCTAssertNil(DefaultRuntimeInspectProvider.parseRect("10,20,30"))
         XCTAssertEqual(DefaultRuntimeInspectProvider.parsePoint("5,6"), CGPoint(x: 5, y: 6))
         XCTAssertNil(DefaultRuntimeInspectProvider.parsePoint("5"))
-        XCTAssertTrue(DefaultRuntimeInspectProvider.parseBool("YES"))
-        XCTAssertTrue(DefaultRuntimeInspectProvider.parseBool("1"))
-        XCTAssertFalse(DefaultRuntimeInspectProvider.parseBool("no"))
+        XCTAssertEqual(DefaultRuntimeInspectProvider.parseBool("YES"), true)
+        XCTAssertEqual(DefaultRuntimeInspectProvider.parseBool("1"), true)
+        XCTAssertEqual(DefaultRuntimeInspectProvider.parseBool("no"), false)
 
         let red = DefaultRuntimeInspectProvider.parseColor("#FF0000")
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

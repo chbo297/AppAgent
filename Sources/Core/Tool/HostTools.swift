@@ -118,6 +118,10 @@ struct HostTool: ToolProtocol {
         base.directCompletion
     }
 
+    func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        base.inspectionRole(for: arguments)
+    }
+
     var completionAfterResult: Tool.FollowUpHandler? {
         base.completionAfterResult
     }

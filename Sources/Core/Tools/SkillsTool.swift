@@ -65,6 +65,10 @@ public struct SkillTool: ToolProtocol {
         }
     }
 
+    public func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        arguments["op"] == .string("load") ? .setup : .none
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         guard let manager = resolvedManager(in: session) else {
             return .error("No skills manager is available for this session.")

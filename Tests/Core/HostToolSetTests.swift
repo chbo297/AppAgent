@@ -229,6 +229,119 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertFalse(promptText(disabled).contains(rules))
     }
 
+    func testClassParameterFollowsRuntimeInEachRequest() async throws {
+        let central = ToolCentral()
+        let provider = StubRuntimeProvider()
+        await central.registerDeferredGroup(ToolGroups.debug, summary: "debugging")
+        await central.register(LoadToolsTool())
+        await central.register(RuntimeInspectTool.ui(provider: provider))
+        await central.register(RuntimeInspectTool(provider: provider))
+        let agent = makeIsolatedAgent(
+            profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+            toolCentral: central
+        )
+        let session = await agent.createSession()
+
+        func nextRequest() async throws -> any ToolProtocol {
+            let tools = await session.executor.availableTools(session: session)
+            session.syncInstalledTools(tools)
+            let offered = try XCTUnwrap(tools.first {
+                $0.name == RuntimeInspectTool.uiToolName
+            })
+            let installed = try XCTUnwrap(session.tool(named: offered.name))
+            XCTAssertEqual(Set(offered.modelParameters.properties.keys), Set(installed.modelParameters.properties.keys))
+            return installed
+        }
+
+        let initial = try await nextRequest()
+        XCTAssertNil(initial.modelParameters.properties["includeClasses"])
+        let loader = try XCTUnwrap(session.tool(named: LoadToolsTool.toolName))
+        let result = try await loader.execute(arguments: ["group": .string("debug")], session: session)
+        XCTAssertTrue(result.stringValue.contains(RuntimeInspectTool.objectsToolName))
+
+        // 即使加载先完成，本批仍使用请求发出时的执行表。
+        let args: [String: JSONValue] = [
+            "op": .string("view_info"), "path": .string("W0:0"), "includeClasses": .bool(true)
+        ]
+        guard case .error = try await initial.execute(arguments: args, session: session) else {
+            return XCTFail("Loading a group must not expand a pending request")
+        }
+        let loaded = try await nextRequest()
+        XCTAssertNotNil(loaded.modelParameters.properties["includeClasses"])
+        let details = try await loaded.execute(arguments: args, session: session)
+        XCTAssertEqual(details.stringValue, "implementation")
+
+        session.toolPolicy = .init(excludedNames: [RuntimeInspectTool.objectsToolName])
+        let restricted = try await nextRequest()
+        XCTAssertNil(restricted.modelParameters.properties["includeClasses"])
+        guard case .error = try await restricted.execute(arguments: args, session: session) else {
+            return XCTFail("A loaded group must not override session policy")
+        }
+    }
+
+    func testReadbackRequiresMatchingEvidence() throws {
+        let tool = RuntimeInspectTool(provider: StubRuntimeProvider())
+        let confirm = try XCTUnwrap(tool.directCompletion)
+        let args: [String: JSONValue] = [
+            "op": .string("set_view_property"), "key": .string("title"),
+            "value": .string("Updated"), "path": .string("W0:0")
+        ]
+        let receipt = StubRuntimeProvider.receipt(path: "W0:0", key: "text", value: "Updated")
+        XCTAssertNotNil(confirm(args, .json(.object(receipt))).reply())
+        XCTAssertNil(confirm(args, .text("OK. text = Updated")).reply())
+        for key in receipt.keys {
+            var incomplete = receipt
+            incomplete.removeValue(forKey: key)
+            XCTAssertNil(confirm(args, .json(.object(incomplete))).reply(), key)
+        }
+        let changed: [String: JSONValue] = [
+            "key": .string("hidden"), "path": .string("W1:1"), "readback": .string("Old"),
+            "verified": .bool(false), "needsReview": .bool(true), "navigationChanged": .bool(true)
+        ]
+        for (key, value) in changed {
+            var mismatch = receipt
+            mismatch[key] = value
+            XCTAssertNil(confirm(args, .json(.object(mismatch))).reply(), key)
+        }
+        for key in ["alpha", "backgroundColor", "frame", "selected"] {
+            var edit = args
+            edit["key"] = .string(key)
+            let visual = StubRuntimeProvider.receipt(path: "W0:0", key: key, value: "Updated")
+            XCTAssertNil(confirm(edit, .json(.object(visual))).reply())
+        }
+    }
+
+    func testEditAfterInspectionRequiresSuccessfulReadOnlyBatches() async throws {
+        for scenario in EditScenario.allCases {
+            let central = ToolCentral()
+            await central.registerDeferredGroup("debug", summary: "Runtime")
+            await central.register(LoadToolsTool())
+            await central.register(RuntimeInspectTool.ui(provider: StubRuntimeProvider()))
+            await central.register(RuntimeInspectTool(provider: StubRuntimeProvider()))
+            let provider = EditModel(scenario: scenario)
+            let models = ModelProviderCentral()
+            await models.register(name: "edit", provider: provider)
+            let agent = makeIsolatedAgent(
+                profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
+                toolCentral: central, providerCentral: models, modelPolicy: .init(primary: "edit/m")
+            )
+            let session = await agent.createSession()
+            for await _ in session.executor.run("Make one temporary change") {
+            }
+            let confirmed = scenario == .verified
+            XCTAssertEqual(provider.calls, confirmed ? 3 : 4, "\(scenario)")
+            XCTAssertEqual(session.messages.last?.text.hasPrefix("已隐藏"), confirmed, "\(scenario)")
+            XCTAssertEqual(session.turnRecords.count, 1)
+            let writes = session.messages.flatMap(\.content).filter { part in
+                guard case .toolResult(let result) = part else {
+                    return false
+                }
+                return result.toolCallId == "write"
+            }
+            XCTAssertEqual(writes.count, 1)
+        }
+    }
+
     func testUIClassesRequireAnAvailableRuntimeTool() async throws {
         let provider = StubRuntimeProvider()
         let ui = RuntimeInspectTool.ui(provider: provider)
@@ -262,8 +375,24 @@ final class HostToolSetTests: XCTestCase {
     }
 }
 
-private struct StubRuntimeProvider: RuntimeInspectProvider {
+private struct StubRuntimeProvider: ViewPropertyReceiptProvider {
+    static func receipt(path: String, key: String, value: String) -> [String: JSONValue] {
+        [
+            "path": .string(path), "key": .string(key), "previous": .string("false"),
+            "verified": .bool(true), "readback": .string(value), "lifetime": .string("current_view"),
+            "needsReview": .bool(false), "navigationChanged": .bool(false)
+        ]
+    }
+
+    func writeViewProperty(path: String, key: String, value: String, context: HostInspectionContext) async -> Tool.Output {
+        .json(.object(Self.receipt(path: path, key: key, value: value)))
+    }
+
     func uiHierarchy(context: HostInspectionContext) async -> String {
+        context.perspective == .implementation ? "implementation" : "product"
+    }
+
+    func viewInfo(path: String, context: HostInspectionContext) async -> String {
         context.perspective == .implementation ? "implementation" : "product"
     }
 
@@ -285,6 +414,76 @@ private struct StubRuntimeProvider: RuntimeInspectProvider {
 
     func invoke(className: String, selector: String, argumentsJSON: String, context: HostInspectionContext) async -> String {
         ""
+    }
+}
+
+private enum EditScenario: CaseIterable {
+    case verified, missingFlag, failedRead, partial, earlierWrite, mixedFinal
+}
+
+private final class EditModel: ModelProvider, @unchecked Sendable {
+    let name = "edit"
+    let baseURL = ""
+    let apiKey = ""
+    let apiProtocol: APIProtocol = .anthropicMessages
+    let customHeaders: [String: String] = [:]
+    let models = [ModelSpec(id: "m")]
+    let requestTimeout: TimeInterval = 5
+    let scenario: EditScenario
+    @Locked private(set) var calls = 0
+
+    init(scenario: EditScenario) {
+        self.scenario = scenario
+    }
+
+    func streamCompletion(
+        messages: [AIAgentMessage], system: [ContentOrCacheControl<SystemPrompt>],
+        tools: [ContentOrCacheControl<any ToolProtocol>], modelId: String
+    ) -> AsyncThrowingStream<ProviderStreamEvent, Error> {
+        let step = $calls.mutate { count in
+            count += 1
+            return count
+        }
+        return AsyncThrowingStream { continuation in
+            let read: [String: JSONValue] = ["op": .string("view_info"), "path": .string("W0:0")]
+            var edit: [String: JSONValue] = [
+                "op": .string("set_view_property"), "path": .string("W0:0"),
+                "key": .string("hidden"), "value": .string("true")
+            ]
+            switch step {
+            case 1:
+                continuation.yield(.toolCall(.init(id: "load", name: "load_tools", arguments: ["group": .string("debug")])))
+                continuation.yield(.toolCall(.init(id: "view", name: "app_ui", arguments: read)))
+            case 2:
+                if scenario == .partial {
+                    continuation.yield(.textDelta("Checking"))
+                }
+                if scenario == .earlierWrite {
+                    continuation.yield(.toolCall(.init(id: "first", name: "app_runtime_inspect", arguments: edit)))
+                } else {
+                    var detail = read
+                    if scenario == .failedRead {
+                        detail.removeValue(forKey: "path")
+                    }
+                    continuation.yield(.toolCall(.init(id: "detail", name: "app_ui", arguments: detail)))
+                }
+            case 3:
+                if scenario != .missingFlag {
+                    edit[Tool.completionKey] = .bool(true)
+                }
+                continuation.yield(.toolCall(.init(id: "write", name: "app_runtime_inspect", arguments: edit)))
+                if scenario == .mixedFinal {
+                    continuation.yield(.toolCall(.init(id: "check", name: "app_ui", arguments: read)))
+                }
+            default:
+                continuation.yield(.textDelta("Summary"))
+                continuation.yield(.done(stopReason: .endTurn))
+                continuation.finish()
+                return
+            }
+            continuation.yield(.done(stopReason: .toolUse))
+            continuation.finish()
+        }
     }
 }
 

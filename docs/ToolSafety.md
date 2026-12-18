@@ -31,11 +31,11 @@
 
 ### 运行时内省 / 热修复（`app_ui`、`app_runtime_inspect`、`app_hotfix`）
 
-这几个工具直接改运行时，「失败被报成成功」比功能缺失更危险——模型会拿着没生效的结果继续往下推。约定都在模拟器自检里有对应检查项（`checkKVCOps` / `checkReflectionGuards`）。`app_ui`（看界面、模拟用户操作）与 `app_runtime_inspect`（内存对象、反射、写属性，debug 组）共用一个 provider；`ui_hierarchy`、`view_tree`、`view_find`、`view_info` 仅在 app_ui 提供。加载 debug 后可用 includeClasses=true 获取实现信息。
+这几个工具直接改运行时，「失败被报成成功」比功能缺失更危险——模型会拿着没生效的结果继续往下推。约定都在模拟器自检里有对应检查项（`checkKVCOps` / `checkReflectionGuards`）。`app_ui`（看界面、模拟用户操作）与 `app_runtime_inspect`（内存对象、反射、写属性，debug 组）共用一个 provider；`ui_hierarchy`、`view_tree`、`view_find`、`view_info` 仅在 app_ui 提供。只有当次工具清单中包含启用的 `app_runtime_inspect` 时，`app_ui` 才提供 `includeClasses` 参数。`load_tools` 成功后从下一次模型请求起生效，同批读取仍使用原清单。手动传入参数也会检查运行时工具是否可用，并执行宿主授权检查。
 
 - **反射调用的所有权**。热修复和运行时检查共用选择子与 KVC 键检查，拒绝手工管理内存以及直接调用 alloc、init 家族。直接调用 new、copy、mutableCopy 家族时，桥按标准所有权约定接管返回对象。转交 SEL 时无法接管返回值，不传递这些选择子。
 - **反射只能传/收对象**。`perform(_:with:)` 按对象指针传参、按对象指针读返回值，碰上原始类型就是 ABI 不匹配：`setTag:` 会把 NSNumber 的**指针**当整数写进 tag（实测不是传进去的 7），`isHidden` 返回 BOOL、按对象 `takeUnretainedValue()` 会崩，返回结构体（`frame`）走 sret 更是必崩。所以 `DefaultRuntimeInspectProvider.selectorRejection` 先按 ObjC 类型编码筛一遍（参数全对象 + 返回 void/对象才放行，顺带校验参数个数），`invoke_view_method` / `invoke_method` / JS 桥 `appagent.uiInvoke` **三个入口都要过这道闸**。原始类型的属性让模型改走 `set_view_property` / `set_object_property`（KVC 会正确装箱）/ `get_object_property`。
-- **写类操作的成功判定是「以 `OK.` 起头」，不是「不在失败清单里」**。provider 的失败文案形态一堆（`Invalid rect '…'`、`Invalid alpha '…'`、`UIView has no text/title to set.`…），靠失败前缀清单漏一个就把没生效的修改当成功。所以 `set_view_property` / `set_object_property` 走 `mutationOutput`，provider 侧所有成功分支（含 KVC 兜底）统一以 `OK.` 开头。
+- **文本写入回执**。所有写操作返回文本时，只有以 `OK.` 开头才算成功。默认 UIKit 实现对文字和显隐使用结构化回执，失败显式返回 `.error`。旧 provider 仍走原有文本检查，单凭文本无法直接结束对话。
 - **读也要判失败**：`get_object_property` 以前绕过判定直接 `.text(...)`，于是 `Failed to read …` / `(no target object for KVC…)` 被模型当成读到的值。
 - **属性读取不走 KVC 方法猜测**：每一段 keyPath 只读运行时声明的属性（含继承/自定义 getter）、允许直接访问的 ivar，或按接收者类型明确允许的 UIKit 状态 getter（hidden、userInteractionEnabled、enabled 及其 is 别名，isFirstResponder、isViewLoaded）；普通无参方法、动态解析/转发和未知 key 均拒绝，`scope:all` 也不放宽。按声明直接调用 getter 并按 ABI 装箱，直接读取 ivar，防止 `removeFromSuperview` 或优先于属性的 `get<Key>` 借 `.safe` 执行副作用；写操作的中间链及前后观察共用此读取路径。声明 getter 的实现仍属于可信宿主代码，SDK 不能证明其无副作用。回归见 `RuntimeInspectViewTests`。
 - **读取不设对象链限制，写入仍限 UI 链**：`get_object_property` 的 keyPath 可以穿过任意宿主对象、`NSDictionary` 的键和 `NSArray` 的下标，值按 description 输出（超过 2 万字符截断）；只保留范围归属，host 范围下值本身或集合里嵌套的 SDK 对象仍拒绝。`set_object_property` / `set_view_property` 的中间链只能是 UIView / UIViewController，被写属性的旧值必须是标量。真机上模型读详情页服务端下发的 `universalInfoRsp`（NSDictionary）被旧的「受限范围禁止遍历集合」拦下，整轮排查断在这里。带 `class` 的读写在 presented/nav/tab 链之外再按控制器树找最上层实例，宿主自建的 child 页面栈也能命中。回归见 `RuntimeInspectionScopeTests`。
@@ -46,7 +46,7 @@
 - **注定失败的调用不许先问用户再失败**。`invoke_view_method` 的两类拒绝（选择器不在受限作用域白名单、签名带原始类型）看参数和方法签名就能判定，所以提到授权之前：`ToolProtocol.preflightRejection(for:session:)` 由 `LLMExecutor` 在弹决策卡**之前**调用一次，返回非 nil 就直接失败。真机上缺这一步，用户为一个不可能成功的 `invoke_view_method(delegate)` 点掉了 4.9 秒的「允许」，点完才报错——既白等，也在训练用户盲签。实现必须无副作用、不改运行时状态、不自己申请授权；提权作用域（appagent / all）不在预检里判，那本来就该走它自己的授权。回归见 `ToolPreflightTests`（拒绝时决策响应器零次被问 + `execute` 零次调用；放行时照旧问并执行）。
 - **模拟用户操作是 `.moderate`，不弹卡**。`view_activate` / `page_navigate` / `page_scroll` 能做的事不超过一个真实用户：宿主的 delegate、埋点、拦截逻辑全都照常跑（`page_navigate` 切 tab 会先问 `shouldSelect`、再补发 `didSelect`）。所以按普通改动对待，`toolMutationPolicy == .readOnly` 的硬边界仍然拦得住它们。**不做触摸事件注入**（要构造 `UITouch` / IOHID 事件，私有 API）：两条路径都不成立时报错，绝不返回一个让模型以为点过了的 `OK.`。
 - **可寻址不等于可激活**：`view_activate` 检查目标及祖先的 hidden、累计 alpha、禁用控件/无障碍状态，实际激活对象及祖先还须允许交互；隐藏视图仍可由 reader 检查。按钮内部的被动 label/icon 可向上解析到按钮；不以 `sendActions` 或无障碍回退绕过禁用状态。
-- **写操作要自报「页面有没有真的变」**。`set_view_property` / `set_object_property` / `view_activate` / `page_navigate` 成功后附上页面指纹差异（栈顶 VC + 容器位置 + 标题），例如 `OK. selected = 1 · 页面未变化（仍 tab 0 …）`。真机上一次 `set_view_property selected=YES` 返回 `OK.` 但页面没动，模型信了，又花一轮 `ui_hierarchy` 才发现白改——那一轮 32 秒。带动画的 `pop` / `dismiss` 不在此刻下结论，如实说「动画进行中」。
+- **区分属性回读和导航状态**。栈顶、容器位置、标题的变化只描述导航。写入文字或显隐后，在主线程确认相同路径仍指向同一视图，并比较回读值和目标值。原值可用于当前实例撤销。路径失效或值不符时报错。导航变化、属性原本相同、当前标题不匹配、控件不在预期显示范围时需要继续核对。直接回执仅确认当前实例的属性，布局、遮挡、交互、重进生效或用户要求截图时继续验证。
 
 
 `Tool.Output.image(Tool.ImageOutput)` 让工具直接把图片交给模型看，不必先落盘再让模型猜文件里是什么。`screenshot` 默认走这条路（`save_as_file: true` 才落盘）。链路：

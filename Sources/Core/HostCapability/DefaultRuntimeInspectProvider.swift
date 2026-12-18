@@ -19,7 +19,7 @@ import AppAgentObjCSupport
 /// 无实例存储属性：唯一类型级存储是不可变的 `chromePrefixes`，所有摸 UIKit 的入口都在
 /// `MainActor.run` / `@MainActor` 里执行。所以这里是真 `Sendable`，不需要 `@unchecked` 豁免；
 /// 以后要加实例可变状态，先决定谁来串行化，别把标注放宽回去。
-public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendable {
+public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, Sendable {
 
     public init() {}
 
@@ -197,6 +197,64 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         }
     }
 
+    public func writeViewProperty(path: String, key: String, value: String, context: HostInspectionContext) async -> Tool.Output {
+        guard let property = ViewPropertyReadback(key: key) else {
+            let result = await setViewValue(path: path, key: key, value: value, context: context)
+            return .text(result)
+        }
+        return await MainActor.run {
+            Self.writeAndVerify(path: path, property: property, value: value, context: context)
+        }
+    }
+
+    @MainActor
+    static func writeAndVerify(path: String, property: ViewPropertyReadback, value: String,
+                               context: HostInspectionContext, root: UIView? = nil) -> Tool.Output {
+        let key = property.rawValue
+        guard let expected = property.normalized(value) else {
+            return .error("Invalid \(key). Use true or false.")
+        }
+        guard let view = Self.view(atPath: path, root: root, context: context) else {
+            return .error("No view at path '\(path)'. Inspect the current UI before editing.")
+        }
+        let page = pageFingerprint(context: context)
+        let previous = readValue(from: view, key: key, context: context)
+        let wasVisible = visibility(of: view).rank == 0
+        do {
+            let input: JSONValue = property == .hidden ? .bool(expected == "true") : .string(expected)
+            let edit = try NativeViewEdit(view: view, changes: [key: input], context: context)
+            _ = edit.apply()
+        } catch {
+            return .error(error.localizedDescription)
+        }
+        guard Self.view(atPath: path, root: root, context: context) === view else {
+            return .error("Write attempted but the target changed. Inspect the UI before any further edit.")
+        }
+        let actual = readValue(from: view, key: key, context: context)
+        guard actual == expected else {
+            return .error("Write attempted. \(key) read back as '\(actual)' instead of '\(expected)'. Previous value '\(previous)'.")
+        }
+        let after = pageFingerprint(context: context)
+        let onScreen = visibility(of: view).rank == 0
+
+        // Geometry and the active title are sufficient only for a property-level check.
+        let matchesDisplay: Bool
+        if property == .hidden {
+            matchesDisplay = actual == "true" ? wasVisible && !onScreen : onScreen
+        } else {
+            let titleMatches = (view as? UIButton).map {
+                $0.currentTitle == actual
+            } ?? true
+            matchesDisplay = wasVisible && onScreen && titleMatches
+        }
+        return .json(.object([
+            "path": .string(path), "key": .string(key), "previous": .string(previous),
+            "readback": .string(actual), "verified": .bool(true), "lifetime": .string("current_view"),
+            "navigationChanged": .bool(page != after),
+            "needsReview": .bool(!matchesDisplay || page != after || previous == actual)
+        ]))
+    }
+
     public func invokeOnView(path: String, selector: String, argumentsJSON: String, context: HostInspectionContext) async -> String {
         await MainActor.run {
             guard let view = Self.view(atPath: path, context: context) else { return "(no view at path '\(path)')" }
@@ -353,8 +411,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     @MainActor
     static func pageChangeNote(from before: PageFingerprint, context: HostInspectionContext = .init()) -> String {
         let after = pageFingerprint(context: context)
-        guard after != before else { return " · 页面未变化（仍 \(describePage(before))）" }
-        return " · 页面已变化：\(describePage(before)) → \(describePage(after))"
+        guard after != before else {
+            return " · 页面导航状态未变（仍 \(describePage(before))）"
+        }
+        return " · 页面导航状态已变化：\(describePage(before)) → \(describePage(after))"
     }
 
     static func describePage(_ fingerprint: PageFingerprint) -> String {
@@ -1188,7 +1248,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
                 }
                 input = .number(alpha)
             case "hidden":
-                input = .bool(parseBool(value))
+                guard let flag = Self.parseBool(value) else {
+                    return "Invalid hidden. Use true or false."
+                }
+                input = .bool(flag)
             default:
                 input = .string(value)
             }
@@ -1251,8 +1314,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         return CGPoint(x: parts[0], y: parts[1])
     }
 
-    static func parseBool(_ string: String) -> Bool {
-        ["true", "yes", "1"].contains(string.lowercased())
+    static func parseBool(_ string: String) -> Bool? {
+        ViewPropertyReadback.hidden.normalized(string).map {
+            $0 == "true"
+        }
     }
 
     /// `#RRGGBB` / `#RRGGBBAA` / 常用颜色名 → UIColor。

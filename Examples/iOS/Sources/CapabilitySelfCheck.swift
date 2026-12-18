@@ -322,7 +322,7 @@ enum CapabilitySelfCheck {
                 ], session: session).stringValue
             } ?? "TIMEOUT"
             rec.record("page_navigate 按索引切 tab 并自报页面变化",
-                       ok: switched.hasPrefix("OK.") && switched.contains("页面已变化"),
+                       ok: switched.hasPrefix("OK.") && switched.contains("页面导航状态已变化"),
                        detail: trimmed(switched, 200))
             // 按标题切回：用户说的是「profile」，模型不该被迫自己算索引。
             let backTitle = tabTruth.titles[tabTruth.selected]
@@ -333,7 +333,7 @@ enum CapabilitySelfCheck {
                 ], session: session).stringValue
             } ?? "TIMEOUT"
             rec.record("page_navigate 按标题切回原 tab",
-                       ok: back.hasPrefix("OK.") && back.contains("页面已变化"),
+                       ok: back.hasPrefix("OK.") && back.contains("页面导航状态已变化"),
                        detail: trimmed(back, 200))
             await check(rec, "page_navigate 拒绝不存在的 tab", runtime,
                         ["op": .string("page_navigate"), "target": .string("tab:不存在的页面")],

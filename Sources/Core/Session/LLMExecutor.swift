@@ -515,7 +515,7 @@ public final class LLMExecutor: @unchecked Sendable {
         }
         let pending = canOfferLoader ? deferredGroups.subtracting(loadedGroups) : []
         let sources = await session.agentMask?.toolCentral.requestToolSources(pendingGroups: pending)
-        let offered = eligible.filter { tool in
+        var offered = eligible.filter { tool in
             if tool.name == LoadToolsTool.toolName {
                 return canOfferLoader && sources?.hasPendingGroups == true
             }
@@ -525,6 +525,7 @@ public final class LLMExecutor: @unchecked Sendable {
             return loadedGroups.contains(group)
         }
 
+        RuntimeInspectTool.configureUIParameters(in: &offered)
         return ToolOffer(
             tools: StableSort.byName(offered) {
                 $0.name
@@ -865,6 +866,7 @@ public final class LLMExecutor: @unchecked Sendable {
         // 每次请求都占用会话的总预算。传输重试沿用当前展示轮次，独立记录尝试次数。
         var preparation: Tool.PreviousResult?
         var loadedGroup: String?
+        var inspection = InspectionSequence()
 
         // An empty retry consumes the request budget without advancing the tool sequence.
         var emptyRetries = 0
@@ -1456,8 +1458,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 setStage(.tooling)
                 let batchStart = ProcessInfo.processInfo.systemUptime
                 // Each step must be a single intact call, with no partial answer or discarded work.
-                let eligible = isPlainRequest && stopReason == .toolUse && toolCalls.count == 1
+                let intact = isPlainRequest && stopReason == .toolUse
                     && assistantText.isEmpty && discardedToolNames.isEmpty
+                let eligible = intact && toolCalls.count == 1
                 // Loading the exact tool group once is setup, never evidence of business success.
                 let actionGroup = toolCalls.first.flatMap { call in
                     session.tool(named: call.name)?.deferredGroup
@@ -1466,11 +1469,13 @@ public final class LLMExecutor: @unchecked Sendable {
                 let step = state.iteration - emptyRetries - (afterLoad ? 1 : 0)
                 let format = toolCalls.first?.arguments[Tool.replyKey]
                 let wantsReply = format != nil || toolCalls.first?.arguments[Tool.completionKey] == .bool(true)
-                let direct = eligible && step == 1 && wantsReply
+                let afterInspection = eligible && format == nil && wantsReply
+                    && inspection.allows(toolCalls[0], session: session, previousSteps: state.iteration - emptyRetries - 1)
+                let direct = eligible && (step == 1 || afterInspection) && wantsReply
                     && toolCalls.first.flatMap { call in
                         session.tool(named: call.name)?.directCompletion
                     } != nil
-                let (toolResultParts, terminalError, output) = await Tool.$directCompletionRequested.withValue(direct) {
+                let (toolResultParts, terminalError, output, allSucceeded) = await Tool.$directCompletionRequested.withValue(direct) {
                     await executeToolsConcurrently(
                         calls: toolCalls,
                         session: session,
@@ -1497,6 +1502,9 @@ public final class LLMExecutor: @unchecked Sendable {
                     finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
                     return
                 }
+                if intact && allSucceeded {
+                    inspection.record(toolCalls, session: session)
+                }
                 let previous = preparation
                 preparation = nil
                 var completion: Tool.Completion?
@@ -1507,7 +1515,7 @@ public final class LLMExecutor: @unchecked Sendable {
                        case .text = output {
                         loadedGroup = LoadToolsTool.requestedGroup(in: arguments)
                     } else if wantsReply {
-                        if step == 1 {
+                        if step == 1 || afterInspection {
                             completion = tool.directCompletion?(arguments, output)
                         } else if step == 2, let previous, previous.origin == tool.origin {
                             completion = tool.completionAfterResult?(previous, arguments, output)
@@ -1594,6 +1602,42 @@ public final class LLMExecutor: @unchecked Sendable {
         finishWithError(AIAgentError.maxIterationsReached(limit: maxIterations), messages: state.currentMessages)
     }
 
+    /// Count only complete batches. Any gap (failed/skipped call, partial response,
+    /// prior write or unrelated work) prevents completion for the rest of this turn.
+    private struct InspectionSequence {
+        private var steps = 0
+        private var hasRead = false
+
+        mutating func record(_ calls: [AIAgentMessage.ToolCall], session: AISession) {
+            for call in calls {
+                let arguments = LLMExecutor.executableArguments(call.arguments)
+                guard call.arguments[Tool.completionKey] == nil || call.arguments[Tool.completionKey] == .bool(false),
+                      call.arguments[Tool.replyKey] == nil,
+                      let tool = session.tool(named: call.name),
+                      tool.safetyLevel(for: arguments) == .safe else {
+                    return
+                }
+                switch tool.inspectionRole(for: arguments) {
+                case .setup:
+                    continue
+                case .read:
+                    hasRead = true
+                case .none, .finalAction:
+                    return
+                }
+            }
+            steps += 1
+        }
+
+        func allows(_ call: AIAgentMessage.ToolCall, session: AISession, previousSteps: Int) -> Bool {
+            guard hasRead, steps == previousSteps, let tool = session.tool(named: call.name) else {
+                return false
+            }
+            let arguments = LLMExecutor.executableArguments(call.arguments)
+            return tool.inspectionRole(for: arguments) == .finalAction
+        }
+    }
+
     // MARK: - Parallel Tool Execution
 
     static func executionBatches<Element>(_ calls: [Element], canOverlap: (Element) -> Bool) -> [[Element]] {
@@ -1621,7 +1665,7 @@ public final class LLMExecutor: @unchecked Sendable {
         session: AISession,
         loopDetector: inout ToolLoopDetector,
         journal: TurnJournal
-    ) async -> (results: [AIAgentMessage.Content], terminalError: Error?, singleOutput: Tool.Output?) {
+    ) async -> (results: [AIAgentMessage.Content], terminalError: Error?, singleOutput: Tool.Output?, allSucceeded: Bool) {
 
         // Phase 1: Sequential loop detection
         var preResults: [String: (content: AIAgentMessage.Content, event: AIAgentEvent?)] = [:]
@@ -1651,7 +1695,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         isError: true
                     ))
                 }
-                return (results: results, terminalError: error, singleOutput: nil)
+                return (results: results, terminalError: error, singleOutput: nil, allSucceeded: false)
             case .warning(let message):
                 Logger.warning("LLMExecutor", "toolLoopWarning: \(message)")
                 let output = Tool.Output.text(message)
@@ -1738,6 +1782,7 @@ public final class LLMExecutor: @unchecked Sendable {
         // Phase 3: Reconstruct results in original call order
         var orderedResults: [AIAgentMessage.Content] = []
         var singleOutput: Tool.Output?
+        var successfulCalls = 0
 
         for call in calls {
             if let pre = preResults[call.id] {
@@ -1752,6 +1797,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 if case .toolResult(let result) = exec.content, !result.isError,
                    case .toolCallCompleted(_, let output) = exec.event,
                    let tool = session.tool(named: call.name) {
+                    successfulCalls += 1
                     if let replay = tool.chatActionArguments(for: arguments, result: output),
                        let actionContent = tool.chatAction(for: replay) {
                         journal.attachChatAction(ChatAction(toolName: call.name, arguments: replay,
@@ -1764,7 +1810,7 @@ public final class LLMExecutor: @unchecked Sendable {
             }
         }
 
-        return (results: orderedResults, terminalError: nil, singleOutput: singleOutput)
+        return (results: orderedResults, terminalError: nil, singleOutput: singleOutput, allSucceeded: successfulCalls == calls.count)
     }
 
     private func recordToolEvent(_ event: AIAgentEvent, journal: TurnJournal) {

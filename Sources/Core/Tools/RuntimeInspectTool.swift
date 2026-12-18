@@ -42,40 +42,65 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                 Inspect and operate native UI. For pixels use screenshot, for H5 use web inspection.
                 """
         case .objects:
-            return """
-                Inspect runtime objects, edit properties or call methods. For UI paths and classes use app_ui with includeClasses=true.
-                """
+            let base = "Inspect runtime objects, edit properties or call methods. For UI classes use app_ui with includeClasses=true."
+            guard directCompletion != nil else {
+                return base
+            }
+            return base + " Mark _completesTask only for a single temporary text or visibility edit on a known target. "
+                + "Omit for persistence, visual checks, explanations or further work."
         }
+    }
+
+    public var directCompletion: Tool.CompletionHandler? {
+        guard facet == .objects, provider is any ViewPropertyReceiptProvider else {
+            return nil
+        }
+        return ViewPropertyReadback.confirm
     }
 
     public var usageGuide: String? {
         facet == .ui ? Self.uiGuide : Self.objectsGuide
     }
 
+    // 仅描述本次发给模型的参数。执行时仍要检查实际安装的工具和宿主授权。
+    private var offersClassDetails = false
+
+    static func configureUIParameters(in tools: inout [any ToolProtocol]) {
+        guard let index = tools.firstIndex(where: {
+            $0.name == uiToolName
+        }), var ui = tools[index] as? RuntimeInspectTool else {
+            return
+        }
+        ui.offersClassDetails = tools.contains { tool in
+            (tool as? RuntimeInspectTool)?.facet == .objects
+        }
+        tools[index] = ui
+    }
+
     public var parameters: Tool.Schema {
         switch facet {
         case .ui:
-            return Tool.Schema(
-                properties: [
-                    "scope": HostInspectionScope.parameter,
-                    "op": .string(enumValues: Self.uiOperations),
-                    "includeClasses": .boolean(description: "UI reads with debug tools loaded."),
-                    "detail": .string(description: "ui_hierarchy. full can be large.",
-                                      enumValues: ["summary", "full"],
-                                      defaultValue: .string("summary")),
-                    "path": .string(description: "Path from ui_hierarchy, view_tree or view_find."),
-                    "maxDepth": .integer(description: "view_tree, default 12.", minimum: 1, maximum: 40),
-                    "text": .string(description: "Required for view_find: words shown in the view."),
-                    "target": .string(description: "page_navigate: tab:<title or index>, pop, popToRoot or dismiss."),
-                    "event": .string(description: "view_activate, default touchUpInside.",
-                                     enumValues: ["touchUpInside", "touchDown", "touchUpOutside",
-                                                  "valueChanged", "primaryActionTriggered"]),
-                    "direction": .string(description: "Required for page_scroll.",
-                                         enumValues: ["up", "down", "left", "right"]),
-                    "amount": .number(description: "Screens to scroll, default 1.")
-                ],
-                required: ["op"]
-            )
+            var fields: [String: JSONSchema] = [
+                "scope": HostInspectionScope.parameter,
+                "op": .string(enumValues: Self.uiOperations),
+                "detail": .string(description: "ui_hierarchy. full can be large.",
+                                  enumValues: ["summary", "full"],
+                                  defaultValue: .string("summary")),
+                "path": .string(description: "Path from ui_hierarchy, view_tree or view_find."),
+                "maxDepth": .integer(description: "view_tree, default 12.", minimum: 1, maximum: 40),
+                "text": .string(description: "Required for view_find: words shown in the view."),
+                "target": .string(description: "page_navigate: tab:<title or index>, pop, popToRoot or dismiss."),
+                "event": .string(description: "view_activate, default touchUpInside.",
+                                 enumValues: ["touchUpInside", "touchDown", "touchUpOutside",
+                                              "valueChanged", "primaryActionTriggered"]),
+                "direction": .string(description: "Required for page_scroll.",
+                                     enumValues: ["up", "down", "left", "right"]),
+                "amount": .number(description: "Screens to scroll, default 1.")
+            ]
+            if offersClassDetails {
+                fields["includeClasses"] = .boolean(description: "Include implementation details on UI reads only.")
+            }
+            return Tool.Schema(properties: fields, required: ["op"])
         case .objects:
             return Tool.Schema(
                 properties: [
@@ -208,6 +233,13 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         facet == .ui && safetyLevel(for: arguments) != .safe
     }
 
+    public func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        if facet == .ui, safetyLevel(for: arguments) == .safe {
+            return .read
+        }
+        return arguments["op"] == .string("set_view_property") ? .finalAction : .none
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let op = arguments["op"]?.stringValue ?? ""
         let owned = facet == .ui ? Self.uiOperations : Self.objectOperations
@@ -231,10 +263,13 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         }
         let includeClasses = arguments["includeClasses"] == .bool(true)
         if includeClasses {
-            guard facet == .ui, !isMutation,
-                  let runtime = session.tool(named: Self.objectsToolName) as? RuntimeInspectTool,
+            guard facet == .ui, !isMutation else {
+                return .error("includeClasses is only valid for app_ui reads.")
+            }
+            guard let runtime = session.tool(named: Self.objectsToolName) as? RuntimeInspectTool,
                   runtime.facet == .objects, runtime.enabled else {
-                return .error("Load debug tools before requesting class names on app_ui reads.")
+                return .error("Omit includeClasses for this read. Use it only when app_runtime_inspect is listed. "
+                    + "Loading debug takes effect on the next request.")
             }
             try await ToolExecutionAccess.requireAllowed(runtime, arguments: arguments, session: session)
         }
@@ -285,6 +320,13 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
             }
             guard let value = Self.scalarText(arguments["value"]) else {
                 return .error("'value' is required for set_view_property")
+            }
+            if let writer = provider as? any ViewPropertyReceiptProvider {
+                let result = await writer.writeViewProperty(path: path, key: key, value: value, context: context)
+                if case .text(let message) = result {
+                    return mutationOutput(message)
+                }
+                return result
             }
             return mutationOutput(await provider.setViewValue(path: path, key: key, value: value, context: context))
         case "invoke_view_method":
@@ -387,6 +429,62 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
     }
 }
 
+/// Only simple properties whose expected value can be compared with an immediate readback.
+enum ViewPropertyReadback: String {
+    case hidden
+    case text
+
+    init?(key: String) {
+        switch key {
+        case "hidden", "isHidden":
+            self = .hidden
+        case "text", "title":
+            self = .text
+        default:
+            return nil
+        }
+    }
+
+    func normalized(_ input: String) -> String? {
+        if self == .text {
+            return input
+        }
+        switch input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "yes", "1":
+            return "true"
+        case "false", "no", "0":
+            return "false"
+        default:
+            return nil
+        }
+    }
+
+    static func confirm(_ arguments: [String: JSONValue], _ output: Tool.Output) -> Tool.Completion {
+        guard arguments["op"] == .string("set_view_property"),
+              arguments["scope"] == nil || arguments["scope"] == .string("host"),
+              let path = arguments["path"]?.stringValue, !path.isEmpty,
+              let key = arguments["key"]?.stringValue, let property = Self(key: key),
+              let value = RuntimeInspectTool.scalarText(arguments["value"]),
+              let expected = property.normalized(value),
+              case .json(.object(let receipt)) = output,
+              receipt["verified"] == .bool(true), receipt["lifetime"] == .string("current_view"),
+              receipt["path"] == .string(path), receipt["key"] == .string(property.rawValue),
+              receipt["readback"] == .string(expected),
+              let previous = receipt["previous"]?.stringValue, previous != expected,
+              receipt["navigationChanged"] == .bool(false), receipt["needsReview"] == .bool(false) else {
+            return .continueWithModel
+        }
+        let reply: String
+        switch property {
+        case .hidden:
+            reply = expected == "true" ? "已隐藏目标控件。" : "已取消隐藏目标控件。"
+        case .text:
+            reply = expected.isEmpty ? "已清空控件文字。" : "已更新控件文字。"
+        }
+        return .confirmed(reply: reply + "仅对当前页面实例生效，刷新或重新进入后可能恢复。")
+    }
+}
+
 extension RuntimeInspectTool {
     static let uiGuide = """
         SCOPE
@@ -405,7 +503,7 @@ extension RuntimeInspectTool {
         - view_info (path): one view's live state (kind, page, frame, colors, text, subview count).
         - Pages are named by the host's page names and purposes, falling back to the page title; a class \
         name appears only for a page the host never described. For class names and code-level detail, \
-        load debug and pass includeClasses=true to app_ui.
+        load debug if available. Wait for the result, then use the options listed on app_ui.
         - Typical flow: ui_hierarchy → view_tree on the interesting path, or view_find for known text → \
         view_info → act.
         - Leave confirmation dialogs to the user. Never use UI actions to bypass missing data operations
@@ -446,13 +544,14 @@ extension RuntimeInspectTool {
         CHANGE THE APP (only when the user asked to change or debug it)
         - set_view_property (path, key, value): keys frame / bounds / center / alpha / hidden / cornerRadius / \
         backgroundColor / text, anything else via KVC. The result shows the previous value; write it \
-        back to undo.
+        back to undo. A verified readback with needsReview=false suffices for a single property edit on \
+        the current view. Check the UI if the target is uncertain, layout matters, or visual proof is requested.
         - set_object_property (keyPath, value, class?): KVC write. Values are strings; numbers and true/false \
         are converted.
         - invoke_view_method (path, selector, arguments?, _why) / invoke_method (class, selector, arguments?, _why): \
         reflection, asks the user first. Arguments and return values must be objects: selectors that \
         take or return primitives (setTag:, isHidden, frame) are rejected; use set_view_property / set_object_property / \
         app_ui view_info for those.
-        - Every write reports whether the visible page actually changed, so a no-op shows up at once.
+        - Navigation status describes the page stack and title. A property can change without navigation.
         """
 }

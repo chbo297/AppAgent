@@ -14,7 +14,7 @@ public struct LoadToolsTool: ToolProtocol {
     public let name = LoadToolsTool.toolName
     public let description = """
         Load a group of tools listed under "Tools loaded on demand" in the system prompt. \
-        After loading, the group's tools are available for the rest of this conversation.
+        Wait for the result. New tools and parameters are available from the next request.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -33,6 +33,10 @@ public struct LoadToolsTool: ToolProtocol {
             return nil
         }
         return name
+    }
+
+    public func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        .setup
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {

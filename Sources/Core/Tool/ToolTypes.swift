@@ -80,6 +80,14 @@ public enum Tool {
     /// Decide from the executed arguments and receipt alone. Never perform additional I/O.
     public typealias CompletionHandler = @Sendable ([String: JSONValue], Output) -> Completion
 
+    /// Explicit opt-in for a sequence of read-only inspections followed by one action.
+    public enum InspectionRole: Sendable {
+        case none
+        case setup
+        case read
+        case finalAction
+    }
+
     /// A successful preparatory call from the same origin in this turn.
     public struct PreviousResult: Sendable {
         let origin: ToolOrigin
@@ -311,6 +319,10 @@ public protocol ToolProtocol: Sendable {
         get
     }
 
+    /// Only successful safe setup/reads may precede an opted-in final action.
+    /// The final action must still verify its own receipt in directCompletion.
+    func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole
+
     /// Independent opt-in for a final action following one verified JSON result.
     var completionAfterResult: Tool.FollowUpHandler? {
         get
@@ -396,6 +408,10 @@ extension ToolProtocol {
 
     public var directCompletion: Tool.CompletionHandler? {
         nil
+    }
+
+    public func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        .none
     }
 
     public var completionAfterResult: Tool.FollowUpHandler? {

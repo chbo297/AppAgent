@@ -55,6 +55,11 @@ public struct ScreenshotTool: ToolProtocol {
         arguments["save_as_file"]?.boolValue == true ? .moderate : .safe
     }
 
+    public func inspectionRole(for arguments: [String: JSONValue]) -> Tool.InspectionRole {
+        let target = arguments["target"] ?? .string("app")
+        return target == .string("app") ? .read : .none
+    }
+
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let savesFile = arguments["save_as_file"]?.boolValue == true
         var target = Target.app
