@@ -55,7 +55,7 @@ final class AppAgentModelServicePicker: UIStackView {
     var onSelect: ((AppAgentModelService) -> Void)?
     var onSelectEndpoint: ((String) -> Void)?
     private let choices = UIStackView()
-    private let endpointsButton = UIButton(type: .system)
+    let endpointsButton = UIButton(type: .system)
 
     init() {
         super.init(frame: .zero)
@@ -69,13 +69,12 @@ final class AppAgentModelServicePicker: UIStackView {
         heading.textColor = AppAgentAppearance.primaryText
         heading.text = "模型服务"
         heading.accessibilityTraits = .header
-        endpointsButton.setTitle("切换接口", for: .normal)
+        endpointsButton.setTitle("切换或新增接口", for: .normal)
+        endpointsButton.setContentHuggingPriority(.required, for: .horizontal)
         endpointsButton.showsMenuAsPrimaryAction = true
         endpointsButton.accessibilityIdentifier = "appagent_switch_custom_endpoint"
         endpointsButton.isHidden = true
-        let header = UIStackView(arrangedSubviews: [heading, endpointsButton])
-        header.alignment = .center
-        addArrangedSubview(header)
+        addArrangedSubview(heading)
         choices.spacing = 8
         choices.distribution = .fillEqually
         addArrangedSubview(choices)

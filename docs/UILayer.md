@@ -85,7 +85,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 **wire 层 ≠ 展示层**，这是这个 UI 最容易踩错的地方：
 
 - **wire 层**（`AIAgentMessage`）：一次提问会展开成多轮 assistant ↔ tool 往返，而且工具结果在协议上必须是 `user` 角色（两家协议都这么要求）。这是给模型看的。
-- **展示层**（`ChatMessage`）：一次提问 = 一个用户气泡 + 一个 agent 回复。agent 回复无背景、横向铺满，正文与过程区左右统一留 14pt；用户保持原气泡样式。内部多轮往返收进**过程区**，有思考、工具或失败信息的回复结束后保留「处理过程」入口，点击展开、再次点击收起，不展示耗时或轮数；没有这些明细的已完成纯文本回复只显示最终结果，不显示过程入口。
+- **展示层**（`ChatMessage`）：一次提问 = 一个用户气泡 + 一个 agent 回复。agent 回复无背景、横向铺满，正文与过程区左右统一留 14pt；用户保持原气泡样式。内部多轮往返收进**过程区**。运行中展示进度，开始输出最终结果后默认隐藏过程入口。失败或中断仍可查看过程。宿主可用 `AppAgentSettingsStore.alwaysShowThinkingProcess = true` 为有明细的成功回答保留入口。此偏好只影响显示，不改变模型行为。
 
 归属关系由 Core 打好的 `AIAgentMessage.turnID` 决定，**不靠位置猜**：`AISession.addUserMessage` 递增 `currentTurnID`，executor 产出的 assistant / 工具结果消息都打上同一个号。上下文压缩改写过消息列表也不会错挂。
 

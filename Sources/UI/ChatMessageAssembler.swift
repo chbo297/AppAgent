@@ -41,16 +41,14 @@ public enum ChatMessageAssembler {
     ///   - expandedTurnIDs: 用户手动展开过的轮次。每轮结束后过程区默认折叠，但用户
     ///     自己点开的要在后续重建里保持展开。
     ///   - collapsedTurnIDs: 用户手动收起过的轮次，优先于运行中默认展开。
-    ///   - alwaysShowThinkingProcess: 「回答后保留处理过程」设置。默认 `true` = 老行为（成功轮
-    ///     也保留过程入口）。为 `false` 时，仅对**成功完成**（`.answered`）的轮次隐藏过程入口，
-    ///     只留最终结果；报错 / 取消 / 中断 / 空回合不受影响，仍保留入口。
+    ///   - alwaysShowThinkingProcess: 宿主是否保留成功回答的处理过程。默认隐藏，失败和中断仍保留。
     public static func assemble(
         _ messages: [AIAgentMessage],
         turnRecords: [Int: AIAgentTurnRecord] = [:],
         streamingText: String = "",
         expandedTurnIDs: Set<Int> = [],
         collapsedTurnIDs: Set<Int> = [],
-        alwaysShowThinkingProcess: Bool = true
+        alwaysShowThinkingProcess: Bool = false
     ) -> [ChatMessage] {
         let turns = group(messages)
         var out: [ChatMessage] = []

@@ -562,10 +562,20 @@ class AppAgentViewController: UIViewController {
         setupSessionSidebar()
         setupVoiceInputOverlay()
         setupKeyboardObservers()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(thinkingDisplayChanged),
+            name: AppAgentSettingsStore.thinkingDisplayDidChange, object: nil
+        )
 
         bindUIState()
         reloadFromSession(forceScrollToBottom: true, reason: .browsing)
         registerDecisionCardController()
+    }
+
+    @objc private nonisolated func thinkingDisplayChanged() {
+        Task { @MainActor [weak self] in
+            self?.refreshChatIfNeeded()
+        }
     }
 
     override public func viewWillAppear(_ animated: Bool) {

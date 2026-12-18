@@ -138,6 +138,14 @@ public final class AppAgentSettingsViewController: UIViewController {
             title: "保存", style: .done, target: self, action: #selector(didTapSave)
         )
 
+        // 仅当宿主注册了多个语音引擎时保留选择入口。
+        if AppAgentVoiceRecognitionCentral.default.engines.count > 1, let save = navigationItem.rightBarButtonItem {
+            let voice = UIBarButtonItem(image: UIImage(systemName: "mic"), style: .plain,
+                                        target: self, action: #selector(openVoiceSettings))
+            voice.accessibilityLabel = "语音识别"
+            navigationItem.rightBarButtonItems = [save, voice]
+        }
+
         configureModelsHeader()
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.backgroundColor = .clear
@@ -200,6 +208,10 @@ public final class AppAgentSettingsViewController: UIViewController {
         servicePicker.render(service)
     }
 
+    @objc private func openVoiceSettings() {
+        navigationController?.pushViewController(AppAgentVoiceRecognitionSettingsViewController(), animated: true)
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = tableView.bounds.width
@@ -228,7 +240,7 @@ public final class AppAgentSettingsViewController: UIViewController {
             return
         }
         view.endEditing(true)
-        invalidateProbe()
+        invalidateProbe(reloadRows: false)
         if matches != nil {
             sortModelRows(byLatency: true)
         }
@@ -401,8 +413,9 @@ public final class AppAgentSettingsViewController: UIViewController {
     /// Called only after the user confirms the destructive action.
     func clearModelConfiguration() {
         view.endEditing(true)
-        invalidateProbe()
+        invalidateProbe(reloadRows: false)
         guard clearConfiguration() else {
+            refreshModels()
             showAlert("清除失败", "无法清除已保存的模型配置，请重试。")
             return
         }
@@ -729,7 +742,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private func invalidateProbe() {
+    private func invalidateProbe(reloadRows: Bool = true) {
         cancelProbe()
 
         // 绿/红状态属于先前端点与凭据，编辑之后必须重新实测。
@@ -737,7 +750,12 @@ public final class AppAgentSettingsViewController: UIViewController {
             modelRows[index].probe = .untested
         }
         if isViewLoaded {
-            setBusy(false)
+            updateProbeControls(false)
+
+            // 切换或清空接口时由 reloadData 统一刷新，避免旧模型行在新分区上残留。
+            if reloadRows {
+                refreshModels()
+            }
         }
     }
 
@@ -797,12 +815,16 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func setBusy(_ busy: Bool) {
+        updateProbeControls(busy)
+        refreshModels()
+    }
+
+    private func updateProbeControls(_ busy: Bool) {
         isBusy = busy
         probeButton.isEnabled = !busy
         probeButton.configuration?.showsActivityIndicator = busy
         probeButton.configuration?.title = busy ? "正在检测…" : "获取列表并测试已选模型"
         cancelRowReorderIfNeeded()
-        refreshModels()
     }
 
     /// 探查结果异步回来时用户可能正拖着某行：先退出再进入编辑态结束这次拖拽，再刷新列表。
@@ -932,6 +954,9 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         label.numberOfLines = 0
         label.text = "连接信息"
         header.addArrangedSubview(label)
+        if service == .custom {
+            header.addArrangedSubview(servicePicker.endpointsButton)
+        }
         return header
     }
 

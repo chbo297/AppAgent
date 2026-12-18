@@ -39,14 +39,12 @@ extension AppAgentViewController {
         reloadSessionSidebarItems()
     }
 
-    /// 打开 AppAgent 层级内的设置面板（用 overlay 窗口最上层 VC 呈现）。
-    /// 落地页给两个入口：「模型配置」push 进模型/API 页；「回答后保留处理过程」开关就地生效。
-    /// 保存和清除都应用到现有会话，保留当前聊天记录与会话选择。
-    /// 入口有三个：会话列表底部的设置按钮、长按小球的快捷操作、宿主调用 `AgentUI.presentSettings()`。
+    /// 会话列表、快捷操作和宿主共用模型配置入口。保存和清除都应用到现有会话。
     func presentSettings() {
-        let menuVC = AppAgentSettingsMenuViewController()
-        menuVC.onModelSettingsSaved = { [weak self] settings in
-            guard let self, let agent = self.agent else { return }
+        let nav = AgentUI.settingsNavigationController { [weak self] settings in
+            guard let agent = self?.agent else {
+                return
+            }
             Task { @MainActor [weak self] in
                 await agent.applyEndpointSettings(settings)
                 guard let self, self.agent === agent else {
@@ -55,16 +53,13 @@ extension AppAgentViewController {
                 self.reloadFromSession(reason: .browsing)
             }
         }
-        menuVC.onAlwaysShowThinkingChanged = { [weak self] _ in
-            // 设置改变后按「重新浏览」语义重建当前会话列表，让成功轮的过程入口显隐立即生效。
-            self?.reloadFromSession(reason: .browsing)
-        }
-        let nav = AppAgentNavigationController(rootViewController: menuVC)
         nav.modalPresentationStyle = .formSheet
 
         hideSessionSidebar(animated: false)
         var presenter: UIViewController = self
-        while let presented = presenter.presentedViewController { presenter = presented }
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
         presenter.present(nav, animated: true)
     }
 

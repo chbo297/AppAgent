@@ -657,8 +657,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
 
         // 关闭「回答后保留处理过程」：只有 .answered 的成功轮被抑制过程入口。
         let answered = try XCTUnwrap(ChatMessageAssembler.assemble(
-            messages, turnRecords: records([makeRecord(.answered)]),
-            alwaysShowThinkingProcess: false
+            messages, turnRecords: records([makeRecord(.answered)])
         ).last)
         XCTAssertTrue(answered.suppressResolvedActivity)
 
@@ -672,7 +671,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
             XCTAssertFalse(bubble.suppressResolvedActivity, "\(outcome)")
         }
 
-        // 打开开关（默认）时成功轮也不抑制。
+        // 宿主显式开启后保留成功轮的过程。
         let shown = try XCTUnwrap(ChatMessageAssembler.assemble(
             messages, turnRecords: records([makeRecord(.answered)]),
             alwaysShowThinkingProcess: true

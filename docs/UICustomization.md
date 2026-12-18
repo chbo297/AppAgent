@@ -32,6 +32,12 @@ Showing another `AgentUI` hides the previous foreground UI. Empty areas pass tou
 **Hosts do not push, present or embed the internal controller.** Geometry, keyboard tracking and decision-card placement assume a dedicated window.
 For chat inside a host screen, build against `AISession` instead.
 
+## Model settings and response details
+
+`AgentUI.presentSettings()` opens model configuration directly in the overlay. To present it from a host controller, use `AgentUI.settingsNavigationController(onSave:)` and apply the returned settings to the agent. Clearing the configuration passes empty settings to the same callback. When multiple voice recognition engines are registered, the microphone button opens engine selection.
+
+Successful answers hide processing details by default. Set `AppAgentSettingsStore.alwaysShowThinkingProcess = true` to keep the details available after an answer. This persisted host preference updates the chat display without changing model requests, live progress or error details.
+
 ## Host commands and H5
 
 A visible workspace document can call `await appAgent.ui.setDisplayState("expanded")` or pass `"collapsed"`. The result includes `ok` and the applied `state`, or an error `code`. The workspace stops accepting UI commands when it is hidden.

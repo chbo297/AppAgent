@@ -42,6 +42,17 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
     }
 
+    func testHostSettingsOpensModelsDirectlyAndForwardsSave() throws {
+        var result: AppAgentEndpointSettings?
+        let navigation = AgentUI.settingsNavigationController {
+            result = $0
+        }
+        XCTAssertEqual(navigation.viewControllers.count, 1)
+        let page = try XCTUnwrap(navigation.topViewController as? AppAgentSettingsViewController)
+        page.onSave?(AppAgentEndpointSettings())
+        XCTAssertEqual(result, AppAgentEndpointSettings())
+    }
+
     func testEditingEndpointDiscardsLateDiscoveryModels() async throws {
         let gate = DiscoveryGate()
         let controller = makeController()
@@ -358,6 +369,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let list = table(controller)
         XCTAssertEqual(modelNames(controller), ["company"])
         let picker = try XCTUnwrap(list.tableHeaderView as? AppAgentModelServicePicker)
+        let header = try XCTUnwrap(controller.tableView(list, viewForHeaderInSection: 0))
+        XCTAssertFalse(picker.endpointsButton.isDescendant(of: picker))
+        XCTAssertTrue(picker.endpointsButton.isDescendant(of: header))
+        XCTAssertEqual(picker.endpointsButton.menu?.children.count, 3)
         picker.onSelectEndpoint?(second.endpointID)
         XCTAssertEqual(try endpointField(controller, row: 1).text, second.apiKey)
         picker.onSelectEndpoint?("")

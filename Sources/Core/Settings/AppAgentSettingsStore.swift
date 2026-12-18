@@ -33,19 +33,37 @@ public enum AppAgentSettingsStore {
         return defaults.data(forKey: storageKey) != nil
     }
 
-    /// UserDefaults key：是否「回答后保留处理过程」。这是纯 UI 展示偏好，和端点/模型无关，
-    /// 所以单独存一个键，不塞进 `AppAgentEndpointSettings` 的 save 校验里。
-    public static let alwaysShowThinkingKey = "com.appagent.alwaysShowThinkingProcess"
+    /// 单独保存宿主偏好，避免沿用旧版设置页里用户开关的值。
+    public static let alwaysShowThinkingKey = "com.appagent.host.alwaysShowThinkingProcess"
+    static let thinkingDisplayDidChange = Notification.Name("AppAgentThinkingDisplayDidChange")
 
-    private static var defaults: UserDefaults { .standard }
+    private static var defaults: UserDefaults {
+        .standard
+    }
 
-    /// 是否在成功给出最终结果后仍保留「处理过程」入口（小三角 + 标题）。
-    ///
-    /// 默认 `false`：成功的回复只显示最终结果，界面更干净；报错 / 异常回合不受此开关影响，
-    /// 仍保留过程入口并在结果下方给出错误摘要。缺省键（新装）即默认值。
+    /// 宿主可以保留成功回答的处理过程入口。默认隐藏，不影响执行进度、失败或中断信息。
     public static var alwaysShowThinkingProcess: Bool {
-        get { defaults.object(forKey: alwaysShowThinkingKey) as? Bool ?? false }
-        set { defaults.set(newValue, forKey: alwaysShowThinkingKey) }
+        get {
+            defaults.bool(forKey: alwaysShowThinkingKey)
+        }
+        set {
+            guard newValue != alwaysShowThinkingProcess else {
+                return
+            }
+            defaults.set(newValue, forKey: alwaysShowThinkingKey)
+            NotificationCenter.default.post(name: thinkingDisplayDidChange, object: nil)
+        }
+    }
+
+    /// 读取指定地址保存的配置，不切换当前服务。
+    public static func savedEndpoint(forBaseURL baseURL: String) -> AppAgentEndpointSettings? {
+        let id = AppAgentModelDiscovery.normalizedBase(baseURL)
+        guard !id.isEmpty else {
+            return nil
+        }
+        return savedEndpoints().first {
+            $0.endpointID == id
+        }
     }
 
     /// 运行时只使用最近一次保存的接口。

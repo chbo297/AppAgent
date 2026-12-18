@@ -362,7 +362,16 @@ public final class AgentUI {
         viewController.invalidateHostReservedBottomHeight()
     }
 
-    /// 在 AppAgent 自己的窗口里打开 AppAgent 设置页；UI 隐藏时先显示，会话还在准备时不打开。
+    /// 供宿主独立打开模型配置。保存和清除均回传配置，清除时返回空配置。
+    public static func settingsNavigationController(
+        onSave: @escaping (AppAgentEndpointSettings) -> Void
+    ) -> UINavigationController {
+        let models = AppAgentSettingsViewController()
+        models.onSave = onSave
+        return AppAgentNavigationController(rootViewController: models)
+    }
+
+    /// 在 AppAgent 自己的窗口里打开模型配置。UI 隐藏时先显示，会话还在准备时不打开。
     public func presentSettings() {
         if !isVisible {
             show()

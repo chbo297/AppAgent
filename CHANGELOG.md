@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 设置直接打开模型配置，自定义接口可在「连接信息」中切换或新增。成功回答默认隐藏处理过程，宿主可通过 `AppAgentSettingsStore.alwaysShowThinkingProcess` 开启。（Codex）
 - 模型优先级支持按名称和协议即时筛选。清空搜索后按勾选顺序置顶，拖动可调整优先级。可单独测试已选项或匹配项，测试中显示进度并支持停止。（Codex）
 
 - 模型配置按接口地址分别保存，切换 OpenAI、Claude 和自定义接口可恢复各自的密钥、请求头和模型顺序。宿主可独立打开设置页。显示偏好改名为「回答后保留处理过程」。（Codex）
