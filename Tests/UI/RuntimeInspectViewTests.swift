@@ -213,6 +213,64 @@ final class RuntimeInspectViewTests: XCTestCase {
         XCTAssertTrue(shallow.contains("more subviews"))
     }
 
+    /// 按文字找视图：完全一致排在前面，按钮与其标题、列表行与其子标签各只报一次，
+    /// 被滚动容器裁掉的行标为屏外。
+    func testFindViewsRanksExactMatchesAndReportsVisibility() {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let list = UIScrollView(frame: root.bounds)
+        list.contentSize = CGSize(width: 320, height: 800)
+        root.addSubview(list)
+        let row = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        row.isAccessibilityElement = true
+        row.accessibilityLabel = "系统权限设置"
+        let rowLabel = UILabel(frame: row.bounds)
+        rowLabel.text = "系统权限设置"
+        row.addSubview(rowLabel)
+        list.addSubview(row)
+        let farLabel = UILabel(frame: CGRect(x: 0, y: 600, width: 320, height: 44))
+        farLabel.text = "系统权限设置说明"
+        list.addSubview(farLabel)
+        let button = UIButton(type: .system)
+        button.frame = CGRect(x: 0, y: 60, width: 200, height: 44)
+        button.setTitle("打开系统权限设置", for: .normal)
+        button.layoutIfNeeded()
+        list.addSubview(button)
+
+        let report = DefaultRuntimeInspectProvider.findReport(text: " 系统权限设置 ", roots: [(root, "root")])
+        let lines = report.split(separator: "\n").map(String.init)
+        XCTAssertTrue(lines[0].contains("找到 3 个"), report)
+        // 滚动视图可能自带指示条子视图，下标按实际位置取。
+        let index = { (view: UIView) -> Int in
+            list.subviews.firstIndex(of: view) ?? -1
+        }
+        XCTAssertTrue(lines[1].hasPrefix("[0/\(index(row))/0]") && lines[1].contains("屏内"), report)
+        XCTAssertTrue(lines[2].hasPrefix("[0/\(index(button))]") && lines[2].contains("屏内"), report)
+        XCTAssertTrue(lines[3].hasPrefix("[0/\(index(farLabel))]") && lines[3].contains("屏外"), report)
+
+        let missing = DefaultRuntimeInspectProvider.findReport(text: "不存在", roots: [(root, "root")])
+        XCTAssertTrue(missing.hasPrefix("没有文字含「不存在」"), missing)
+    }
+
+    func testFindViewsUsesDisplayedTitleBeyondSummaryLimit() {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        for index in 0..<16 {
+            let label = UILabel(frame: root.bounds)
+            label.text = "Row-\(index)"
+            root.addSubview(label)
+        }
+        let button = UIButton(frame: root.bounds)
+        button.setTitle("StartDemo", for: .normal)
+        button.setTitle("EndDemo", for: .selected)
+        button.isSelected = true
+        root.addSubview(button)
+        button.layoutIfNeeded()
+        let roots = [(root, "root")]
+        let match = DefaultRuntimeInspectProvider.findReport(text: "enddemo", roots: roots)
+        XCTAssertTrue(match.contains("[16]") && match.contains("EndDemo"), match)
+        let stale = DefaultRuntimeInspectProvider.findReport(text: "StartDemo", roots: roots)
+        XCTAssertTrue(stale.hasPrefix("没有"), stale)
+    }
+
     func testValueParsers() {
         XCTAssertEqual(DefaultRuntimeInspectProvider.parseRect("10, 20,30,40"), CGRect(x: 10, y: 20, width: 30, height: 40))
         XCTAssertNil(DefaultRuntimeInspectProvider.parseRect("10,20,30"))
@@ -323,6 +381,52 @@ final class RuntimeInspectViewTests: XCTestCase {
             #selector(UIView.setNeedsLayout), on: view, argCount: 1
         )
         XCTAssertTrue(wrongArity?.contains("argument") == true, "got \(wrongArity ?? "nil")")
+    }
+
+    func testInvocationChecksKVCKeysBeforeDispatch() {
+        let target = UILabel()
+        target.text = "Example"
+        let context = HostInspectionContext(scope: .all)
+        for (selector, key) in [("valueForKey:", "retainCount"), ("valueForKeyPath:", "self.retainCount")] {
+            let result = DefaultRuntimeInspectProvider.performSelector(
+                NSSelectorFromString(selector), on: target, args: [key], context: context
+            )
+            XCTAssertTrue((result as? String)?.hasPrefix("(selector key retainCount") == true)
+        }
+        let result = DefaultRuntimeInspectProvider.performSelector(
+            NSSelectorFromString("valueForKey:"), on: target, args: ["text"], context: context
+        )
+        XCTAssertEqual(result as? String, "Example")
+    }
+
+    func testSelectorInvocationRejectsMemoryMethodsAndReleasesNewObjects() {
+        let view = UIView()
+        let all = HostInspectionContext(scope: .all)
+        for name in ["autorelease", "retain", "release", "dealloc", "init", "initWithFrame:"] {
+            let rejection = DefaultRuntimeInspectProvider.selectorRejection(
+                NSSelectorFromString(name), on: view, argCount: name.hasSuffix(":") ? 1 : 0, context: all
+            )
+            XCTAssertTrue(rejection?.hasPrefix("(selector ") == true, "\(name): \(rejection ?? "nil")")
+        }
+
+        let probe = OwnershipReturnProbe()
+        autoreleasepool {
+            let token = DefaultRuntimeInspectProvider.performSelector(
+                NSSelectorFromString("newToken"), on: probe, args: [], context: all
+            )
+            XCTAssertTrue(token is NSObject, "got \(String(describing: token))")
+        }
+        XCTAssertNil(probe.lastToken, "newToken result leaked")
+    }
+}
+
+private final class OwnershipReturnProbe: UIView {
+    weak var lastToken: NSObject?
+
+    @objc func newToken() -> NSObject {
+        let token = NSObject()
+        lastToken = token
+        return token
     }
 }
 

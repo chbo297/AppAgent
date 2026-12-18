@@ -238,7 +238,7 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertEqual(objects.name, "app_runtime_inspect")
         XCTAssertEqual(objects.deferredGroup, ToolGroups.debug)
         // 看界面两边都有（呈现不同）；模拟操作只在 app_ui，内存与反射只在 app_runtime_inspect。
-        let shared: Set<String> = ["ui_hierarchy", "view_tree", "view_info"]
+        let shared: Set<String> = ["ui_hierarchy", "view_tree", "view_find", "view_info"]
         let uiOps = Set(RuntimeInspectTool.uiOperations)
         let debugOps = Set(RuntimeInspectTool.objectOperations)
         XCTAssertEqual(uiOps.intersection(debugOps), shared)

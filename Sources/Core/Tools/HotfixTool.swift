@@ -11,7 +11,8 @@ public struct HotfixTool: ToolProtocol {
     public let name = "app_hotfix"
     public var description: String {
         let lifetime = provider.isRuntimeOnly
-            ? "Temporary, current process only. Reopening a page can reuse a patch. Persistence requires a separate host save."
+            ? "Temporary, current process only. Reopening a page can reuse a patch. "
+                + (persistenceHint ?? "Persistence requires a separate host save.")
             : "The host provider controls when a patch takes effect."
         return """
         Only for hosts that enable runtime patches. \(lifetime)
@@ -64,16 +65,24 @@ public struct HotfixTool: ToolProtocol {
 
     public let deferredGroup: String?
 
-    public init(provider: HotfixProvider, deferredGroup: String? = nil) {
+    /// 宿主自己的持久保存方式，只对进程内补丁生效。SDK 不知道宿主用哪个工具保存，由宿主原样提供。
+    private let persistenceHint: String?
+
+    public init(provider: HotfixProvider, deferredGroup: String? = nil, persistenceHint: String? = nil) {
         self.provider = provider
         self.deferredGroup = deferredGroup
+        let hint = persistenceHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.persistenceHint = hint?.isEmpty == false ? hint : nil
     }
 
-    private func receipt(_ fields: [String: JSONValue]) -> Tool.Output {
+    private func receipt(_ fields: [String: JSONValue], installed: Bool) -> Tool.Output {
         var result = fields
         if provider.isRuntimeOnly {
             result["saved"] = .bool(false)
             result["lifetime"] = .string("current_process")
+            if installed, let persistenceHint {
+                result["persistence"] = .string(persistenceHint)
+            }
         }
         return .json(.object(result))
     }
@@ -111,7 +120,7 @@ public struct HotfixTool: ToolProtocol {
                 "applyMode": .string(result.applyMode),
                 "needsRestart": .bool(result.needsRestart),
                 "message": .string(result.message)
-            ])
+            ], installed: true)
         case "toggle":
             guard let name = arguments["name"]?.stringValue else {
                 return .error("'name' is required for toggle")
@@ -120,7 +129,7 @@ public struct HotfixTool: ToolProtocol {
             if case .bool(let b)? = arguments["enabled"] { enabled = b }
             let ok = await provider.setEnabled(name: name, enabled: enabled, context: context)
             guard ok else { return .error("no patch named '\(name)' (or re-enabling it failed).") }
-            return receipt(["success": .bool(true), "enabled": .bool(enabled)])
+            return receipt(["success": .bool(true), "enabled": .bool(enabled)], installed: enabled)
         case "remove":
             guard let name = arguments["name"]?.stringValue else {
                 return .error("'name' is required for remove")

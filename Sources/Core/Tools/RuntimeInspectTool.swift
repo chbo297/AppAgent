@@ -23,9 +23,10 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
     public static let uiToolName = "app_ui"
     public static let objectsToolName = "app_runtime_inspect"
 
-    public static let uiOperations = ["ui_hierarchy", "view_tree", "view_info", "view_activate", "page_navigate", "page_scroll"]
+    public static let uiOperations = ["ui_hierarchy", "view_tree", "view_find", "view_info",
+                                      "view_activate", "page_navigate", "page_scroll"]
     /// 两个工具都能看界面：app_ui 说页面名和控件文字，app_runtime_inspect 带类名和页面说明。
-    public static let objectOperations = ["ui_hierarchy", "view_tree", "view_info",
+    public static let objectOperations = ["ui_hierarchy", "view_tree", "view_find", "view_info",
                                           "property_value", "class_list", "method_list", "property_list",
                                           "property_set", "view_set", "view_invoke", "invoke"]
 
@@ -44,7 +45,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         case .objects:
             return """
                 Debug the host app's runtime: see the screen with class names (ui_hierarchy, view_tree, \
-                view_info), read values the app holds in memory such as page state or a \
+                view_find, view_info), read values the app holds in memory such as page state or a \
                 loaded server response (property_value), list classes, methods and properties, and — only \
                 when the user asks to change or debug the app — edit a view or property (view_set, \
                 property_set) or call a method (view_invoke, invoke; asks the user first). View paths come \
@@ -67,8 +68,9 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                     "detail": .string(description: "ui_hierarchy. full can be large.",
                                       enumValues: ["summary", "full"],
                                       defaultValue: .string("summary")),
-                    "path": .string(description: "Use path from hierarchy or tree, e.g. W1:0/2/1."),
+                    "path": .string(description: "Path from ui_hierarchy, view_tree or view_find."),
                     "maxDepth": .integer(description: "view_tree, default 12.", minimum: 1, maximum: 40),
+                    "text": .string(description: "Required for view_find: words shown in the view."),
                     "target": .string(description: "page_navigate: tab:<title or index>, pop, popToRoot or dismiss."),
                     "event": .string(description: "view_activate, default touchUpInside.",
                                      enumValues: ["touchUpInside", "touchDown", "touchUpOutside",
@@ -86,11 +88,12 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                     "op": .string(description: "Operation; see the usage guide for what each one needs.",
                                   enumValues: Self.objectOperations),
                     "_why": .string(description: "One sentence shown to the user when approval is needed. Give it for view_invoke / invoke."),
-                    "path": .string(description: "View path from ui_hierarchy / view_tree output (here or in app_ui). Used by view_tree, view_info, view_set and view_invoke."),
+                    "path": .string(description: "Path from ui_hierarchy, view_tree or view_find in either tool."),
                     "detail": .string(description: "ui_hierarchy only. 'summary' (default) or 'full' (very large).",
                                       enumValues: ["summary", "full"],
                                       defaultValue: .string("summary")),
                     "maxDepth": .integer(description: "view_tree depth limit (default 12).", minimum: 1, maximum: 40),
+                    "text": .string(description: "Required for view_find: words shown in the view."),
                     "key": .string(description: "view_set property: frame, bounds, center, alpha, hidden, cornerRadius, backgroundColor, text; other names go through KVC."),
                     "value": .string(description: "New value for view_set / property_set, always as a string: rect \"x,y,w,h\", point \"x,y\", color \"#RRGGBB\" or \"#RRGGBBAA\", bool \"true\"/\"false\", numbers as text."),
                     "class": .string(description: "Class name for method_list / property_list / invoke, and optional root for property_value / property_set. Short Swift names work."),
@@ -118,7 +121,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
     /// （自检把 demo 的 tab bar 改成了半透明蓝块，全程没有任何拦截）。
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
-        case "ui_hierarchy", "view_tree", "view_info",
+        case "ui_hierarchy", "view_tree", "view_find", "view_info",
              "class_list", "method_list", "property_list", "property_value":
             return .safe
         case "view_set", "property_set":
@@ -267,6 +270,12 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         case "view_tree":
             let path = arguments["path"]?.stringValue ?? ""
             return output(await provider.viewSubtree(path: path, maxDepth: max(1, min(40, depth)), context: context))
+        case "view_find":
+            guard let text = arguments["text"]?.stringValue,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .error("'text' is required for view_find")
+            }
+            return output(await provider.findViews(text: text, context: context))
         case "view_info":
             guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_info") }
             return output(await provider.viewInfo(path: path, context: context))
@@ -385,11 +394,15 @@ extension RuntimeInspectTool {
         controls, host classes). Wrapper layers are skipped; big subtrees collapse to "⊞ N views" with \
         the path to expand. Start here. detail='full' dumps everything and is very large.
         - view_tree (path?, maxDepth?): expand one subtree; omit path for the window root.
+        - view_find (text): views in every in-scope window whose text, title, placeholder or \
+        accessibility label contains the text, with path, page and whether it is on screen. Use it when \
+        you know the words; the summary collapses long lists. Native views only, not H5.
         - view_info (path): one view's live state (kind, page, frame, colors, text, subview count).
         - Pages are named by the host's page names and purposes, falling back to the page title; a class \
         name appears only for a page the host never described. For class names and code-level detail, \
         use app_runtime_inspect (debug group).
-        - Typical flow: ui_hierarchy → view_tree on the interesting path → view_info → act.
+        - Typical flow: ui_hierarchy → view_tree on the interesting path, or view_find for known text → \
+        view_info → act.
         - Leave confirmation dialogs to the user. Never use UI actions to bypass missing data operations
           or decide which of the user's items to delete. Paths are transient. After a stale path, inspect
           again only if the requested action still requires UI. Never retry by guessing a nearby index.
@@ -413,11 +426,11 @@ extension RuntimeInspectTool {
         separate approval.
         - Reads work on any host object: property_value walks properties, dictionary keys and array \
         indexes. Writes stay on UI object chains; limited scopes reject class singletons and arbitrary \
-        selectors. View paths come from app_ui ui_hierarchy / view_tree.
+        selectors. Use view_find for known text or ui_hierarchy for an overview.
 
         SEE THE SCREEN AS CODE
-        - ui_hierarchy / view_tree / view_info: same paths as app_ui, but with class names, superclasses \
-        and each page's class next to its product name and purpose.
+        - ui_hierarchy / view_tree / view_find / view_info: same paths as app_ui, but with class names, \
+        superclasses and each page's class next to its product name and purpose.
 
         READ APP DATA
         - property_value (keyPath, class?): starts from the innermost visible page (the selected child \

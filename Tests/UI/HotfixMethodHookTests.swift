@@ -2,6 +2,9 @@
 import XCTest
 import UIKit
 @testable import AppAgent
+#if canImport(AppAgentObjCSupport)
+import AppAgentObjCSupport
+#endif
 
 @objc(AppAgentHookProbe)
 class AppAgentHookProbe: NSObject {
@@ -24,6 +27,25 @@ class AppAgentHookProbe: NSObject {
 
     @objc dynamic class func buildTag() -> String {
         "1"
+    }
+}
+
+/// new / copy 家族的方法返回 +1 对象；反射调用方没接管就会泄漏，`lastToken` 用来观察。
+@objc(AppAgentOwnershipProbe)
+class AppAgentOwnershipProbe: NSObject {
+
+    weak var lastToken: NSObject?
+
+    @objc dynamic func newToken() -> NSObject {
+        let token = NSObject()
+        lastToken = token
+        return token
+    }
+
+    @objc dynamic func copyToken() -> NSObject {
+        let token = NSObject()
+        lastToken = token
+        return token
     }
 }
 
@@ -98,6 +120,30 @@ final class HotfixMethodHookTests: XCTestCase {
         XCTAssertEqual(AppAgentHookProbe.buildTag(), "1")
     }
 
+    /// new / copy / mutableCopy 家族照常可调，返回的 +1 由反射调用接管，调用结束后对象能释放。
+    @MainActor
+    func testOwnershipFamilyCallsWorkWithoutLeaking() throws {
+        let output = DefaultHotfixProvider.evaluate("""
+            var style = appagent.callClass('NSMutableParagraphStyle', 'new', []);
+            appagent.call(style, 'setLineSpacing:', [3]);
+            var frozen = appagent.call(style, 'copy', []);
+            var copied = appagent.call(frozen, 'mutableCopy', []);
+            appagent.call(copied, 'setLineSpacing:', [5]);
+            var same = appagent.call(style, 'performSelector:', ['self']);
+            [appagent.call(style, 'lineSpacing', []), appagent.call(copied, 'lineSpacing', []), appagent.call(same, 'lineSpacing', [])].join(',');
+            """, hooks: HotfixHookSet())
+        XCTAssertEqual(output, "3,5,3")
+
+        let probe = AppAgentOwnershipProbe()
+        for selector in ["newToken", "copyToken"] {
+            try autoreleasepool {
+                let token = try AppAgentMethodHook.invoke(target: probe, selector: selector, arguments: [])
+                XCTAssertTrue(token is NSObject, selector)
+            }
+            XCTAssertNil(probe.lastToken, "\(selector) result leaked")
+        }
+    }
+
     @MainActor
     func testRejectedCallsFailTheEvaluationAndRollBackEarlierHooks() {
         let probe = AppAgentHookProbe()
@@ -113,7 +159,17 @@ final class HotfixMethodHookTests: XCTestCase {
             ("appagent.hook('NSObject', 'canShow', 'after', function () {});", "has no instance method"),
             ("appagent.hook('AppAgentHookProbe', 'canShow', 'after', function () {});", "already hooked"),
             ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'add:to:', [1]);", "takes 2 arguments"),
-            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'add:to:', ['a', 2]);", "argument 0")
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'add:to:', ['a', 2]);", "argument 0"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'autorelease', []);", "manages object memory"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'release', []);", "manages object memory"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'init', []);", "init family"),
+            ("appagent.callClass('AppAgentHookProbe', 'alloc', []);", "alloc family"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'performSelector:', ['dealloc']);",
+             "cannot be passed as a selector argument"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'performSelector:withObject:afterDelay:', ['autorelease', null, 0]);",
+             "cannot be passed as a selector argument"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'valueForKey:', ['autorelease']);", "key autorelease"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'valueForKeyPath:', ['self.retain']);", "key retain")
         ]
         for item in cases {
             let hooks = HotfixHookSet()

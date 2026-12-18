@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `app_ui` 和 `app_runtime_inspect` 支持用 `view_find` 按文字定位原生控件。临时补丁可随回执提示宿主的保存入口。（IDEV、Codex）
+
 - 新增 `Tool.confirmValues`，供工具按指定顺序直接返回已核实的数值和短文本。设备信息支持只取系统名和版本号。
 
 - 热修复安装回执列出已注册事件，事件派发可通过 `onFailure` 接收回调异常，只有显式返回 `false` 才请求重试。调用标准属性 setter 前校验运行时可识别的对象类型。
@@ -58,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 助手回复可交付文件和 ZIP。图片在会话中展示缩略图，点开可分享原图。用户发送的照片和助手交付的图片共用黑底全屏预览，支持双指缩放、轻点图片或点左上角 × 关闭。iOS 18 起可从缩略图展开并收回，开启「减弱动态效果」时使用淡入淡出。宿主工具可直接交付内存数据或临时文件。
 
 ### Changed
+
+- 热修复和运行时检查统一校验内存管理调用，支持直接调用 `new`、`copy`、`mutableCopy` 并接管返回对象。（IDEV、Codex）
 
 - 精简文件、会话、截图、原生界面和工作区参数说明。会话读取统一展示 offset 和 limit，保留旧调用的分页语义。
 

@@ -37,6 +37,9 @@ public protocol RuntimeInspectProvider: Sendable {
     /// UIKit 包装层穿透、大子树折叠成统计并附上可二次调用的 path。
     /// 让首次调用用较少 token 拿到结构摘要，细节按需再问。
     func uiHierarchySummary(context: HostInspectionContext) async -> String
+    /// 按文字找视图：返回文字、占位符或无障碍标签含 `text` 的视图路径、所在页面和是否在屏内。
+    /// 摘要会折叠长列表，知道要找的文字时用它直接拿到路径，不必逐层展开。
+    func findViews(text: String, context: HostInspectionContext) async -> String
     /// 某路径视图的详细信息（类名、frame、层级关系、常用属性）。
     func viewInfo(path: String, context: HostInspectionContext) async -> String
     /// 改某路径视图：frame/bounds/center/alpha/hidden/backgroundColor/text/cornerRadius 走类型化解析，
@@ -85,6 +88,10 @@ public extension RuntimeInspectProvider {
             return "Inspection denied: viewSubtree is not supported by this runtime provider."
         }
         return await viewTree(maxDepth: maxDepth, context: context)
+    }
+
+    func findViews(text: String, context: HostInspectionContext) async -> String {
+        "Inspection denied: findViews is not supported by this runtime provider."
     }
 
     func viewInfo(path: String, context: HostInspectionContext) async -> String {

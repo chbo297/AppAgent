@@ -5,7 +5,7 @@
 ### 工具输出与安全模型（对标 Codex，但按 iOS 场景调整）
 
 - **输出有预算**：`AIAgentProfile.toolOutputMaxBytes`（默认 8KB）在 `LLMExecutor` 统一裁剪，按 UTF-8 字节切、回退到行边界、附「收窄查询」指引。单个工具可用 `ToolProtocol.outputMaxBytes` 抬高上限。起因：空壳 demo 的全量 `ui_hierarchy` 就 19KB，`class_list` 无过滤会返回进程里全部 78747 个 ObjC 类。
-- **`ui_hierarchy` 默认只给摘要**：VC 页面栈为骨架 + 语义锚点视图 + 大子树折叠成 `⊞ N views` 并附可二次调用的 path，实测 2.8KB vs 19KB。要全量得显式 `detail:"full"`。细节走 `view_tree(path:)` 钻取。
+- **`ui_hierarchy` 默认只给摘要**：VC 页面栈为骨架 + 语义锚点视图 + 大子树折叠成 `⊞ N views` 并附可二次调用的 path，实测 2.8KB vs 19KB。要全量得显式 `detail:"full"`。细节走 `view_tree(path:)` 钻取。知道文字时用 `view_find(text:)` 在当前作用域查原生视图，按完全匹配、可见性排序，最多返回 20 条路径。
 - **宿主优先范围**：`app_runtime_inspect` / `app_hotfix` / `app_user_defaults` / `file` 访问 `host://` 资源时默认 `scope:"host"`；`detail:"full"` 不扩大范围。`appagent/all` 必须通过 `.appAgentInspection` 单独确认，仅当前轮有效，读取与修改授权分开，不替代原有 op 授权，不绕过 readOnly。普通 host 检查不新增确认或模型调用。
 - **普通截图免 SDK 授权**：`screenshot` 的 app / workspace / screen、全屏 / 局部和所有 scope 均不申请 `.appAgentInspection`。app 的 `scope` 只选择目标，不是像素安全边界；允许混合 SDK/宿主视图、毛玻璃及范围外背景像素，使用 `drawHierarchy` 尽量保留真实渲染。仍检查取消、scene、有效尺寸、编码与内联大小；落盘遵守 readOnly、固定目录和符号链接/会话仓保护。特殊限制由已有显式 `toolExecutionGate` 提供，不新增默认安全闸门，也不改变其他内省、热修复或文件权限。
 - **路径可跨 window**：`0/2/1` 相对当前 scene 内符合范围的默认窗口；`W1:0/2/1` 中 `W1` 是稳定弱引用句柄，不是过滤后的数组下标。句柄、KVC、selector、JS 桥都在解析目标时校验范围。嵌入式 SDK 的普通 UIKit 子视图继承归属；宿主可用 `HostInspectionUIKit.markAppAgentOwned` 标记额外 SDK 根。不要整体排除共享 BOUIKit/BODragScroll。
@@ -31,14 +31,16 @@
 
 ### 运行时内省 / 热修复（`app_ui`、`app_runtime_inspect`、`app_hotfix`）
 
-这几个工具直接改运行时，「失败被报成成功」比功能缺失更危险——模型会拿着没生效的结果继续往下推。约定都在模拟器自检里有对应检查项（`checkKVCOps` / `checkReflectionGuards`）。`app_ui`（看界面、模拟用户操作）与 `app_runtime_inspect`（内存对象、反射、写属性，debug 组）共用一个 provider；看界面的三个 op 两边都有，只是 `app_ui` 用页面名、`app_runtime_inspect` 用类名，其余 op 各属一边：
+这几个工具直接改运行时，「失败被报成成功」比功能缺失更危险——模型会拿着没生效的结果继续往下推。约定都在模拟器自检里有对应检查项（`checkKVCOps` / `checkReflectionGuards`）。`app_ui`（看界面、模拟用户操作）与 `app_runtime_inspect`（内存对象、反射、写属性，debug 组）共用一个 provider；`ui_hierarchy`、`view_tree`、`view_find`、`view_info` 两边都有，只是 `app_ui` 用页面名、`app_runtime_inspect` 用类名，其余 op 各属一边：
 
+- **反射调用的所有权**。热修复和运行时检查共用选择子与 KVC 键检查，拒绝手工管理内存以及直接调用 alloc、init 家族。直接调用 new、copy、mutableCopy 家族时，桥按标准所有权约定接管返回对象。转交 SEL 时无法接管返回值，不传递这些选择子。
 - **反射只能传/收对象**。`perform(_:with:)` 按对象指针传参、按对象指针读返回值，碰上原始类型就是 ABI 不匹配：`setTag:` 会把 NSNumber 的**指针**当整数写进 tag（实测不是传进去的 7），`isHidden` 返回 BOOL、按对象 `takeUnretainedValue()` 会崩，返回结构体（`frame`）走 sret 更是必崩。所以 `DefaultRuntimeInspectProvider.selectorRejection` 先按 ObjC 类型编码筛一遍（参数全对象 + 返回 void/对象才放行，顺带校验参数个数），`view_invoke` / `invoke` / JS 桥 `appagent.uiInvoke` **三个入口都要过这道闸**。原始类型的属性让模型改走 `view_set` / `property_set`（KVC 会正确装箱）/ `property_value`。
 - **写类操作的成功判定是「以 `OK.` 起头」，不是「不在失败清单里」**。provider 的失败文案形态一堆（`Invalid rect '…'`、`Invalid alpha '…'`、`UIView has no text/title to set.`…），靠失败前缀清单漏一个就把没生效的修改当成功。所以 `view_set` / `property_set` 走 `mutationOutput`，provider 侧所有成功分支（含 KVC 兜底）统一以 `OK.` 开头。
 - **读也要判失败**：`property_value` 以前绕过判定直接 `.text(...)`，于是 `Failed to read …` / `(no target object for KVC…)` 被模型当成读到的值。
 - **属性读取不走 KVC 方法猜测**：每一段 keyPath 只读运行时声明的属性（含继承/自定义 getter）、允许直接访问的 ivar，或按接收者类型明确允许的 UIKit 状态 getter（hidden、userInteractionEnabled、enabled 及其 is 别名，isFirstResponder、isViewLoaded）；普通无参方法、动态解析/转发和未知 key 均拒绝，`scope:all` 也不放宽。按声明直接调用 getter 并按 ABI 装箱，直接读取 ivar，防止 `removeFromSuperview` 或优先于属性的 `get<Key>` 借 `.safe` 执行副作用；写操作的中间链及前后观察共用此读取路径。声明 getter 的实现仍属于可信宿主代码，SDK 不能证明其无副作用。回归见 `RuntimeInspectViewTests`。
 - **读取不设对象链限制，写入仍限 UI 链**：`property_value` 的 keyPath 可以穿过任意宿主对象、`NSDictionary` 的键和 `NSArray` 的下标，值按 description 输出（超过 2 万字符截断）；只保留范围归属，host 范围下值本身或集合里嵌套的 SDK 对象仍拒绝。`property_set` / `view_set` 的中间链只能是 UIView / UIViewController，被写属性的旧值必须是标量。真机上模型读详情页服务端下发的 `universalInfoRsp`（NSDictionary）被旧的「受限范围禁止遍历集合」拦下，整轮排查断在这里。带 `class` 的读写在 presented/nav/tab 链之外再按控制器树找最上层实例，宿主自建的 child 页面栈也能命中。回归见 `RuntimeInspectionScopeTests`。
 - **`app_hotfix` 的失败一律 `.error`**：`apply` 的 JS 报错、`toggle`/`remove` 指了不存在的槽位，都不能包成 `success:false` 的「成功调用」。`DefaultHotfixProvider.setEnabled` 要区分「槽位不存在」与「关掉了」（原来两者同走一条路，`!enabled` 恒真导致 toggle 未知补丁报成功）。
+- **临时补丁**。进程内回执带 `saved=false` 和 `lifetime=current_process`。宿主可通过 `HotfixTool(persistenceHint:)` 提供保存入口，应用或重新启用后随回执返回。
 - **补丁里的方法拦截归槽位所有**：JS 桥 `hook` / `hookClass` 经 `AppAgentMethodHook`（ObjCSupport，消息转发）拦截 ObjC 方法，`call` / `callClass` / `newObject` 按类型编码装拆箱，不支持的类型报错、不写垃圾值。一次 eval 装上的拦截记在槽位上：eval 失败整组恢复，`toggle` 关闭、`remove`、同名重新 `apply` 都先恢复原实现。alloc/new/copy/mutableCopy/init/dealloc 家族与运行时基础方法拒绝拦截，同一选择子一条继承链上只拦一层。hook / call 不按 scope 限制目标类（热修复是线下开发能力，产品决策），把关靠 `apply` 为 dangerous 的授权卡。被拦截的方法可能在后台线程调用，回调里不能用 ui* 桥。`applySynchronously` 供宿主不经会话、同步装补丁（不要求前台 scene，时机由宿主决定），槽位不绑 scene。回归见 `HotfixMethodHookTests`。
 - **注定失败的调用不许先问用户再失败**。`view_invoke` 的两类拒绝（选择器不在受限作用域白名单、签名带原始类型）看参数和方法签名就能判定，所以提到授权之前：`ToolProtocol.preflightRejection(for:session:)` 由 `LLMExecutor` 在弹决策卡**之前**调用一次，返回非 nil 就直接失败。真机上缺这一步，用户为一个不可能成功的 `view_invoke(delegate)` 点掉了 4.9 秒的「允许」，点完才报错——既白等，也在训练用户盲签。实现必须无副作用、不改运行时状态、不自己申请授权；提权作用域（appagent / all）不在预检里判，那本来就该走它自己的授权。回归见 `ToolPreflightTests`（拒绝时决策响应器零次被问 + `execute` 零次调用；放行时照旧问并执行）。
 - **模拟用户操作是 `.moderate`，不弹卡**。`view_activate` / `page_navigate` / `page_scroll` 能做的事不超过一个真实用户：宿主的 delegate、埋点、拦截逻辑全都照常跑（`page_navigate` 切 tab 会先问 `shouldSelect`、再补发 `didSelect`）。所以按普通改动对待，`toolMutationPolicy == .readOnly` 的硬边界仍然拦得住它们。**不做触摸事件注入**（要构造 `UITouch` / IOHID 事件，私有 API）：两条路径都不成立时报错，绝不返回一个让模型以为点过了的 `OK.`。

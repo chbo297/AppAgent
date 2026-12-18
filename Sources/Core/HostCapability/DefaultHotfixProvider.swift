@@ -332,8 +332,10 @@ public actor DefaultHotfixProvider: HotfixProvider {
             // （见 DefaultRuntimeInspectProvider.selectorRejection：原始类型的参数会被
             // 当指针写进去、原始类型的返回值按对象解引用会崩）。
             if let rejection = DefaultRuntimeInspectProvider.selectorRejection(
-                sel, on: view, argCount: args.count, context: inspection
-            ) { return reject(rejection) }
+                sel, on: view, argCount: args.count, firstArgument: args.first, context: inspection
+            ) {
+                return reject(rejection)
+            }
             do {
                 let result = try ObjCExceptionCatcher.performReturning {
                     DefaultRuntimeInspectProvider.performSelector(sel, on: view, args: args, context: inspection)

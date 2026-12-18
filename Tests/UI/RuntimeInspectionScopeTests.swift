@@ -697,12 +697,12 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         let session = AISession(id: UUID().uuidString)
         session.inspectionSceneIdentifier = "scene-A"
         session.decisionResponders = DecisionResponderCentral()
-        let operations = ["ui_hierarchy", "view_tree", "view_info", "view_set", "view_invoke",
+        let operations = ["ui_hierarchy", "view_tree", "view_find", "view_info", "view_set", "view_invoke",
                           "class_list", "method_list", "property_list", "property_value", "property_set", "invoke"]
         for operation in operations {
             let tool = RuntimeInspectTool.uiOperations.contains(operation) ? ui : objects
             _ = try await tool.execute(arguments: [
-                "op": .string(operation), "detail": .string("full"), "path": .string("0"),
+                "op": .string(operation), "detail": .string("full"), "path": .string("0"), "text": .string("x"),
                 "key": .string("tag"), "keyPath": .string("tag"), "value": .string("1"),
                 "class": .string("UIView"), "filter": .string("UI"), "selector": .string("setNeedsLayout")
             ], session: session)
@@ -806,6 +806,9 @@ private actor ScopeRecordingRuntimeProvider: RuntimeInspectProvider {
     func invoke(className: String, selector: String, argumentsJSON: String, context: HostInspectionContext) async -> String { record(context) }
     func viewSubtree(path: String, maxDepth: Int, context: HostInspectionContext) async -> String { record(context) }
     func viewInfo(path: String, context: HostInspectionContext) async -> String { record(context) }
+    func findViews(text: String, context: HostInspectionContext) async -> String {
+        record(context)
+    }
     func setViewValue(path: String, key: String, value: String, context: HostInspectionContext) async -> String { record(context) }
     func invokeOnView(path: String, selector: String, argumentsJSON: String, context: HostInspectionContext) async -> String { record(context) }
 }

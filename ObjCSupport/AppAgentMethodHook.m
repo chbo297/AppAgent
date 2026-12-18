@@ -561,8 +561,8 @@ static void InstallForwarder(Class cls) {
     SwizzledForwarders()[key] = [NSValue valueWithPointer:(const void *)previous];
 }
 
-/// ARC 方法家族：去掉前导下划线后以这些词开头，且后面不是小写字母。返回值带所有权，拦截或反射调用都会破坏内存管理。
-static BOOL InOwnershipFamily(NSString *selector) {
+/// ARC 方法家族：去掉前导下划线后以这些词开头，且后面不是小写字母。返回值带所有权，拦截会破坏内存管理。
+static NSString *OwnershipFamily(NSString *selector) {
     NSUInteger start = 0;
     while (start < selector.length && [selector characterAtIndex:start] == '_') {
         start++;
@@ -573,14 +573,30 @@ static BOOL InOwnershipFamily(NSString *selector) {
             continue;
         }
         if (rest.length == family.length) {
-            return YES;
+            return family;
         }
         unichar next = [rest characterAtIndex:family.length];
         if (next < 'a' || next > 'z') {
-            return YES;
+            return family;
         }
     }
-    return NO;
+    return nil;
+}
+
+static BOOL InOwnershipFamily(NSString *selector) {
+    return OwnershipFamily(selector) != nil;
+}
+
+/// 引用计数由 ARC 维护，手动调用只会造成过度释放或泄漏，且野指针崩溃无法用异常捕获。
+static BOOL ManagesMemory(NSString *selector) {
+    static NSSet<NSString *> *selectors;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        selectors = [NSSet setWithArray:@[
+            @"dealloc", @".cxx_destruct", @"retain", @"release", @"autorelease", @"retainCount"
+        ]];
+    });
+    return [selectors containsObject:selector];
 }
 
 static NSString *HookRejection(NSString *selector) {
@@ -588,11 +604,10 @@ static NSString *HookRejection(NSString *selector) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         reserved = [NSSet setWithArray:@[
-            @"forwardInvocation:", @"methodSignatureForSelector:", @"respondsToSelector:",
-            @"retain", @"release", @"autorelease", @"retainCount", @"class", @"dealloc", @".cxx_destruct"
+            @"forwardInvocation:", @"methodSignatureForSelector:", @"respondsToSelector:", @"class"
         ]];
     });
-    if ([reserved containsObject:selector]) {
+    if (ManagesMemory(selector) || [reserved containsObject:selector]) {
         return [NSString stringWithFormat:@"%@ is a runtime method and cannot be hooked", selector];
     }
     if (InOwnershipFamily(selector)) {
@@ -764,14 +779,40 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
     return expected;
 }
 
++ (NSString *)invocationRejectionForSelector:(NSString *)selector firstArgument:(id)firstArgument {
+    if (ManagesMemory(selector)) {
+        return [NSString stringWithFormat:@"%@ manages object memory and cannot be called", selector];
+    }
+    NSString *family = OwnershipFamily(selector);
+    if ([family isEqualToString:@"alloc"] || [family isEqualToString:@"init"]) {
+        return [NSString stringWithFormat:@"%@ is in the %@ family and cannot be called; use newObject", selector, family];
+    }
+    if (([selector isEqualToString:@"valueForKey:"] || [selector isEqualToString:@"valueForKeyPath:"])
+        && [firstArgument isKindOfClass:NSString.class]) {
+        // KVC calls a method named like the key, so each key is checked as a selector.
+        for (NSString *key in [firstArgument componentsSeparatedByString:@"."]) {
+            NSString *keyRejection = [self invocationRejectionForSelector:key firstArgument:nil];
+            if (keyRejection) {
+                return [NSString stringWithFormat:@"key %@", keyRejection];
+            }
+        }
+    }
+    return nil;
+}
+
++ (BOOL)selectorReturnsRetained:(NSString *)selector {
+    NSString *family = OwnershipFamily(selector);
+    return [family isEqualToString:@"new"] || [family isEqualToString:@"copy"] || [family isEqualToString:@"mutableCopy"];
+}
+
 + (id)invokeTarget:(id)target selector:(NSString *)selector arguments:(NSArray *)arguments error:(NSError **)error {
     if (!target || target == [NSNull null]) {
         HookFail(error, @"target is null");
         return nil;
     }
-    if (InOwnershipFamily(selector)
-        || [@[@"dealloc", @"retain", @"release", @"autorelease"] containsObject:selector]) {
-        HookFail(error, [NSString stringWithFormat:@"%@ manages object ownership and cannot be called; use newObject", selector]);
+    NSString *rejection = [self invocationRejectionForSelector:selector firstArgument:arguments.firstObject];
+    if (rejection) {
+        HookFail(error, rejection);
         return nil;
     }
     SEL sel = NSSelectorFromString(selector);
@@ -803,6 +844,15 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
             return nil;
         }
     }
+    for (NSUInteger index = 0; index < expected; index++) {
+        id value = arguments[index];
+        // Forwarders such as performSelector: and target-action can call a selector later, outside this check.
+        if (*SkipQualifiers([signature getArgumentTypeAtIndex:index + 2]) == ':' && [value isKindOfClass:NSString.class]
+            && (ManagesMemory(value) || InOwnershipFamily(value))) {
+            HookFail(error, [NSString stringWithFormat:@"%@ cannot be passed as a selector argument", value]);
+            return nil;
+        }
+    }
     NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
     invocation.target = target;
     invocation.selector = sel;
@@ -817,6 +867,12 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
     } @catch (NSException *exception) {
         HookFail(error, exception.reason ?: exception.name);
         return nil;
+    }
+    if (*SkipQualifiers(signature.methodReturnType) == '@' && [self selectorReturnsRetained:selector]) {
+        // Transfer the original +1 result directly to ARC before boxing nil.
+        void *result = NULL;
+        [invocation getReturnValue:&result];
+        return (__bridge_transfer id)result ?: [NSNull null];
     }
     return ReturnValueOf(invocation);
 }

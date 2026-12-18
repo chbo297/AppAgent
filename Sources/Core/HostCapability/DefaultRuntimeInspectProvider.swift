@@ -150,7 +150,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             }
             guard let obj = target else { return "(no target)" }
             let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8))) as? [Any] ?? []
-            if let rejection = Self.selectorRejection(sel, on: obj, argCount: args.count, context: context) { return rejection }
+            if let rejection = Self.selectorRejection(sel, on: obj, argCount: args.count,
+                                                       firstArgument: args.first, context: context) {
+                return rejection
+            }
             do {
                 let result = try ObjCExceptionCatcher.performReturning {
                     Self.performSelector(sel, on: obj, args: args, context: context)
@@ -202,7 +205,10 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
                 return "(selector \(selector) not found on \(type(of: view)))"
             }
             let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8))) as? [Any] ?? []
-            if let rejection = Self.selectorRejection(sel, on: view, argCount: args.count, context: context) { return rejection }
+            if let rejection = Self.selectorRejection(sel, on: view, argCount: args.count,
+                                                       firstArgument: args.first, context: context) {
+                return rejection
+            }
             do {
                 let result = try ObjCExceptionCatcher.performReturning {
                     Self.performSelector(sel, on: view, args: args, context: context)
@@ -259,6 +265,12 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
 
     public func uiHierarchySummary(context: HostInspectionContext) async -> String {
         await MainActor.run { Self.hierarchySummary(context: context) }
+    }
+
+    public func findViews(text: String, context: HostInspectionContext) async -> String {
+        await MainActor.run {
+            Self.findViews(matching: text, context: context)
+        }
     }
 
     public func viewSubtree(path: String, maxDepth: Int, context: HostInspectionContext) async -> String {
@@ -1085,7 +1097,9 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         out += "superview=\(parentName) subviews=\(childCount)\n"
         if let label = view as? UILabel { out += "text=\"\(label.text ?? "")\"\n" }
         if let field = view as? UITextField { out += "text=\"\(field.text ?? "")\"\n" }
-        if let button = view as? UIButton { out += "title=\"\(button.title(for: .normal) ?? "")\"\n" }
+        if let button = view as? UIButton {
+            out += "title=\"\(button.currentTitle ?? "")\"\n"
+        }
         return out
     }
 
@@ -1286,7 +1300,9 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         let pad = String(repeating: "  ", count: depth)
         var extra = ""
         if let label = view as? UILabel { extra = " text=\"\(label.text ?? "")\"" }
-        else if let button = view as? UIButton { extra = " title=\"\(button.title(for: .normal) ?? "")\"" }
+        else if let button = view as? UIButton {
+            extra = " title=\"\(button.currentTitle ?? "")\""
+        }
         else if let field = view as? UITextField { extra = " text=\"\(field.text ?? "")\"" }
         let hidden = view.isHidden ? " hidden" : ""
         out += "\(pad)[\(path)] \(HostUINaming.view(view, context: context)) frame=\(view.frame)\(extra)\(hidden)\n"
@@ -1345,11 +1361,15 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     /// 返回 nil = 可以调；返回字符串 = 拒绝理由（以 `(selector ` 起头，工具层按前缀判失败）。
     @MainActor
     static func selectorRejection(
-        _ sel: Selector, on obj: NSObject, argCount: Int, context: HostInspectionContext = .init()
+        _ sel: Selector, on obj: NSObject, argCount: Int, firstArgument: Any? = nil,
+        context: HostInspectionContext = .init()
     ) -> String? {
         let name = NSStringFromSelector(sel)
         guard HostInspectionUIKit.includes(obj, context: context) else {
             return "Inspection denied: selector target is outside scope."
+        }
+        if let reason = AppAgentMethodHook.invocationRejection(selector: name, firstArgument: firstArgument) {
+            return "(selector \(reason))"
         }
         // 实例对象给出它的类；类对象（invoke 走类方法时）给出元类，元类上的
         // “实例方法”正是它的类方法。两种情形用同一个查询。
@@ -1404,7 +1424,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     static func performSelector(
         _ sel: Selector, on obj: NSObject, args: [Any], context: HostInspectionContext = .init()
     ) -> Any? {
-        if let rejection = selectorRejection(sel, on: obj, argCount: args.count, context: context) {
+        if let rejection = selectorRejection(sel, on: obj, argCount: args.count, firstArgument: args.first, context: context) {
             return rejection
         }
         // The caller still needs ObjCExceptionCatcher for an exception thrown by host code.
@@ -1424,7 +1444,11 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         default:
             result = obj.perform(sel, with: args[0], with: args[1])
         }
-        return returnsVoid ? nil : result?.takeUnretainedValue()
+        guard !returnsVoid else {
+            return nil
+        }
+        return AppAgentMethodHook.returnsRetained(selector: NSStringFromSelector(sel))
+            ? result?.takeRetainedValue() : result?.takeUnretainedValue()
     }
 
     @MainActor
@@ -1463,7 +1487,9 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         let pad = String(repeating: "  ", count: indent)
         var extra = ""
         if let label = view as? UILabel { extra = " text=\"\(label.text ?? "")\"" }
-        else if let button = view as? UIButton { extra = " title=\"\(button.title(for: .normal) ?? "")\"" }
+        else if let button = view as? UIButton {
+            extra = " title=\"\(button.currentTitle ?? "")\""
+        }
         else if let field = view as? UITextField { extra = " text=\"\(field.text ?? "")\" placeholder=\"\(field.placeholder ?? "")\"" }
         let hidden = view.isHidden ? " hidden" : ""
         out += "\(pad)• \(HostUINaming.view(view, context: context)) frame=\(view.frame)\(extra)\(hidden)\n"
@@ -1567,7 +1593,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             if let t = field.text, !t.isEmpty { bits.append("\"\(clip(t))\"") }
             else if let p = field.placeholder, !p.isEmpty { bits.append("placeholder=\"\(clip(p))\"") }
         }
-        if let button = view as? UIButton, let t = button.title(for: .normal), !t.isEmpty {
+        if let button = view as? UIButton, let t = button.currentTitle, !t.isEmpty {
             bits.append("\"\(clip(t))\"")
         }
         if let id = view.accessibilityIdentifier, !id.isEmpty { bits.append("id=\(id)") }
@@ -1740,8 +1766,179 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         }
         guard found else { return "(no windows)" }
         out += "\n钻取：view_tree(path:\"W0:0/1\") 展开子树 · view_info(path:…) 看单个视图 · "
-        out += "ui_hierarchy(detail:\"full\") 拿全量（体积大，慎用）\n"
+        out += "view_find(text:…) 按文字找 · ui_hierarchy(detail:\"full\") 拿全量（体积大，慎用）\n"
         return out
+    }
+
+    // MARK: - 按文字找视图
+
+    private static let findLimit = 20
+
+    private struct FoundView {
+        let view: UIView
+        let path: String
+        let text: String
+        let byAccessibility: Bool
+        let exact: Bool
+    }
+
+    @MainActor
+    static func findViews(matching text: String, context: HostInspectionContext = .init()) -> String {
+        let windows: [UIWindow]
+        do {
+            windows = try HostInspectionUIKit.sceneWindows(context: context)
+        } catch {
+            return error.localizedDescription
+        }
+        var roots: [(view: UIView, path: String)] = []
+        for window in windows {
+            for root in HostInspectionUIKit.inspectionRoots(in: window, context: context) {
+                if let path = addressablePath(of: root, context: context) {
+                    roots.append((root, path))
+                }
+            }
+        }
+        guard !roots.isEmpty else {
+            return "(no windows)"
+        }
+        return findReport(text: text, roots: roots, context: context)
+    }
+
+    /// 与窗口无关的部分，测试可直接传普通根视图。
+    @MainActor
+    static func findReport(text: String, roots: [(view: UIView, path: String)],
+                           context: HostInspectionContext = .init()) -> String {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var found: [FoundView] = []
+        for root in roots {
+            collectMatches(in: root.view, path: root.path, query: query, context: context, into: &found)
+        }
+        guard !found.isEmpty else {
+            return "没有文字含「\(clip(query))」的原生视图。只查原生控件的文字、占位符和无障碍标签；"
+                + "网页内容用网页检查，图片或自绘的文字查不到。\n"
+        }
+        let ranked = found.map { item in
+            (item: item, visibility: visibility(of: item.view))
+        }.sorted { lhs, rhs in
+            if lhs.item.exact != rhs.item.exact {
+                return lhs.item.exact
+            }
+            return lhs.visibility.rank < rhs.visibility.rank
+        }
+        var out = "找到 \(found.count) 个文字含「\(clip(query))」的视图，完全一致和屏内的排在前面：\n"
+        for entry in ranked.prefix(findLimit) {
+            let item = entry.item
+            let shown = item.byAccessibility ? "a11y=\"\(clip(item.text))\"" : "\"\(clip(item.text))\""
+            var line = "[\(item.path)] \(HostUINaming.view(item.view, context: context)) \(shown)"
+            if let page = HostUINaming.owningPage(of: item.view, context: context) {
+                line += " · \(page)"
+            }
+            out += line + " · \(entry.visibility.label)\n"
+        }
+        if found.count > findLimit {
+            out += "另有 \(found.count - findLimit) 个未列出，换更具体的文字缩小范围。\n"
+        }
+        out += "下一步：view_info(path) 看单个视图；屏外的先 page_scroll(path) 再查。\n"
+        return out
+    }
+
+    /// 深度优先收集命中。返回子树里是否有命中：只靠无障碍标签命中的容器（如列表行会汇总子标签文字），
+    /// 子视图已经命中时不再重复列出；按钮命中后不再进入内部的标题 label。
+    @MainActor
+    @discardableResult
+    private static func collectMatches(in view: UIView, path: String, query: String,
+                                       context: HostInspectionContext,
+                                       into found: inout [FoundView]) -> Bool {
+        guard HostInspectionUIKit.canTraverse(view, context: context) else {
+            return false
+        }
+        let included = HostInspectionUIKit.includes(view, context: context)
+        let ownMatch = included ? matchingText(of: view, query: query) : nil
+
+        func record(_ text: String, byAccessibility: Bool) {
+            let exact = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(query, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
+            found.append(FoundView(view: view, path: path, text: text, byAccessibility: byAccessibility,
+                                   exact: exact))
+        }
+        if let ownMatch, view is UIControl {
+            record(ownMatch, byAccessibility: false)
+            return true
+        }
+        var childMatched = false
+        for (index, sub) in view.subviews.enumerated() {
+            let matched = collectMatches(in: sub, path: childPath(parent: path, index: index), query: query,
+                                         context: context, into: &found)
+            childMatched = childMatched || matched
+        }
+        if let ownMatch {
+            record(ownMatch, byAccessibility: false)
+            return true
+        }
+        if included, !childMatched, let label = view.accessibilityLabel, textMatches(label, query) {
+            record(label, byAccessibility: true)
+            return true
+        }
+        return childMatched
+    }
+
+    @MainActor
+    private static func matchingText(of view: UIView, query: String) -> String? {
+        let text: String?
+        switch view {
+        case let button as UIButton:
+            text = button.currentTitle
+        case let label as UILabel:
+            text = label.text
+        case let field as UITextField:
+            if let value = field.text, textMatches(value, query) {
+                return value
+            }
+            text = field.placeholder
+        case let textView as UITextView:
+            text = textView.text
+        default:
+            return nil
+        }
+        guard let text, textMatches(text, query) else {
+            return nil
+        }
+        return text
+    }
+
+    private static func textMatches(_ candidate: String, _ query: String) -> Bool {
+        candidate.range(of: query, options: [.caseInsensitive, .widthInsensitive]) != nil
+    }
+
+    /// 是否真能被用户看到：祖先链的隐藏与累计透明度，以及沿途裁剪容器（滚动视图默认裁剪）和窗口的可见区域。
+    /// 没挂到窗口时以最外层祖先为参照。
+    @MainActor
+    private static func visibility(of view: UIView) -> (rank: Int, label: String) {
+        var opacity: CGFloat = 1
+        var node: UIView? = view
+        var outermost = view
+        while let current = node {
+            opacity *= current.alpha
+            if current.isHidden || opacity <= 0.01 {
+                return (2, "已隐藏或透明")
+            }
+            outermost = current
+            node = current.superview
+        }
+        let reference: UIView = view.window ?? outermost
+        var rect = view.convert(view.bounds, to: reference)
+        var ancestor = view.superview
+        while let current = ancestor, current !== reference {
+            if current.clipsToBounds {
+                rect = rect.intersection(current.convert(current.bounds, to: reference))
+            }
+            ancestor = current.superview
+        }
+        rect = rect.intersection(reference.bounds)
+        if rect.isNull || rect.width < 1 || rect.height < 1 {
+            return (1, "屏外，需滚动或展开")
+        }
+        return (0, "屏内")
     }
 }
 #endif

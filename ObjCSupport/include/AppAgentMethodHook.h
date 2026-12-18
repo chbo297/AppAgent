@@ -62,8 +62,19 @@ typedef void (^AppAgentMethodHookHandler)(AppAgentHookInvocation *invocation);
 /// 恢复原实现。可重复调用。
 - (void)remove;
 
+/// 反射调用前的选择子检查，返回拒绝理由；可以调用时为 nil。
+/// 拒绝内存管理方法（dealloc / retain / release / autorelease / retainCount）与 alloc / init 家族，建对象用 `newObjectOfClassNamed:`。
++ (nullable NSString *)invocationRejectionForSelector:(NSString *)selector
+                                           firstArgument:(nullable id)firstArgument
+    NS_SWIFT_NAME(invocationRejection(selector:firstArgument:));
+
+/// new / copy / mutableCopy 家族返回 +1 对象，反射调用方须接管这一次所有权。
++ (BOOL)selectorReturnsRetained:(NSString *)selector
+    NS_SWIFT_NAME(returnsRetained(selector:));
+
 /// 反射调用：`target` 是对象或 Class（调类方法）。参数按方法签名拆箱；返回装箱后的值（void / nil 为 NSNull）。
-/// 返回带所有权的方法（alloc / new / copy / mutableCopy / init 家族）拒绝调用，建对象用 `newObjectOfClassNamed:`。
+/// 选择子和 KVC 键名共用反射检查。SEL 参数不能是内存管理方法或 alloc / new / copy / mutableCopy / init 家族；
+/// new / copy / mutableCopy 家族的返回值由这里接管所有权。
 + (nullable id)invokeTarget:(id)target
                    selector:(NSString *)selector
                   arguments:(NSArray *)arguments

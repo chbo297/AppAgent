@@ -15,6 +15,11 @@ Hosts can opt into on-demand patch management with
 summary for the group in the same tool central. Omitting the group keeps the
 tool available immediately. Loading a group does not grant runtime permissions.
 
+Hosts that save patches through their own tool pass `persistenceHint`. For a
+process-only provider the hint replaces the generic persistence sentence in the
+tool description and is returned as `persistence` after `apply` or enabling
+`toggle`. The SDK does not name host tools; the host supplies the whole sentence.
+
 `app_runtime_inspect`, `app_hotfix`, `app_user_defaults` and host
 resources accessed through `file` default to `scope: "host"`. Omit the parameter
 for normal work.

@@ -124,9 +124,9 @@ device_info, host_info, load_tools, app_ui, app_runtime_inspect, screenshot, wor
 通过 `FileResourceRegistry` 注入。其他业务 Provider 仍由宿主自行注册。
 
 **宿主能力工具（`Core/HostCapability/HostToolset.swift` 按可用 provider 装配）**：
-`app_ui`（看：ui_hierarchy / view_tree / view_info；模拟用户操作：view_activate / page_navigate / page_scroll，常驻）、
+`app_ui`（看：ui_hierarchy / view_tree / view_find / view_info；模拟用户操作：view_activate / page_navigate / page_scroll，常驻）、
 `app_runtime_inspect`（内存对象读取、类/方法反射、view_set / invoke，debug 组）、`app_hotfix`、`app_web_inspect`。
-两个运行时工具共用一个 `RuntimeInspectProvider`。`ui_hierarchy` / `view_tree` / `view_info` 两边都有，呈现不同：
+两个运行时工具共用一个 `RuntimeInspectProvider`。`ui_hierarchy` / `view_tree` / `view_find` / `view_info` 两边都有，呈现不同：
 `app_ui` 按产品说页面名、用途和控件文字，类名只在页面没有任何说明时兜底；`app_runtime_inspect` 给类名并附页面说明
 （`HostInspectionContext.perspective`）。页面名和用途由宿主经 `HostPageCatalog.describer` 提供。
 其余 op 只属于一边，调错工具直接报错。协议与默认实现都在 `Core/HostCapability/`。
