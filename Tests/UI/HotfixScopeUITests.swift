@@ -4,6 +4,71 @@ import UIKit
 @testable import AppAgent
 
 final class HotfixScopeUITests: XCTestCase {
+    func testRuntimeInstallReportsItsLifetimeAndRejectsRestartBeforeReplacing() async throws {
+        let provider = DefaultHotfixProvider()
+        let tool = HotfixTool(provider: provider)
+        let session = AISession(id: "runtime-patch")
+        session.inspectionSceneIdentifier = "test-scene"
+        let patch: [String: JSONValue] = [
+            "op": .string("apply"), "name": .string("demo"), "javascript": .string("'ok'")
+        ]
+        let applied = try await tool.execute(arguments: patch, session: session)
+        guard case .json(let result) = applied else {
+            return XCTFail(applied.stringValue)
+        }
+        XCTAssertEqual(result["applyMode"], .string("instant"))
+        XCTAssertEqual(result["needsRestart"], .bool(false))
+        XCTAssertEqual(result["saved"], .bool(false))
+        XCTAssertEqual(result["lifetime"], .string("current_process"))
+
+        var restart = patch
+        restart["applyMode"] = .string("restart")
+        restart["javascript"] = .string("throw Error('should not execute')")
+        let rejected = try await tool.execute(arguments: restart, session: session)
+        guard case .error(let reason) = rejected else {
+            return XCTFail("Unsupported timing must be explicit")
+        }
+        XCTAssertTrue(reason.contains("restart"))
+        let syncResult = await provider.applySynchronously(
+            name: "demo", javascript: "1", applyMode: "restart", summary: ""
+        )
+        XCTAssertFalse(syncResult.success)
+        let context = HostInspectionContext(sceneIdentifier: "test-scene")
+        let slots = await provider.list(context: context)
+        XCTAssertEqual(slots.count, 1)
+        XCTAssertEqual(slots.first?.enabled, true)
+        let toggled = try await tool.execute(arguments: [
+            "op": .string("toggle"), "name": .string("demo"), "enabled": .bool(true)
+        ], session: session)
+        guard case .json(let status) = toggled else {
+            return XCTFail(toggled.stringValue)
+        }
+        XCTAssertEqual(status["saved"], .bool(false))
+        XCTAssertEqual(status["lifetime"], .string("current_process"))
+        let fresh = await DefaultHotfixProvider().list(context: context)
+        XCTAssertTrue(fresh.isEmpty)
+    }
+
+    @MainActor
+    func testUITreeIsTextAndNativeSubviewTraversalUsesObjects() {
+        let root = UIView()
+        root.addSubview(UILabel())
+        let output = DefaultHotfixProvider.evaluate("typeof appagent.uiTree(2)", root: root)
+        XCTAssertEqual(output, "string")
+        let invalid = DefaultHotfixProvider.evaluate("appagent.uiTree(2).find(Boolean);", root: root)
+        XCTAssertTrue(invalid.hasPrefix("JS error: TypeError:"), invalid)
+        let valid = DefaultHotfixProvider.evaluate("""
+            var parent = appagent.newObject("UIView");
+            var child = appagent.newObject("UILabel");
+            appagent.call(parent, "addSubview:", [child]);
+            var views = appagent.call(parent, "subviews", []);
+            views.find(function (item) {
+                return appagent.call(item, "isKindOfClass:", ["UILabel"]);
+            }) === child;
+            """, root: root)
+        XCTAssertEqual(valid, "true")
+    }
+
     @MainActor
     func testIgnoredBridgeFailuresFailTheWholeEvaluation() {
         let root = UIView()

@@ -65,7 +65,18 @@ public actor DefaultHotfixProvider: HotfixProvider {
 
     // MARK: - HotfixProvider
 
+    public nonisolated let isRuntimeOnly = true
+
+    private static func unsupportedMode(_ mode: String) -> HotfixApplyResult {
+        HotfixApplyResult(success: false, applyMode: mode,
+                          message: "Only instant patches are supported in this process. Use host storage for restart.",
+                          needsRestart: false)
+    }
+
     public func apply(name: String, javascript: String, applyMode: String, summary: String, context: HostInspectionContext = .init()) async -> HotfixApplyResult {
+        guard applyMode == "instant" else {
+            return Self.unsupportedMode(applyMode)
+        }
         await adoptSyncSlots()
         guard let context = await Self.boundContext(context), !Task.isCancelled else {
             return HotfixApplyResult(success: false, applyMode: applyMode, message: "No unambiguous active scene for this patch.", needsRestart: false)
@@ -97,7 +108,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
             success: succeeded,
             applyMode: applyMode,
             message: output,
-            needsRestart: applyMode == "restart",
+            needsRestart: false,
             registeredEvents: hooks.registeredEvents
         )
     }
@@ -154,6 +165,9 @@ public actor DefaultHotfixProvider: HotfixProvider {
     /// 同名槽位要先 `remove`：这里拿不到 actor 里的旧槽位，旧拦截还在时同一方法会拒绝再拦。
     @MainActor
     public func applySynchronously(name: String, javascript: String, applyMode: String, summary: String) -> HotfixApplyResult {
+        guard applyMode == "instant" else {
+            return Self.unsupportedMode(applyMode)
+        }
         // 同名的上一次同步结果还没被 actor 收走：先恢复它的拦截再装新的。
         syncInbox.pending.removeAll { item in
             guard item.name == name else {

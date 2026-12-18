@@ -9,36 +9,43 @@ import Foundation
 
 public struct HotfixTool: ToolProtocol {
     public let name = "app_hotfix"
-    public let description = """
-        Manage host-app JS patch slots through the injected host provider. Choose an 'op':
-        - 'list': list installed patch slots
-        - 'apply': install/replace patch 'name' with 'javascript' ('applyMode': instant|restart)
-        - 'toggle': enable/disable patch 'name' via 'enabled'
-        - 'remove': remove patch 'name'
-        Only use when the host explicitly enables this capability for the current deployment. \
-        This may be an internally distributed Release build as well as a Debug build. \
-        instant patches take effect immediately; restart patches need an app restart.
-        Use the `appagent.` prefix for all JS calls: uiTree / uiInfo / uiSet / uiInvoke / log, plus \
-        appagent.hook(className, selector, 'before'|'after'|'instead', fn) / hookClass(...) to intercept ObjC or @objc dynamic methods \
+    public var description: String {
+        let lifetime = provider.isRuntimeOnly
+            ? "Temporary, current process only. Reopening a page can reuse a patch. Persistence requires a separate host save."
+            : "The host provider controls when a patch takes effect."
+        return """
+        Only for hosts that enable runtime patches. \(lifetime)
+        'list' shows installed slots. 'apply' installs/replaces 'name' with 'javascript'. \
+        'toggle' sets 'enabled'. 'remove' removes the slot.
+        JS bridge: appagent.uiTree(maxDepth) and appagent.uiInfo(path) return text. \
+        For child objects use appagent.call(view, 'subviews', []). \
+        appagent.uiSet(path, key, valueString), appagent.uiInvoke(path, selector, argsJSONString), appagent.log(text). \
+        appagent.hook(className, selector, 'before'|'after'|'instead', fn) / appagent.hookClass(...) intercept ObjC methods \
         (fn gets inv: target, args, setArg(i, v), getReturnValue(), setReturnValue(v), and invokeOriginal() in instead; \
-        an instead fn's return value is the method's), call(target, selector, args) / callClass(className, selector, args) / \
-        newObject(className). Pass native objects returned by these calls directly. A JS dictionary cannot construct a native object. Structs are objects with named fields (x, y, width, height; top, left, bottom, right; location, length). One hook per selector per class hierarchy; \
+        an instead fn's return value is the method's), appagent.call(target, selector, args) / appagent.callClass(className, selector, args) / \
+        appagent.newObject(className). Pass native objects returned by these calls directly. A JS dictionary cannot construct a native object. Structs are objects with named fields (x, y, width, height; top, left, bottom, right; location, length). One hook per selector per class hierarchy. \
         Disabling restores hooked methods, but existing view changes need explicit cleanup.
         """
-    public let parameters = Tool.Schema(
-        properties: [
-            "scope": HostInspectionScope.parameter,
-            "op": .string(description: "Operation.",
-                          enumValues: ["list", "apply", "toggle", "remove"]),
-            "_why": .string(description: "One sentence on why this is needed. Shown to the user when they are asked to approve; supply it for 'apply'."),
-            "name": .string(description: "Patch slot name."),
-            "javascript": .string(description: "JS patch source for apply."),
-            "applyMode": .string(description: "instant | restart", enumValues: ["instant", "restart"]),
-            "summary": .string(description: "Short human summary of the patch."),
-            "enabled": .boolean(description: "For toggle.")
-        ],
-        required: ["op"]
-    )
+    }
+
+    public var parameters: Tool.Schema {
+        Tool.Schema(
+            properties: [
+                "scope": HostInspectionScope.parameter,
+                "op": .string(description: "Operation.",
+                              enumValues: ["list", "apply", "toggle", "remove"]),
+                "_why": .string(description: "One sentence on why this is needed. Shown to the user when they are asked to approve; supply it for 'apply'."),
+                "name": .string(description: "Patch slot name."),
+                "javascript": .string(description: "JS patch source for apply."),
+                "applyMode": .string(description: "Activation timing.",
+                                     enumValues: provider.isRuntimeOnly ? ["instant"] : ["instant", "restart"]),
+                "summary": .string(description: "Short human summary of the patch."),
+                "enabled": .boolean(description: "For toggle.")
+            ],
+            required: ["op"]
+        )
+    }
+
     public let group = "host-hotfix"
     public let safetyLevel: Tool.SafetyLevel = .sensitive
 
@@ -60,6 +67,15 @@ public struct HotfixTool: ToolProtocol {
     public init(provider: HotfixProvider, deferredGroup: String? = nil) {
         self.provider = provider
         self.deferredGroup = deferredGroup
+    }
+
+    private func receipt(_ fields: [String: JSONValue]) -> Tool.Output {
+        var result = fields
+        if provider.isRuntimeOnly {
+            result["saved"] = .bool(false)
+            result["lifetime"] = .string("current_process")
+        }
+        return .json(.object(result))
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
@@ -84,18 +100,18 @@ public struct HotfixTool: ToolProtocol {
                   let js = arguments["javascript"]?.stringValue else {
                 return .error("'name' and 'javascript' are required for apply")
             }
-            let mode = arguments["applyMode"]?.stringValue ?? "restart"
+            let mode = arguments["applyMode"]?.stringValue ?? (provider.isRuntimeOnly ? "instant" : "restart")
             let summary = arguments["summary"]?.stringValue ?? ""
             let result = await provider.apply(name: name, javascript: js, applyMode: mode, summary: summary, context: context)
-            let payload = JSONValue.object([
-                "success": .bool(result.success),
+            guard result.success else {
+                return .error("hotfix apply failed: \(result.message)")
+            }
+            return receipt([
+                "success": .bool(true),
                 "applyMode": .string(result.applyMode),
                 "needsRestart": .bool(result.needsRestart),
                 "message": .string(result.message)
             ])
-            // 打补丁失败（JS 报错等）必须以 .error 收场：包成 .json 交回去的话
-            // 这次调用在过程区里是「成功」，模型也容易把 success:false 读漏。
-            return result.success ? .json(payload) : .error("hotfix apply failed: \(result.message)")
         case "toggle":
             guard let name = arguments["name"]?.stringValue else {
                 return .error("'name' is required for toggle")
@@ -104,7 +120,7 @@ public struct HotfixTool: ToolProtocol {
             if case .bool(let b)? = arguments["enabled"] { enabled = b }
             let ok = await provider.setEnabled(name: name, enabled: enabled, context: context)
             guard ok else { return .error("no patch named '\(name)' (or re-enabling it failed).") }
-            return .json(.object(["success": .bool(true), "enabled": .bool(enabled)]))
+            return receipt(["success": .bool(true), "enabled": .bool(enabled)])
         case "remove":
             guard let name = arguments["name"]?.stringValue else {
                 return .error("'name' is required for remove")

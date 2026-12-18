@@ -32,9 +32,17 @@ final class HotfixScopeTests: XCTestCase {
         let session = AISession(id: "hotfix-scope")
         session.inspectionSceneIdentifier = "scene"
         for op in ["list", "apply", "toggle", "remove"] {
-            _ = try await tool.execute(arguments: [
+            let output = try await tool.execute(arguments: [
                 "op": .string(op), "name": .string("patch"), "javascript": .string("1")
             ], session: session)
+            if op == "apply" {
+                guard case .json(let result) = output else {
+                    return XCTFail(output.stringValue)
+                }
+                XCTAssertEqual(result["applyMode"], .string("restart"))
+                XCTAssertNil(result["saved"])
+                XCTAssertNil(result["lifetime"])
+            }
         }
         let calls = await provider.calls
         XCTAssertEqual(calls, Array(repeating: HostInspectionContext(sceneIdentifier: "scene"), count: 4))

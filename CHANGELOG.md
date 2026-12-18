@@ -410,6 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 默认热修复工具只执行进程内临时补丁，拒绝不支持的重启模式，应用和切换回执明确未持久化。
+
 - 热修复首次安装、替换或重新启用失败时保留脚本供重试，列表统一显示为停用。
 
 - Endpoint settings preserve the first entry and its capabilities when a model and protocol pair appears more than once.

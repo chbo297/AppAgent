@@ -45,6 +45,11 @@ public struct HotfixApplyResult: Sendable, Codable {
 }
 
 public protocol HotfixProvider: Sendable {
+    /// True when the provider only installs patches in this process and cannot replay them on restart.
+    var isRuntimeOnly: Bool {
+        get
+    }
+
     // Providers must enforce context for slot metadata AND execution. Re-enabling a patch
     // cannot broaden its original scope or reuse an earlier turn's tool approval.
     /// 应用一段 JS 补丁到命名槽；applyMode 由服务端建议（instant/restart）。
@@ -55,4 +60,11 @@ public protocol HotfixProvider: Sendable {
     func list(context: HostInspectionContext) async -> [HotfixPatchInfo]
     /// 移除某命名补丁槽。
     func remove(name: String, context: HostInspectionContext) async -> Bool
+}
+
+public extension HotfixProvider {
+    // Existing custom providers retain their own restart semantics.
+    var isRuntimeOnly: Bool {
+        false
+    }
 }
