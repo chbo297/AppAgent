@@ -53,7 +53,9 @@ enum AppAgentModelService: Int, CaseIterable {
 @MainActor
 final class AppAgentModelServicePicker: UIStackView {
     var onSelect: ((AppAgentModelService) -> Void)?
+    var onSelectEndpoint: ((String) -> Void)?
     private let choices = UIStackView()
+    private let endpointsButton = UIButton(type: .system)
 
     init() {
         super.init(frame: .zero)
@@ -67,7 +69,13 @@ final class AppAgentModelServicePicker: UIStackView {
         heading.textColor = AppAgentAppearance.primaryText
         heading.text = "模型服务"
         heading.accessibilityTraits = .header
-        addArrangedSubview(heading)
+        endpointsButton.setTitle("切换接口", for: .normal)
+        endpointsButton.showsMenuAsPrimaryAction = true
+        endpointsButton.accessibilityIdentifier = "appagent_switch_custom_endpoint"
+        endpointsButton.isHidden = true
+        let header = UIStackView(arrangedSubviews: [heading, endpointsButton])
+        header.alignment = .center
+        addArrangedSubview(header)
         choices.spacing = 8
         choices.distribution = .fillEqually
         addArrangedSubview(choices)
@@ -104,7 +112,27 @@ final class AppAgentModelServicePicker: UIStackView {
         }
     }
 
+    func setCustomEndpoints(_ endpoints: [AppAgentEndpointSettings]) {
+        guard !endpoints.isEmpty else {
+            endpointsButton.menu = nil
+            endpointsButton.isHidden = true
+            return
+        }
+        var actions = endpoints.map { endpoint in
+            let id = endpoint.endpointID
+            let title = endpoint.enabledModels.first?.modelId ?? endpoint.baseURL
+            return UIAction(title: title, subtitle: endpoint.baseURL) { [weak self] _ in
+                self?.onSelectEndpoint?(id)
+            }
+        }
+        actions.append(UIAction(title: "新增接口", image: UIImage(systemName: "plus")) { [weak self] _ in
+            self?.onSelectEndpoint?("")
+        })
+        endpointsButton.menu = UIMenu(children: actions)
+    }
+
     func render(_ selected: AppAgentModelService) {
+        endpointsButton.isHidden = selected != .custom || endpointsButton.menu == nil
         for (service, view) in zip(AppAgentModelService.allCases, choices.arrangedSubviews) {
             guard let button = view as? UIButton, var config = button.configuration else {
                 continue

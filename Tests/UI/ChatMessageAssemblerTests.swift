@@ -655,7 +655,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
         }
         let messages = [user("一问", turn: 1), assistant(text: "答案", turn: 1)]
 
-        // 关闭「总是显示思考过程」：只有 .answered 的成功轮被抑制过程入口。
+        // 关闭「回答后保留处理过程」：只有 .answered 的成功轮被抑制过程入口。
         let answered = try XCTUnwrap(ChatMessageAssembler.assemble(
             messages, turnRecords: records([makeRecord(.answered)]),
             alwaysShowThinkingProcess: false

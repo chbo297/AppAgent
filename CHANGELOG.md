@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 模型配置按接口地址分别保存，切换 OpenAI、Claude 和自定义接口可恢复各自的密钥、请求头和模型顺序。宿主可独立打开设置页。显示偏好改名为「回答后保留处理过程」。（Codex）
+
 - `view_find` 可读取宿主补充的渲染文字。脚本用 `uiFind` 定位控件。宿主预览和脚本 `uiEdit` 共用 `NativeViewEdit` 校验、应用和撤销属性修改。（Codex）
 
 - `app_ui` 和 `app_runtime_inspect` 支持用 `view_find` 按文字定位原生控件。临时补丁可随回执提示宿主的保存入口。（IDEV、Codex）

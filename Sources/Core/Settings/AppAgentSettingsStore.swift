@@ -3,7 +3,7 @@
 //  AppAgent
 //
 //  AppAgentEndpointSettings 的本地持久化：非敏感字段走 UserDefaults，
-//  apiKey 单独存 Keychain（吸纳宿主工程的安全做法）。
+//  各服务的 API Key 和请求头仅写入 Keychain。
 //
 
 import Foundation
@@ -11,8 +11,15 @@ import Foundation
 public enum AppAgentSettingsStore {
     /// UserDefaults key（存不含 apiKey 的设置 JSON）。
     public static let storageKey = "com.appagent.endpointSettings"
-    /// Keychain account（存 apiKey）。
+
+    /// 旧版单接口凭据。首次保存多接口配置时迁移。
     public static let apiKeyAccount = "com.appagent.endpoint.apiKey"
+    static let credentialsAccount = "com.appagent.endpoint.credentials"
+
+    private static var storage: EndpointStorage {
+        EndpointStorage(defaults: defaults, read: AppAgentKeychain.get, write: AppAgentKeychain.set)
+    }
+
     /// Configuration changed; credentials are never included in the notification.
     public static let didChangeNotification = Notification.Name("AppAgentEndpointSettingsDidChange")
     private static let configurationLock = NSLock()
@@ -25,7 +32,8 @@ public enum AppAgentSettingsStore {
         }
         return defaults.data(forKey: storageKey) != nil
     }
-    /// UserDefaults key：是否「总是显示思考过程」。这是纯 UI 展示偏好，和端点/模型无关，
+
+    /// UserDefaults key：是否「回答后保留处理过程」。这是纯 UI 展示偏好，和端点/模型无关，
     /// 所以单独存一个键，不塞进 `AppAgentEndpointSettings` 的 save 校验里。
     public static let alwaysShowThinkingKey = "com.appagent.alwaysShowThinkingProcess"
 
@@ -40,66 +48,129 @@ public enum AppAgentSettingsStore {
         set { defaults.set(newValue, forKey: alwaysShowThinkingKey) }
     }
 
-    /// 读取已保存的设置；从未保存过时返回 nil。apiKey 从 Keychain 注入。
+    /// 运行时只使用最近一次保存的接口。
     public static func load() -> AppAgentEndpointSettings? {
+        savedEndpoints().first
+    }
+
+    /// 按最近使用顺序读取。
+    static func savedEndpoints() -> [AppAgentEndpointSettings] {
         configurationLock.lock()
         defer {
             configurationLock.unlock()
         }
-        guard let data = defaults.data(forKey: storageKey),
-              var settings = try? JSONDecoder().decode(AppAgentEndpointSettings.self, from: data)
-        else {
-            return nil
-        }
-        settings.apiKey = AppAgentKeychain.get(account: apiKeyAccount) ?? ""
-        return settings
+        return storage.load()
     }
 
-    /// 读取设置，无保存记录时返回未配置状态；宿主默认值由宿主自行注入。
     public static func loadOrDefault() -> AppAgentEndpointSettings {
         load() ?? AppAgentEndpointSettings()
     }
 
-    /// 保存设置：apiKey 写 Keychain，其余字段（apiKey 清空后）写 UserDefaults。
+    /// 手动保存与宿主授权共用此入口。保存某个接口不覆盖其他地址的配置。
     @discardableResult
     public static func save(_ settings: AppAgentEndpointSettings) -> Bool {
         configurationLock.lock()
-        let saved = persist(settings, defaults: defaults) { key in
-            AppAgentKeychain.set(key, account: apiKeyAccount)
-        }
+        let saved = storage.save(settings)
         configurationLock.unlock()
         guard saved else {
             return false
         }
-        Logger.info(
-            "AppAgentSettings",
-            "configuration saved: usable=\(settings.isUsable), hasKey=\(settings.hasUsableAPIKey)"
-        )
         NotificationCenter.default.post(name: didChangeNotification, object: nil)
         return true
     }
 
-    /// Separate persistence transaction allows failure testing without accessing real credentials.
-    static func persist(
-        _ settings: AppAgentEndpointSettings,
-        defaults: UserDefaults,
-        writeKey: (String) -> Bool
-    ) -> Bool {
-        let normalized = settings.normalized
-        var sanitized = normalized
-        sanitized.apiKey = ""
-        guard let data = try? JSONEncoder().encode(sanitized),
-              writeKey(normalized.apiKey) else {
-            return false
-        }
-        defaults.set(data, forKey: storageKey)
-        return true
-    }
-
-    /// Removes the credential and retains an empty configuration as an explicit clear marker.
-    /// Chat history and UI preferences are unaffected.
+    /// 用户确认清除全部配置后，保留空标记，避免宿主恢复默认配置。
     @discardableResult
     public static func clear() -> Bool {
         save(AppAgentEndpointSettings())
+    }
+}
+
+/// 调用方持有配置锁。测试使用独立偏好域和内存凭据。
+struct EndpointStorage {
+    private struct Credentials: Codable {
+        let apiKey: String
+        let headers: [String: String]
+    }
+
+    let defaults: UserDefaults
+    let read: (String) -> String?
+    let write: (String?, String) -> Bool
+
+    private var data: Data? {
+        defaults.data(forKey: AppAgentSettingsStore.storageKey)
+    }
+
+    func load() -> [AppAgentEndpointSettings] {
+        guard let data else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        guard var endpoints = try? decoder.decode([AppAgentEndpointSettings].self, from: data) else {
+            guard var previous = try? decoder.decode(AppAgentEndpointSettings.self, from: data) else {
+                return []
+            }
+            if !previous.baseURL.isEmpty {
+                previous.apiKey = read(AppAgentSettingsStore.apiKeyAccount) ?? ""
+            }
+            return [previous]
+        }
+        guard let encoded = read(AppAgentSettingsStore.credentialsAccount),
+              let credentials = try? decoder.decode([String: Credentials].self, from: Data(encoded.utf8)) else {
+            return endpoints
+        }
+        for index in endpoints.indices {
+            let key = endpoints[index].endpointID
+            endpoints[index].apiKey = credentials[key]?.apiKey ?? ""
+            endpoints[index].customHeaders = credentials[key]?.headers ?? [:]
+        }
+        return endpoints
+    }
+
+    func save(_ settings: AppAgentEndpointSettings) -> Bool {
+        let current = settings.normalized
+        let clearing = current == AppAgentEndpointSettings()
+        let previous = clearing ? [] : load()
+        let others = previous.filter {
+            !$0.baseURL.isEmpty && $0.endpointID != current.endpointID
+        }
+
+        // 钥匙串暂时不可读时，不能用空串覆盖其他服务的密钥。
+        guard (clearing || data == nil || !previous.isEmpty),
+              others.allSatisfy(\.hasUsableAPIKey) else {
+            return false
+        }
+        var endpoints = [current] + others
+        var credentials: [String: Credentials] = [:]
+        for index in endpoints.indices {
+            let item = endpoints[index]
+            credentials[item.endpointID] = Credentials(apiKey: item.apiKey, headers: item.customHeaders)
+            endpoints[index].apiKey = ""
+            endpoints[index].customHeaders = [:]
+        }
+        let encoder = JSONEncoder()
+        guard let metadata = try? encoder.encode(endpoints),
+              let secrets = try? encoder.encode(credentials) else {
+            return false
+        }
+        let legacy = data.flatMap {
+            try? JSONDecoder().decode(AppAgentEndpointSettings.self, from: $0)
+        }
+        let value = clearing ? nil : String(decoding: secrets, as: UTF8.self)
+        guard write(value, AppAgentSettingsStore.credentialsAccount) else {
+            return false
+        }
+        if legacy != nil && !write(nil, AppAgentSettingsStore.apiKeyAccount) {
+            _ = write(nil, AppAgentSettingsStore.credentialsAccount)
+            return false
+        }
+        defaults.set(metadata, forKey: AppAgentSettingsStore.storageKey)
+        return true
+    }
+}
+
+extension AppAgentEndpointSettings {
+    var endpointID: String {
+        AppAgentModelDiscovery.normalizedBase(baseURL)
     }
 }

@@ -83,7 +83,7 @@ Ordinary valid updates preserve existing runs; clear cancels them, including str
 loaded settings as ready for requests.
 
 The SDK store owns endpoint persistence. `save(_:)` and `clear()` return `Bool`; a false result
-must not be treated as a successful configuration change. Clear deletes the stored key and saves
+must not be treated as a successful configuration change. Clear deletes all saved credentials and writes
 an empty configuration marker, leaving UI preferences untouched. `hasSavedConfiguration` includes
 that marker: hosts may import legacy defaults only when it is false, never merely because the saved
 configuration is unusable. Successful changes emit `didChangeNotification` without credentials or
@@ -92,8 +92,11 @@ other `userInfo`; observers should reload the store.
 The settings page offers OpenAI (Responses), Claude (Anthropic Messages), and a custom endpoint.
 The official presets supply the URL. A custom endpoint keeps its URL, host headers, model capabilities,
 token limits and fallback order. Each service has its own draft while the editor is open.
-Save publishes the selected service through the same single-endpoint store used by hosts. “Clear model
-configuration” requires confirmation and invalidates discovery and availability probes. Its existing
+Save activates the selected endpoint and retains other addresses, including distinct ports.
+The editor restores saved profiles when reopened. The custom endpoint menu also supports adding a
+new address. The store keeps API keys and headers in Keychain and migrates the previous single
+endpoint on the first successful save. Hosts read only the active endpoint with `load()`.
+“Clear all model configurations” requires confirmation and invalidates discovery and availability probes. Its existing
 `onSave` callback fires only after successful persistence, including an **empty** settings value for
 clear. Always apply that value; filtering the callback by `isUsable` would leave the runtime configured:
 

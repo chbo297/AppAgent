@@ -340,6 +340,47 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertEqual(modelNames(controller), ["fast", "slow", "failed"])
     }
 
+    func testReopeningCustomEndpointCanSwitchBackToSavedOpenAI() throws {
+        let gateway = AppAgentEndpointSettings(
+            baseURL: "https://gateway.example/v1", apiKey: "gateway-fixture",
+            customHeaders: ["X-Route": "gateway"],
+            enabledModels: [.init(modelId: "company", apiProtocol: .openaiCompletions)]
+        )
+        let official = AppAgentEndpointSettings(
+            baseURL: "https://api.openai.com/v1", apiKey: "personal-fixture",
+            enabledModels: [.init(modelId: "personal", apiProtocol: .openaiResponses)]
+        )
+        var second = gateway
+        second.baseURL = "https://gateway.example:9443/v1"
+        second.apiKey = "second-fixture"
+        let controller = AppAgentSettingsViewController(endpoints: [gateway, official, second])
+        controller.loadViewIfNeeded()
+        let list = table(controller)
+        XCTAssertEqual(modelNames(controller), ["company"])
+        let picker = try XCTUnwrap(list.tableHeaderView as? AppAgentModelServicePicker)
+        picker.onSelectEndpoint?(second.endpointID)
+        XCTAssertEqual(try endpointField(controller, row: 1).text, second.apiKey)
+        picker.onSelectEndpoint?("")
+        XCTAssertEqual(try endpointField(controller, row: 1).text, "")
+        XCTAssertEqual(modelNames(controller), [])
+        picker.onSelectEndpoint?(gateway.endpointID)
+        XCTAssertEqual(try endpointField(controller, row: 1).text, gateway.apiKey)
+        try choose(.openAI, in: list)
+        let key = try endpointField(controller, row: 0)
+        XCTAssertTrue(key.isSecureTextEntry)
+        XCTAssertEqual(key.text, official.apiKey)
+        XCTAssertEqual(modelNames(controller), ["personal"])
+        var saved: AppAgentEndpointSettings?
+        controller.saveConfiguration = {
+            saved = $0
+            return true
+        }
+        let save = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+        let target = try XCTUnwrap(save.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(saved, official)
+    }
+
     func testOfficialPresetsIsolateCredentialsAndSaveNativeModel() async throws {
         let host = AppAgentEndpointSettings(
             baseURL: "https://gateway.example/v1", apiKey: "host-fixture",

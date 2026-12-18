@@ -588,7 +588,7 @@ extension AppAgentViewController {
               }
         let streamingText = session.uiState.streamingText
 
-        // 最终结果第一次开始输出时：先让过程区按「总是显示思考过程」开关收起（开）或
+        // 最终结果第一次开始输出时：先让过程区按「回答后保留处理过程」开关收起（开）或
         // 隐藏（关），再往下展示结果文案。组装器已据 `finalAnswerStarted` 得出目标态，
         // 这里只在「当前展示态和目标不一致」时做一次性重建触发它，避免每个 delta 全量重建。
         if let turnID = chatMessages[index].turnID,

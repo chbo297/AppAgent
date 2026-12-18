@@ -30,12 +30,18 @@ final class PromptCachingConfigurationTests: XCTestCase {
                 baseURL: " https://prompt-caching-config.invalid/v1 ",
                 apiKey: "synthetic-cache-test-key", enabledModels: [ref, duplicate]
             )
-            XCTAssertTrue(AppAgentSettingsStore.persist(settings, defaults: defaults) { key in
-                key == "synthetic-cache-test-key"
+            var credentials: [String: String] = [:]
+            let storage = EndpointStorage(defaults: defaults, read: { account in
+                credentials[account]
+            }, write: { value, account in
+                credentials[account] = value
+                return true
             })
+            XCTAssertTrue(storage.save(settings))
             let data = try XCTUnwrap(defaults.data(forKey: AppAgentSettingsStore.storageKey))
             XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(settings.apiKey))
-            let decoded = try JSONDecoder().decode(AppAgentEndpointSettings.self, from: data)
+            let decoded = try XCTUnwrap(storage.load().first)
+            XCTAssertEqual(decoded.apiKey, settings.apiKey)
             XCTAssertEqual(decoded.enabledModels.count, 1)
             XCTAssertEqual(decoded.enabledModels.first?.modelId, "configured")
             XCTAssertEqual(decoded.enabledModels.first?.supportsExplicitPromptCaching, enabled)

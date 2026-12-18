@@ -3,16 +3,27 @@
 //  AppAgentUI
 //
 //  设置落地页：「模型配置」（进入现有的模型/API 设置页）、「语音识别」（打包了多个识别引擎时
-//  才出现，进入引擎切换页）与「总是显示思考过程」开关（旁边的 ⓘ 点开浮窗解释）。
+//  才出现，进入引擎切换页）与「回答后保留处理过程」开关（旁边的 ⓘ 点开浮窗解释）。
 //
 
 #if canImport(UIKit)
 import UIKit
 
+public extension AgentUI {
+    /// 供未展示悬浮入口的宿主从自己的页面打开同一份设置。
+    static func settingsNavigationController(
+        onSave: @escaping (AppAgentEndpointSettings) -> Void
+    ) -> UINavigationController {
+        let menu = AppAgentSettingsMenuViewController()
+        menu.onModelSettingsSaved = onSave
+        return AppAgentNavigationController(rootViewController: menu)
+    }
+}
+
 final class AppAgentSettingsMenuViewController: UITableViewController {
     /// 保存或清除后的回调；清除时透传空配置，调用方仍须应用到运行时。
     var onModelSettingsSaved: ((AppAgentEndpointSettings) -> Void)?
-    /// 「总是显示思考过程」开关变化后的回调（宿主据此重建当前会话列表）。
+    /// 「回答后保留处理过程」开关变化后的回调（宿主据此重建当前会话列表）。
     var onAlwaysShowThinkingChanged: ((Bool) -> Void)?
 
     private enum Row: Int, CaseIterable {
@@ -65,7 +76,8 @@ final class AppAgentSettingsMenuViewController: UITableViewController {
             cell.detailTextLabel?.text = AppAgentVoiceRecognitionCentral.default.activeEngine.displayName
             cell.accessoryType = .disclosureIndicator
         case .alwaysShowThinking:
-            cell.textLabel?.text = "总是显示思考过程"
+            cell.textLabel?.text = "回答后保留处理过程"
+            cell.textLabel?.numberOfLines = 0
             cell.selectionStyle = .none
             cell.accessoryView = makeThinkingAccessory()
         }
@@ -88,7 +100,7 @@ final class AppAgentSettingsMenuViewController: UITableViewController {
         }
     }
 
-    // MARK: - 「总是显示思考过程」开关 + ⓘ 说明
+    // MARK: - 「回答后保留处理过程」开关 + ⓘ 说明
 
     /// accessoryView = [ⓘ 信息按钮] + [开关]，横向排布。
     private func makeThinkingAccessory() -> UIView {
@@ -116,13 +128,11 @@ final class AppAgentSettingsMenuViewController: UITableViewController {
 
     @objc private func showThinkingInfo() {
         let message = """
-        打开后：即使某轮成功给出最终结果，也会在结果上方保留可展开的「处理过程」入口（小三角 + 标题）。
+        开启后，回答完成时保留可展开的处理过程，方便回看。关闭后，仅显示最终结果。
 
-        关闭后：成功的回复只显示最终结果，界面更干净。
-
-        无论开关状态，报错或异常的回合都会保留过程入口（默认收起），并在结果下方给出错误摘要。
+        执行期间的进度展示不受影响。执行失败或中断时，始终保留处理过程。
         """
-        let alert = UIAlertController(title: "总是显示思考过程", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: "回答后保留处理过程", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "知道了", style: .default))
         present(alert, animated: true)
     }

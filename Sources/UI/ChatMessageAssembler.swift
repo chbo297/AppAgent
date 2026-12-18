@@ -41,7 +41,7 @@ public enum ChatMessageAssembler {
     ///   - expandedTurnIDs: 用户手动展开过的轮次。每轮结束后过程区默认折叠，但用户
     ///     自己点开的要在后续重建里保持展开。
     ///   - collapsedTurnIDs: 用户手动收起过的轮次，优先于运行中默认展开。
-    ///   - alwaysShowThinkingProcess: 「总是显示思考过程」设置。默认 `true` = 老行为（成功轮
+    ///   - alwaysShowThinkingProcess: 「回答后保留处理过程」设置。默认 `true` = 老行为（成功轮
     ///     也保留过程入口）。为 `false` 时，仅对**成功完成**（`.answered`）的轮次隐藏过程入口，
     ///     只留最终结果；报错 / 取消 / 中断 / 空回合不受影响，仍保留入口。
     public static func assemble(
@@ -127,7 +127,7 @@ public enum ChatMessageAssembler {
             let finalAnswerStarted = !turn.finalText.isEmpty
                 || !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-            // 「总是显示思考过程」关闭时，成功完成、或流式中已开始输出最终结果的轮次隐藏过程入口；
+            // 「回答后保留处理过程」关闭时，成功完成、或流式中已开始输出最终结果的轮次隐藏过程入口；
             // 报错 / 取消 / 中断 / 空回合与无轮次记录的消息都保留入口。
             let isAnsweredTurn: Bool
             switch record?.outcome {

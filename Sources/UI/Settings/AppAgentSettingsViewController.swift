@@ -37,7 +37,10 @@ public final class AppAgentSettingsViewController: UIViewController {
     private var credentialBaseURL: String
     private var service: AppAgentModelService
     private var modelRows: [ModelRow]
-    private var drafts: [AppAgentModelService: (AppAgentEndpointSettings, [ModelRow])] = [:]
+    private var savedEndpoints: [AppAgentEndpointSettings]
+    private var draftID: String
+    private var drafts: [String: (AppAgentEndpointSettings, [ModelRow])] = [:]
+    private var lastCustomID: String?
     private let servicePicker = AppAgentModelServicePicker()
 
     /// 探查 / 实测进行中，避免重复触发。
@@ -76,27 +79,31 @@ public final class AppAgentSettingsViewController: UIViewController {
         case endpoint, models, clear
     }
 
-    public init(settings: AppAgentEndpointSettings = AppAgentSettingsStore.loadOrDefault()) {
+    public convenience init() {
+        self.init(endpoints: AppAgentSettingsStore.savedEndpoints())
+    }
+
+    public convenience init(settings: AppAgentEndpointSettings) {
+        self.init(endpoints: [settings])
+    }
+
+    init(endpoints: [AppAgentEndpointSettings]) {
+        savedEndpoints = endpoints
+        let settings = endpoints.first ?? AppAgentEndpointSettings()
         service = .initial(for: settings)
         draft = settings
-        credentialBaseURL = settings.baseURL
         if settings == AppAgentEndpointSettings() {
             draft.baseURL = service.baseURL
         }
+        credentialBaseURL = draft.baseURL
+        draftID = draft.endpointID
         modelRows = Self.rows(for: settings)
         super.init(nibName: nil, bundle: nil)
     }
 
+    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        let settings = AppAgentSettingsStore.loadOrDefault()
-        service = .initial(for: settings)
-        draft = settings
-        credentialBaseURL = settings.baseURL
-        if settings == AppAgentEndpointSettings() {
-            draft.baseURL = service.baseURL
-        }
-        modelRows = Self.rows(for: settings)
-        super.init(coder: coder)
+        fatalError("init(coder:) is not supported")
     }
 
     private static func rows(for settings: AppAgentEndpointSettings) -> [ModelRow] {
@@ -131,7 +138,15 @@ public final class AppAgentSettingsViewController: UIViewController {
         servicePicker.onSelect = { [weak self] service in
             self?.selectService(service)
         }
+        let custom = savedEndpoints.filter {
+            AppAgentModelService.initial(for: $0) == .custom
+        }
+        servicePicker.setCustomEndpoints(custom)
+        servicePicker.onSelectEndpoint = { [weak self] id in
+            self?.selectService(.custom, endpointID: id)
+        }
         tableView.tableHeaderView = servicePicker
+
         // 常驻编辑态：拖拽把手始终可见，勾选仍走点击。
         tableView.isEditing = true
         view.addSubview(tableView)
@@ -179,15 +194,30 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private func selectService(_ selected: AppAgentModelService) {
-        guard selected != service else {
+    private func selectService(_ selected: AppAgentModelService, endpointID: String? = nil) {
+        guard selected != service || endpointID != nil else {
+            return
+        }
+        let requestedID = endpointID ?? (selected == .custom ? lastCustomID : nil)
+        let saved = savedEndpoints.first { endpoint in
+            AppAgentModelService.initial(for: endpoint) == selected
+                && (requestedID == nil || requestedID == endpoint.endpointID)
+                && !endpoint.baseURL.isEmpty
+        }
+        let id = requestedID ?? saved?.endpointID ?? selected.baseURL
+        guard selected != service || id != draftID else {
             return
         }
         view.endEditing(true)
         invalidateProbe()
-        drafts[service] = (draft, modelRows)
+        drafts[draftID] = (draft, modelRows)
+        if service == .custom {
+            lastCustomID = draftID
+        }
         service = selected
-        (draft, modelRows) = drafts[selected] ?? (.init(baseURL: selected.baseURL), [])
+        draftID = id
+        let initial = saved ?? AppAgentEndpointSettings(baseURL: selected.baseURL)
+        (draft, modelRows) = drafts[id] ?? (initial, Self.rows(for: initial))
         credentialBaseURL = draft.baseURL
         baseURLField.text = draft.baseURL
         apiKeyField.text = draft.apiKey
@@ -335,8 +365,8 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     func makeClearConfirmation() -> UIAlertController {
         let alert = UIAlertController(
-            title: "清除模型配置？",
-            message: "将删除已保存的 API Key、接口地址和模型配置，并停止正在进行的回复。聊天记录和显示偏好会保留。",
+            title: "清除所有模型配置？",
+            message: "将删除所有服务的 API Key、接口地址和模型配置，并停止正在进行的回复。聊天记录和显示偏好会保留。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -356,6 +386,10 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
         let settings = AppAgentEndpointSettings()
         drafts.removeAll()
+        savedEndpoints.removeAll()
+        lastCustomID = nil
+        draftID = ""
+        servicePicker.setCustomEndpoints([])
         service = .custom
         servicePicker.render(service)
         draft = settings
@@ -623,14 +657,17 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .endpoint:
+            let hint: String
             switch service {
-            case .openAI: return "使用 OpenAI API Key 连接 api.openai.com。"
-            case .claude: return "使用 Anthropic Console 的 API Key，连接 api.anthropic.com。"
-            case .custom: return "支持 OneAPI 等兼容网关。"
+            case .openAI: hint = "使用 OpenAI API Key 连接 api.openai.com。"
+            case .claude: hint = "使用 Anthropic Console 的 API Key，连接 api.anthropic.com。"
+            case .custom: hint = "支持兼容网关。"
             }
+            return hint + "各接口分别保存，点「保存」切换到当前接口。"
         case .models:
             return modelRows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "勾选启用，拖动可调整回退顺序。"
-        case .clear: return nil
+        case .clear:
+            return nil
         }
     }
 
@@ -694,7 +731,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         case .clear:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.backgroundColor = AppAgentAppearance.inputBarBackground
-            cell.textLabel?.text = "清除模型配置"
+            cell.textLabel?.text = "清除所有模型配置"
             cell.textLabel?.textColor = .systemRed
             cell.accessibilityIdentifier = "appagent_clear_model_configuration"
             return cell

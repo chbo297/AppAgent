@@ -3,58 +3,98 @@ import XCTest
 @testable import AppAgent
 
 final class EndpointSettingsPersistenceTests: XCTestCase {
-    func testClearRemovesCredentialAndKeepsEmptyMarkerWithoutClearingPreferences() throws {
-        let suite = "AppAgentPersistenceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-        }
-        var credential = ""
-        let configured = AppAgentEndpointSettings(
-            baseURL: "https://example.invalid/v1",
-            apiKey: "synthetic-test-credential",
-            enabledModels: [
-                AppAgentModelRef(modelId: "test", apiProtocol: .openaiCompletions)
-            ]
+    private let suite = "AppAgentPersistenceTests.\(UUID().uuidString)"
+    private lazy var defaults = UserDefaults(suiteName: suite)!
+    private var keys: [String: String] = [:]
+    private var failedAccount: String?
+    private var storage: EndpointStorage {
+        EndpointStorage(defaults: defaults, read: { account in
+            self.keys[account]
+        }, write: { value, account in
+            guard self.failedAccount != account else {
+                return false
+            }
+            self.keys[account] = value
+            return true
+        })
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private let official = AppAgentEndpointSettings(
+        baseURL: "https://api.openai.com/v1", apiKey: "personal-fixture",
+        enabledModels: [
+            .init(modelId: "primary", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true),
+            .init(modelId: "fallback", apiProtocol: .openaiResponses)
+        ], contextWindow: 64000, maxTokens: 1024
+    )
+    private let gateway = AppAgentEndpointSettings(
+        baseURL: "https://example.invalid:8443/v1", apiKey: "gateway-fixture",
+        customHeaders: ["X-Route": "private-fixture"],
+        enabledModels: [.init(modelId: "gateway", apiProtocol: .openaiCompletions)]
+    )
+
+    func testSwitchAndReopenPreservesEachEndpointAndCredentials() throws {
+        var second = gateway
+        second.baseURL = "https://example.invalid:9443/v1"
+        second.apiKey = "another-fixture"
+        second.customHeaders = [:]
+        let claude = AppAgentEndpointSettings(
+            baseURL: "https://api.anthropic.com/v1", apiKey: "claude-fixture",
+            enabledModels: [.init(modelId: "claude", apiProtocol: .anthropicMessages)]
         )
+        for endpoint in [official, gateway, claude, second] {
+            XCTAssertTrue(storage.save(endpoint))
+            XCTAssertEqual(storage.load().first, endpoint)
+        }
+        XCTAssertEqual(storage.load(), [second, claude, gateway, official])
+        var updated = official
+        updated.baseURL += "/"
+        updated.apiKey = "updated-fixture"
+        XCTAssertTrue(storage.save(updated))
+        XCTAssertEqual(storage.load(), [updated, second, claude, gateway])
+        let data = try XCTUnwrap(defaults.data(forKey: AppAgentSettingsStore.storageKey))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("fixture"))
+    }
+
+    func testMigrateSingleEndpointAndClearAllWithoutClearingPreferences() throws {
+        var previous = official
+        previous.apiKey = ""
+        defaults.set(try JSONEncoder().encode(previous), forKey: AppAgentSettingsStore.storageKey)
+        keys[AppAgentSettingsStore.apiKeyAccount] = official.apiKey
         defaults.set(true, forKey: AppAgentSettingsStore.alwaysShowThinkingKey)
-        XCTAssertTrue(AppAgentSettingsStore.persist(configured, defaults: defaults) {
-            credential = $0
-            return true
-        })
-        let encoded = try XCTUnwrap(defaults.data(forKey: AppAgentSettingsStore.storageKey))
-        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains(credential))
-        XCTAssertTrue(AppAgentSettingsStore.persist(AppAgentEndpointSettings(), defaults: defaults) {
-            credential = $0
-            return true
-        })
-        XCTAssertEqual(credential, "")
-        let clearedData = try XCTUnwrap(defaults.data(forKey: AppAgentSettingsStore.storageKey))
-        let cleared = try JSONDecoder().decode(AppAgentEndpointSettings.self, from: clearedData)
-        XCTAssertEqual(cleared.baseURL, "")
-        XCTAssertFalse(cleared.isUsable)
+        XCTAssertEqual(storage.load(), [official])
+        failedAccount = AppAgentSettingsStore.apiKeyAccount
+        XCTAssertFalse(storage.save(gateway))
+        XCTAssertEqual(storage.load(), [official])
+        failedAccount = nil
+        XCTAssertTrue(storage.save(gateway))
+        XCTAssertNil(keys[AppAgentSettingsStore.apiKeyAccount])
+        XCTAssertEqual(storage.load(), [gateway, official])
+        XCTAssertTrue(storage.save(AppAgentEndpointSettings()))
+        XCTAssertTrue(keys.isEmpty)
+        XCTAssertEqual(storage.load(), [AppAgentEndpointSettings()])
         XCTAssertTrue(defaults.bool(forKey: AppAgentSettingsStore.alwaysShowThinkingKey))
     }
 
-    func testCredentialFailureDoesNotPublishSavedOrClearedConfiguration() throws {
-        let suite = "AppAgentPersistenceTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-        }
-        let original = AppAgentEndpointSettings(baseURL: "https://original.invalid/v1")
-        XCTAssertTrue(AppAgentSettingsStore.persist(original, defaults: defaults) { _ in
-            true
-        })
+    func testCredentialFailureDoesNotPublishSavedOrClearedConfiguration() {
+        XCTAssertTrue(storage.save(official))
         let before = defaults.data(forKey: AppAgentSettingsStore.storageKey)
-        for replacement in [
-            AppAgentEndpointSettings(baseURL: "https://replacement.invalid/v1", apiKey: "synthetic"),
-            AppAgentEndpointSettings()
-        ] {
-            XCTAssertFalse(AppAgentSettingsStore.persist(replacement, defaults: defaults) { _ in
-                false
-            })
+        failedAccount = AppAgentSettingsStore.credentialsAccount
+        for replacement in [gateway, AppAgentEndpointSettings()] {
+            XCTAssertFalse(storage.save(replacement))
             XCTAssertEqual(defaults.data(forKey: AppAgentSettingsStore.storageKey), before)
+            XCTAssertEqual(storage.load(), [official])
         }
+        let unreadable = EndpointStorage(defaults: defaults, read: { _ in
+            nil
+        }, write: { _, _ in
+            XCTFail("Unreadable credentials must not be overwritten")
+            return true
+        })
+        XCTAssertFalse(unreadable.save(gateway))
     }
 }

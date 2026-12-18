@@ -280,7 +280,7 @@ public final class ChatMessageCell: UITableViewCell {
             hideStreamingCaret()
         }
 
-        // 成功完成轮在「总是显示思考过程」关闭时抑制过程入口；报错/异常回合不受影响。
+        // 成功完成轮在「回答后保留处理过程」关闭时抑制过程入口；报错/异常回合不受影响。
         if message.role == .assistant,
            let activity = message.activity,
            activity.shouldDisplayActivity,
