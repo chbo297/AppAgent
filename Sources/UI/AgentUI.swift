@@ -240,6 +240,15 @@ public final class AgentUI {
         setDisplayState(.expanded)
     }
 
+    /// 仅用于用户明确点选的发送操作。复用输入栏对会话、已有草稿和附件的检查，以及常规发送流程。
+    public func sendUserRequest(_ text: String, for session: AISession) throws {
+        try prepareDraft(text, for: session)
+        guard self.session === session, Self.foreground === self, isVisible else {
+            throw AgentUIError(message: "会话已切换，未发送")
+        }
+        viewController.dispatchOutgoingMessage(text: text)
+    }
+
     /// 将当前输入栏、小球和面板的可见遮挡转换到宿主网页视口坐标。
     public func workspaceOverlays(in view: UIView) -> [[String: Any]] {
         workspaceOverlays(in: view, using: state)

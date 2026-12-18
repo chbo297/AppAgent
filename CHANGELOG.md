@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 宿主可用 `AgentUI.sendUserRequest(_:for:)` 发送用户明确点选的操作。沿用当前会话、草稿和附件检查，普通建议继续用 `prepareDraft`。（Codex）
+
 - 设置直接打开模型配置，自定义接口可在「连接信息」中切换或新增。成功回答默认隐藏处理过程，宿主可通过 `AppAgentSettingsStore.alwaysShowThinkingProcess` 开启。（Codex）
 - 模型优先级支持按名称和协议即时筛选。清空搜索后按勾选顺序置顶，拖动可调整优先级。可单独测试已选项或匹配项，测试中显示进度并支持停止。（Codex）
 

@@ -683,6 +683,27 @@ final class AgentUITests: XCTestCase {
         XCTAssertEqual(bar.text, "My edit")
     }
 
+    func testExplicitRequestUsesInputPathAndProtectsDraft() async throws {
+        let agent = makeAgent()
+        let session = try await agent.prepareInitialSession()
+        let ui = makeUI(agent: agent, session: session, displayState: .collapsed)
+        defer {
+            dispose(ui)
+        }
+        ui.show()
+        let controller = ui.viewController
+        controller.usesFixedDebugReply = true
+        controller.inputBar.text = "保留"
+        XCTAssertThrowsError(try ui.sendUserRequest("继续", for: session))
+        XCTAssertEqual(controller.inputBar.text, "保留")
+        controller.inputBar.clearText()
+        try ui.sendUserRequest("继续", for: session)
+        XCTAssertEqual(controller.chatMessages.first?.text, "继续")
+        XCTAssertEqual(controller.chatMessages.count, 2)
+        XCTAssertTrue(controller.inputBar.text.isEmpty)
+        XCTAssertEqual(ui.displayState, .expanded)
+    }
+
     func testPrepareDraftRejectsStaleSessionAndAttachments() async throws {
         let agent = makeAgent()
         let first = try await agent.prepareInitialSession()
