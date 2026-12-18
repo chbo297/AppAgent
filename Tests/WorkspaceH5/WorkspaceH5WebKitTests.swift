@@ -1371,6 +1371,142 @@ extension H5Tests {
             } == [true, false])
             try browser.assertJS("sheet.open && window.layoutCount === 0")
         }
+        run("sheet/one continuous contact expands, scrolls, reverses and cancels") {
+            let browser = try H5Browser(content: page("""
+                <details id="panel" data-appagent-sheet>
+                    <summary>Places</summary>
+                    <div id="rows"><div style="height:1600px">List</div><input id="field"></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, prefersViewportSheet:true, width:400, height:800,
+                    insets:{
+                        top:50, bottom:30
+                    }
+                });
+                window.drag = (type, y, x = 100, node = rows) => {
+                    const e = new Event(type, {
+                        bubbles:true, cancelable:true
+                    });
+                    const p = {
+                        identifier:1, clientX:x, clientY:y
+                    };
+                    e.touches = type === "touchcancel" || type === "touchend" ? [] : [p];
+                    e.changedTouches = [p];
+                    node.dispatchEvent(e);
+                    return e.defaultPrevented;
+                };
+                window.at = (y, offset) => Math.abs(panel.getBoundingClientRect().top - y) < 1 &&
+                    Math.abs(rows.scrollTop - offset) < 1;
+                null
+                """)
+            try browser.waitForJS("panel.open && at(410, 0)")
+            try browser.assertJS("""
+                (() => {
+                    drag("touchstart", 720);
+                    if (!drag("touchmove", 620) || !at(310, 0)) {
+                        return false;
+                    }
+                    drag("touchmove", 360);
+                    if (!at(50, 0)) {
+                        return false;
+                    }
+                    drag("touchmove", 280);
+                    if (!at(50, 80)) {
+                        return false;
+                    }
+                    drag("touchmove", 320);
+                    if (!at(50, 40)) {
+                        return false;
+                    }
+                    drag("touchmove", 400);
+                    if (!at(90, 0)) {
+                        return false;
+                    }
+                    drag("touchcancel", 400);
+                    drag("touchstart", 600);
+                    const horizontal = drag("touchmove", 598, 190);
+                    drag("touchstart", 620, 100, field);
+                    const editing = drag("touchmove", 520, 100, field);
+                    return !horizontal && !editing && at(410, 0);
+                })()
+                """)
+            _ = try browser.evaluate("""
+                drag("touchstart", 720);
+                drag("touchmove", 210);
+                drag("touchcancel", 210);
+                rows.firstElementChild.style.height = "30px";
+                drag("touchstart", 720);
+                drag("touchmove", 110);
+                null
+                """)
+            try browser.assertJS("at(50, 0) && rows.scrollHeight <= rows.clientHeight")
+        }
+
+        run("sheet/momentum crosses full height and stops on the next contact") {
+            let browser = try H5Browser(content: page("""
+                <details id="panel" data-appagent-sheet data-appagent-snaps="collapsed 40% 90%">
+                    <summary>Places</summary><div id="rows"><div style="height:2300px">List</div></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.open && panel.getBoundingClientRect().height === 320")
+            _ = try browser.evaluate("""
+                const original = window.matchMedia.bind(window);
+                window.matchMedia = query => query === "(prefers-reduced-motion: reduce)"
+                    ? {
+                        matches:false
+                    } : original(query);
+                window.drag = (type, y, time) => {
+                    const e = new Event(type, {
+                        bubbles:true, cancelable:true
+                    });
+                    Object.defineProperty(e, "timeStamp", {
+                        value:time
+                    });
+                    const p = {
+                        identifier:1, clientX:50, clientY:y
+                    };
+                    e.touches = type === "touchend" ? [] : [p];
+                    e.changedTouches = [p];
+                    rows.dispatchEvent(e);
+                };
+                drag("touchstart", 730, 0);
+                drag("touchmove", 410, 160);
+                drag("touchend", 410, 165);
+                window.atRelease = rows.scrollTop;
+                null
+                """)
+            try browser.assertJS("window.atRelease === 0")
+            try browser.waitForJS("rows.scrollTop > 30 && panel.getBoundingClientRect().top === 80")
+            _ = try browser.evaluate("""
+                drag("touchstart", 200, 500);
+                window.stopped = rows.scrollTop;
+                setTimeout(() => {
+                    window.didWait = true;
+                }, 100);
+                null
+                """)
+            try browser.waitForJS("window.didWait")
+            try browser.assertJS("stopped === rows.scrollTop && stopped > 0")
+            _ = try browser.evaluate("""
+                const endTime = 500 + stopped + 50;
+                drag("touchmove", 200 + stopped + 50, endTime);
+                drag("touchend", 200 + stopped + 50, endTime + 1);
+                null
+                """)
+            try browser.waitForJS("rows.scrollTop === 0 && panel.getBoundingClientRect().height === 320")
+        }
+
         run("sheet/arbitrary stops, resizing, defaults and layout feedback") {
             let browser = try H5Browser(content: page("""
                 <details data-appagent-sheet="attached" data-appagent-snaps="collapsed 35% 70% 100% 70% bad"

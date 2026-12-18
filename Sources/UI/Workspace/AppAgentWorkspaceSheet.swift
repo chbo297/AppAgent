@@ -121,6 +121,14 @@ public enum AppAgentWorkspaceSheet {
             overflow: hidden !important;
             transition: none !important;
         }
+        details[data-appagent-sheet-continuous] > :nth-child(2) {
+            touch-action: pan-x pinch-zoom;
+            scroll-behavior: auto;
+            overflow-anchor: none;
+        }
+        details[data-appagent-sheet-continuous][data-appagent-sheet-dragging] {
+            --sheet-height: var(--appagent-sheet-drag-height) !important;
+        }
         details[data-appagent-sheet] > :nth-child(2) {
             box-sizing: border-box;
             max-height: max(0px, calc(var(--sheet-height) - var(--appagent-measured-summary, var(--appagent-sheet-summary-height, 48px)) - var(--sheet-inner-bottom, 0px)));
@@ -149,6 +157,7 @@ public enum AppAgentWorkspaceSheet {
                 ? reportWorkspaceSheet : () => {};
 
             const sheetStops = new WeakMap();
+            let stopSheetMotion = null;
             const defaults = ["collapsed", "50%", "100%"];
 
             function measureStops(sheet) {
@@ -189,6 +198,10 @@ public enum AppAgentWorkspaceSheet {
                 sheet.dataset.appagentSheetSize = stop.detent === "full" ? "large" : "medium";
                 sheet.style.setProperty("--sheet-body", stop.body + "px");
                 sheet.open = stop.detent !== "collapsed";
+                sheet.toggleAttribute("data-appagent-sheet-continuous", stops.length > 1);
+                if (index < stops.length - 1 && sheet.children[1]?.scrollTop) {
+                    sheet.children[1].scrollTop = 0;
+                }
             }
 
             function publishSheetPosition(sheet, changedByUser) {
@@ -316,16 +329,16 @@ public enum AppAgentWorkspaceSheet {
                     && boundSheets.has(element.parentElement) && element.parentElement.firstElementChild === element);
             }
 
-            function sheetOwnsTouch(sheet, target, dy = 0) {
+            function sheetOwnsTouch(sheet, target) {
                 for (let node = target; node && node !== sheet; node = node.parentElement) {
                     if (boundSheets.has(node) || node.matches("input,select,textarea,[contenteditable]:not([contenteditable=false])")) {
                         return false;
                     }
+                    if (node === sheet.children[1] && sheetStops.get(sheet)?.stops.length > 1) {
+                        continue;
+                    }
                     const overflow = getComputedStyle(node).overflowY;
                     if (["auto", "scroll", "overlay"].includes(overflow) && node.scrollHeight > node.clientHeight + 1) {
-                        if (sheetStops.has(sheet) && node.scrollTop <= 0 && dy >= 0) {
-                            continue;
-                        }
                         return false;
                     }
                 }
@@ -359,7 +372,78 @@ public enum AppAgentWorkspaceSheet {
                 boundSheets.add(sheet);
                 let start = null;
                 let bounds = null;
+                let momentumFrame = 0;
+
+                // Position follows one axis: panel height, then content offset beyond the last stop.
+                function moveBy(delta) {
+                    const previous = start.position;
+                    const next = Math.max(bounds.closed, previous + delta);
+                    const height = Math.min(bounds.expanded, next);
+                    if (height !== Math.min(bounds.expanded, previous) || !start.moved) {
+                        sheet.style.setProperty("--appagent-sheet-drag-height", height + "px");
+                        start.moved = true;
+                    }
+                    let offset = 0;
+                    if (start.body && (next > bounds.expanded || previous > bounds.expanded)) {
+                        offset = Math.min(next - height, Math.max(0, start.body.scrollHeight - start.body.clientHeight));
+                        start.body.scrollTop = offset;
+                    }
+                    start.position = height + offset;
+                    return start.position - previous;
+                }
+
+                function settle(projected) {
+                    const index = start.detents.reduce((nearest, height, index) =>
+                        Math.abs(height - projected) < Math.abs(start.detents[nearest] - projected)
+                            ? index : nearest, start.previousIndex);
+                    finish(0, {
+                        index, previousIndex: start.previousIndex
+                    });
+                }
+
+                function release(velocity) {
+                    const decay = 220;
+                    const projected = start.position + velocity * decay;
+                    if (!start.body || Math.abs(velocity) < 0.08 ||
+                        Math.max(start.position, projected) <= bounds.expanded ||
+                        matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                        settle(projected);
+                        return;
+                    }
+                    let last = performance.now();
+                    function coast(now) {
+                        if (!sheet.isConnected || !sheetLayout?.active) {
+                            finish();
+                            return;
+                        }
+                        const elapsed = Math.max(0, now - last);
+                        last = now;
+                        const factor = Math.exp(-elapsed / decay);
+                        const moved = moveBy(velocity * decay * (1 - factor));
+                        velocity *= factor;
+                        if ((velocity < 0 && start.position < bounds.expanded) || Math.abs(velocity) < 0.04 || (!moved && elapsed)) {
+                            settle(projected);
+                            return;
+                        }
+                        momentumFrame = requestAnimationFrame(coast);
+                    }
+                    momentumFrame = requestAnimationFrame(coast);
+                }
+
+                function interrupt() {
+                    if (momentumFrame) {
+                        settle(start.position);
+                    } else {
+                        finish();
+                    }
+                }
+
                 function finish(direction = 0, viewport = null) {
+                    cancelAnimationFrame(momentumFrame);
+                    momentumFrame = 0;
+                    if (stopSheetMotion === interrupt) {
+                        stopSheetMotion = null;
+                    }
                     const fromHeight = viewport ? sheet.getBoundingClientRect().height : 0;
                     if (bounds) {
                         sheet.removeAttribute("data-appagent-sheet-dragging");
@@ -375,6 +459,9 @@ public enum AppAgentWorkspaceSheet {
                             sheet.dataset.appagentSheetSize = start.size;
                         }
                         sheet.open = start.open;
+                        if (start.body) {
+                            start.body.scrollTop = start.offset;
+                        }
                     }
                     if (bounds && start?.detents) {
                         refreshViewportSheet();
@@ -383,13 +470,16 @@ public enum AppAgentWorkspaceSheet {
                     bounds = null;
                 }
                 sheet.addEventListener("touchstart", event => {
-                    finish();
+                    interrupt();
                     if (event.touches.length === 1
                         && sheetOwnsTouch(sheet, event.target)) {
                         const point = event.touches[0];
                         const height = sheet.getBoundingClientRect().height;
                         const isViewport = sheetStops.has(sheet) && sheetLayout?.active;
+                        const body = isViewport && sheetStops.get(sheet).stops.length > 1 ? sheet.children[1] : null;
+                        const offset = Math.max(0, body?.scrollTop || 0);
                         start = {
+                            body, offset, position: height + offset,
                             id: point.identifier, x: point.clientX, y: point.clientY, open: sheet.open,
                             size: sheetSize(sheet), height,
                             detents: isViewport ? sheetStops.get(sheet).stops.map(stop => stop.height) : null,
@@ -415,12 +505,13 @@ public enum AppAgentWorkspaceSheet {
                         if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) {
                             return;
                         }
-                        if (Math.abs(dx) >= Math.abs(dy) || !sheetOwnsTouch(sheet, event.target, dy)) {
+                        if (Math.abs(dx) >= Math.abs(dy) || !sheetOwnsTouch(sheet, event.target)) {
                             finish();
                             return;
                         }
 
                         if (start.detents) {
+                            stopSheetMotion = interrupt;
                             viewportAnimations.get(sheet)?.cancel();
                             bounds = {
                                 closed: start.detents[0], expanded: start.detents[start.detents.length - 1]
@@ -443,14 +534,20 @@ public enum AppAgentWorkspaceSheet {
                         reportSheetDrag(sheet, true);
                     }
                     event.preventDefault();
-                    if (start.detents && event.timeStamp > start.lastTime) {
-                        start.velocity = (start.lastY - point.clientY) / (event.timeStamp - start.lastTime);
+                    if (start.detents) {
+                        const moved = moveBy(start.lastY - point.clientY);
+                        const elapsed = event.timeStamp - start.lastTime;
+                        if (elapsed > 0) {
+                            const speed = moved / elapsed;
+                            start.velocity = speed * start.velocity > 0 && elapsed < 80
+                                ? start.velocity * 0.4 + speed * 0.6 : speed;
+                        }
                         start.lastY = point.clientY;
                         start.lastTime = event.timeStamp;
+                    } else {
+                        sheet.style.setProperty("--appagent-sheet-drag-height",
+                            Math.max(bounds.closed, Math.min(bounds.expanded, start.height - dy)) + "px");
                     }
-                    const height = start.height - dy;
-                    sheet.style.setProperty("--appagent-sheet-drag-height",
-                        Math.max(bounds.closed, Math.min(bounds.expanded, height)) + "px");
                 }, {
                     passive: false
                 });
@@ -473,14 +570,9 @@ public enum AppAgentWorkspaceSheet {
                         event.preventDefault();
                     }
                     if (start.detents && bounds) {
-                        const velocity = event.timeStamp - start.lastTime < 100 ? start.velocity : 0;
-                        const projected = start.height - dy + Math.max(-2, Math.min(2, velocity)) * 160;
-                        const index = start.detents.reduce((nearest, height, index) =>
-                            Math.abs(height - projected) < Math.abs(start.detents[nearest] - projected)
-                                ? index : nearest, start.previousIndex);
-                        finish(0, {
-                            index, previousIndex: start.previousIndex
-                        });
+                        moveBy(start.lastY - point.clientY);
+                        const velocity = event.timeStamp - start.lastTime < 80 ? start.velocity : 0;
+                        release(Math.max(-3, Math.min(3, velocity)));
                         return;
                     }
                     finish(swipe ? dy : 0);
@@ -588,6 +680,9 @@ public enum AppAgentWorkspaceSheet {
             });
 
             function updateSheetLayout(layout) {
+                if (!layout.active || layout.epoch !== sheetLayout?.epoch) {
+                    stopSheetMotion?.();
+                }
                 sheetLayout = layout;
                 if (!layout.active) {
                     lastSheetPosition = null;
