@@ -115,6 +115,7 @@ enum AppAgentWorkspaceBridgeScript {
                     }, position));
                 }
             }
+            \(AppAgentWorkspaceControls.script)
             \(AppAgentWorkspaceSheet.script)
             \(AppAgentWorkspaceFeedback.script)
             function setDisplayState(state) {

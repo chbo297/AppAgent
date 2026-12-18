@@ -12,15 +12,18 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     private var deadline: Task<Void, Never>?
     private var started = false
     private var checkingActions = false
+    private var supportsAction: ((String) -> Bool)?
+    private var unsupported: Set<String> = []
     private var nativeActions: Set<String> = []
     private var skippedDuringLoad: Set<String> = []
 
     static func run(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue],
-                    scripts: [String] = []) async throws -> JSONValue {
+                    scripts: [String] = [], supportsAction: ((String) -> Bool)? = nil) async throws -> JSONValue {
         guard workspace.h5.isShown, !(workspace.h5.files["index.html"] ?? "").isEmpty else {
             throw AppAgentWorkspaceH5Error.invalid("verify needs a visible H5 page")
         }
         let verifier = try AppAgentWorkspaceVerifier(workspace: workspace, layout: layout, steps: steps, scripts: scripts)
+        verifier.supportsAction = supportsAction
         return try await verifier.replay()
     }
 
@@ -31,6 +34,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(handler, forURLScheme: AppAgentWorkspaceSchemeHandler.scheme)
+        let images = AppAgentWorkspaceImageSchemeHandler { _ in
+            nil
+        }
+        configuration.setURLSchemeHandler(images, forURLScheme: AppAgentWorkspaceImageSchemeHandler.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
             source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -103,6 +110,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         case "verificationSteps":
             checkingActions = true
         case "invoke", "send", "requestChanges", "slotCommand", "switchView", "setDisplayState":
+            if (type == "send" || type == "invoke"), let name = body["tool"] as? String,
+               name.utf8.count <= 96, unsupported.count < 6, supportsAction?(name) == false {
+                unsupported.insert(name)
+            }
             if checkingActions {
                 nativeActions.insert(type)
             } else {
@@ -139,6 +150,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 let data = try JSONSerialization.data(withJSONObject: raw)
                 var report = try JSONDecoder().decode([String: JSONValue].self, from: data)
                 // 只报告尝试过的调用类型。即使页面乐观更新成功，也不能据此判定原生交互通过。
+                if !self.unsupported.isEmpty {
+                    report["unsupportedActions"] = .array(self.unsupported.sorted().map(JSONValue.string))
+                    report["passed"] = .bool(false)
+                }
                 if !self.nativeActions.isEmpty {
                     report["passed"] = .bool(false)
                     report["requiresDevice"] = .array(self.nativeActions.sorted().map(JSONValue.string))
@@ -227,7 +242,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             case "valid": return node.validity?.valid ?? null;
             case "height": return Math.round(node.getBoundingClientRect().height);
             case "value": case "checked": case "open": return node[step.property] ?? null;
-            case "aria-selected": case "aria-expanded": return node.getAttribute(step.property);
+            case "aria-current": case "aria-selected": case "aria-expanded": return node.getAttribute(step.property);
             default: throw Error("Unsupported observed property");
             }
         }
@@ -250,7 +265,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             const x = point.x;
             const y = point.y;
             const hit = document.elementFromPoint(x, y);
-            if (!hit || !node.contains(hit) || hit.closest(":disabled,[inert]")) {
+            if (!hit || !node.contains(hit) || hit.closest(":disabled,aa-tab[disabled],[inert]")) {
                 throw Error("Target blocked or disabled");
             }
             function pointer(type, pos) {
@@ -310,8 +325,70 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             return step.change === "increase" ? after > before : after < before;
         }
+        // Layout hints never decide whether a page may be saved.
+        const warnings = new Set();
+        function inspectLayout() {
+            const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a";
+            let remaining = 512;
+            for (const node of document.querySelectorAll(controls)) {
+                if (warnings.size >= 6 || remaining-- <= 0) {
+                    break;
+                }
+                const rect = node.getBoundingClientRect();
+                if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight || !visiblePoint(node)) {
+                    continue;
+                }
+                const text = node.textContent.trim();
+                const label = node.id ? "#"+node.id.slice(0,40) : node.localName+" "+text.slice(0,16);
+                const icon = node.matches("aa-icon") ? node : node.shadowRoot?.querySelector("aa-icon");
+                if (icon?.hasAttribute("data-aa-missing") && !icon.hasAttribute("src")
+                    && !icon.getAttribute("name")?.startsWith("host:")) {
+                    warnings.add(label+" missing symbol "+String(icon.getAttribute("name")).slice(0,64));
+                }
+                if (node.matches("aa-icon")) {
+                    continue;
+                }
+                const glyph = /^[\\u2300-\\u23ff\\u25a0-\\u25ff\\u2600-\\u27bf\\u2b00-\\u2bff]|[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]/;
+                if (text.length <= 24 && glyph.test(text) && !node.querySelector("svg,img,aa-icon") && !icon) {
+                    warnings.add(label+' check placeholder glyph. Use aa-icon or <aa-label icon="briefcase">Work</aa-label> with a matching symbol.');
+                }
+                const style = getComputedStyle(node);
+                if (node.clientWidth && node.scrollWidth > node.clientWidth+2 && ["hidden","clip"].includes(style.overflowX)
+                    && style.textOverflow !== "ellipsis") {
+                    warnings.add(label+" content clipped horizontally");
+                }
+                if (node.clientHeight && node.scrollHeight > node.clientHeight+2 && ["hidden","clip"].includes(style.overflowY)) {
+                    warnings.add(label+" content clipped vertically");
+                }
+                if (!node.matches("aa-tab[selected],[aria-selected=true],[aria-current]:not([aria-current=false]),nav .active,.nav .active,.tabbar .active")) {
+                    continue;
+                }
+                const parent = node.parentElement;
+                if (!parent?.matches("nav,.nav,.tabbar,aa-tabbar,[role=tablist]") || parent.children.length < 2) {
+                    continue;
+                }
+                const bar = parent.getBoundingClientRect();
+                const top = Math.round(rect.top-bar.top), bottom = Math.round(bar.bottom-rect.bottom);
+                if (rect.height >= bar.height*0.65 && Math.abs(top-bottom) > 2) {
+                    warnings.add(label+" selected inset top/bottom "+top+"/"+bottom+"px; check centering");
+                }
+                for (const sibling of parent.children) {
+                    if (sibling === node || !sibling.matches(controls)) {
+                        continue;
+                    }
+                    const peer = sibling.getBoundingClientRect();
+                    if (Math.min(rect.bottom,peer.bottom)-Math.max(rect.top,peer.top) > 2 &&
+                        Math.min(rect.right,peer.right)-Math.max(rect.left,peer.left) > 2) {
+                        warnings.add(label+" overlaps another tab");
+                        break;
+                    }
+                }
+            }
+        }
+
         // 等布局引发的初始化读取结束，再按消息顺序划分用户操作。
         await pause(40);
+        inspectLayout();
         window.webkit.messageHandlers.\(AppAgentWorkspaceBridgeScript.messageHandlerName).postMessage({type:"verificationSteps"});
         for (let i = 0; i < steps.length; i++) {
             let step = steps[i];
@@ -332,7 +409,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
                 if (("equals" in step) === ("change" in step)
                     || ("change" in step && !["increase", "decrease", "different"].includes(step.change))) {
-                    throw Error("Choose one expected value or change");
+                    throw Error("Set equals (expected value) or change (different, increase, decrease)");
                 }
                 result.before = read(step);
                 if (step.action === "assert") {
@@ -376,7 +453,16 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 break;
             }
         }
-        return {scope: "isolated_workspace_dom", passed: results.every(step => step.passed), steps: results};
+        const report = {
+            scope: "isolated_workspace_dom", passed: results.every(step => step.passed), steps: results
+        };
+        if (steps.length) {
+            inspectLayout();
+        }
+        if (warnings.size) {
+            report.layoutWarnings = Array.from(warnings).slice(0,6);
+        }
+        return report;
         """
 }
 #endif

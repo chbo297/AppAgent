@@ -145,6 +145,21 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 - `appAgent.workspace.setSheetSnap(sheet, "70%")` 切换已有档位，无效时返回 false。`appagent:sheetchange` 的 detail 包含 snap、index、detent、height、top、collapsedTop 和 changedByUser。原生插槽通过 `AppAgentWorkspaceSheetSlot` 接收稳定位置，非标准高度使用 custom 和实际 top。
 - 指定 `data-appagent-sheet-layout="viewport"` 选择主面板，或用 `data-appagent-sheet-layout="custom"` 保留原有 CSS 高度、open 与 medium/large 行为。宿主可用 `prefersViewportSheet` 选择首个标准面板。自定义 details 也可单独调用 `appAgent.workspace.enableSheetSwipe(element)`。
 
+### 图标、图文与底栏
+
+这些元素可单用，普通 HTML、SVG 和自定义点击仍可用。预览、隔离验证和宿主保存页共用 `AppAgentWorkspaceControls` 的样式与脚本。渲染器同时注册 `AppAgentWorkspaceImageSchemeHandler`。系统符号本地取图并跟随文字颜色，宿主图片沿用宿主白名单和原色。隔离验证不请求宿主图片。
+
+| 用途 | 最小示例 | 可选定制 |
+| --- | --- | --- |
+| 图标 | `<aa-icon name="house"></aa-icon>` | 系统符号，默认 1em。可设 size、color，或用 src 指向本地图片、用 name="host:logo" 指向宿主资源。 |
+| 图文 | `<aa-label icon="briefcase">工作</aa-label>` | 默认横排，vertical 改为上下排列。图文放入 button 即可独立响应操作。 |
+| 选中背景 | `<aa-selection>全部</aa-selection>` | 只负责外观，可包任意内容或单独定位。 |
+| 底栏 | `<aa-tabbar><aa-tab icon="house" selected>首页</aa-tab><aa-tab icon="person">我的</aa-tab></aa-tabbar>` | 默认单行等宽、整项居中。仅切换选中态，页面负责业务。 |
+
+文案直接放入标签，图文和底栏项都可用 `slot="icon"` 插入自定义图形。用 CSS 设置布局和尺寸，`--aa-icon-size`、`--aa-gap`、`--aa-radius`、`--aa-active`、`--aa-selection` 分别控制图标大小、图文间距、圆角、选中色和选中背景。可在外层统一设置，也可单项覆盖。
+
+`aa-tabbar` 内直接放 `aa-tab`。用 selected 声明当前项，disabled 禁用单项。切换后触发 change，event.detail.tab 指向新选中项。在单项 click 中 preventDefault() 可取消本次切换。整栏加 manual 时由页面自己管理 selected。需要系统玻璃按压反馈时标记外层交互玻璃并设透明底。
+
 ### 可选反馈
 
 | 调用 | 默认与定制 |
@@ -261,6 +276,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
 - `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
 - `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
+- 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。layoutWarnings 只提示可疑图标、裁切、选中偏移与重叠。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
 - 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、地图等插槽反馈需在设备验证。
 - 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
 - 文件和状态变更提交到会话后立即返回概览。前台的 `show_layer`、`hide_layer` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。

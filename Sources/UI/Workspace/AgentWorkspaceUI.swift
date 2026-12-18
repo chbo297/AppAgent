@@ -138,7 +138,9 @@ public final class AgentWorkspaceUI: NSObject {
             let snapshot = session.workspace
             let scripts = page.host?.workspaceDocumentScripts() ?? []
             let report = try await AppAgentWorkspaceVerifier.run(workspace: snapshot, layout: layout,
-                                                                 steps: steps, scripts: scripts)
+                                                                 steps: steps, scripts: scripts) { name in
+                page.host?.workspaceCanPerformPageAction(name) == true
+            }
             guard session.workspace == snapshot else {
                 throw AppAgentWorkspaceH5Error.invalid("Workspace changed during verification; rerun on the latest page")
             }

@@ -27,6 +27,7 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
         html, body {
             background: \(background); min-height: 100%;
         }
+        \(AppAgentWorkspaceControls.styleSheet)
         \(AppAgentWorkspaceSheet.styleSheet(reservingTopControl: true, hasSlot: content.hasSlot))
         </style></head>
         """
@@ -85,11 +86,26 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 public final class AppAgentWorkspaceImageSchemeHandler: NSObject, WKURLSchemeHandler {
     public nonisolated static let scheme = "app-host-image"
+    // The symbol probe and its CSS mask request the same immutable PNG.
+    private let symbols = NSCache<NSString, NSData>()
     private let resolve: @MainActor (String) async -> Data?
     private var pending: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     public init(resolve: @escaping @MainActor (String) async -> Data?) {
         self.resolve = resolve
+        symbols.countLimit = 64
+        symbols.totalCostLimit = 2 * 1024 * 1024
+    }
+
+    private func symbolPNG(_ name: String) -> Data? {
+        if let cached = symbols.object(forKey: name as NSString) {
+            return cached as Data
+        }
+        guard let png = AppAgentWorkspaceControls.symbolPNG(name) else {
+            return nil
+        }
+        symbols.setObject(png as NSData, forKey: name as NSString, cost: png.count)
+        return png
     }
 
     public func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
@@ -98,21 +114,27 @@ public final class AppAgentWorkspaceImageSchemeHandler: NSObject, WKURLSchemeHan
             return
         }
         let name = url.lastPathComponent
+        let symbol = url.host == "symbol"
+        let prefix = symbol ? "://symbol/" : "://asset/"
         guard !name.isEmpty, name.utf8.count <= 64, name.utf8.allSatisfy({ byte in
-            (97...122).contains(byte) || (48...57).contains(byte) || byte == 45
-        }), url.absoluteString == Self.scheme + "://asset/" + name else {
+            (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || (symbol && byte == 46)
+        }), url.absoluteString == Self.scheme + prefix + name else {
             urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
             return
         }
         let key = ObjectIdentifier(urlSchemeTask)
         pending[key] = Task { [weak self] in
-            let data = await self?.resolve(name)
+            let data = symbol ? self?.symbolPNG(name) : await self?.resolve(name)
             guard self?.pending.removeValue(forKey: key) != nil, !Task.isCancelled else {
                 return
             }
+            var headers = ["Content-Type": "image/png", "Cache-Control": "no-store"]
+            if symbol {
+                headers["Access-Control-Allow-Origin"] = "*"
+            }
             guard let data, !data.isEmpty, data.count <= 512 * 1024,
                   let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                       headerFields: ["Content-Type": "image/png", "Cache-Control": "no-store"]) else {
+                       headerFields: headers) else {
                 urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
                 return
             }

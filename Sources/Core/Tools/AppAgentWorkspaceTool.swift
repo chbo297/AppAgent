@@ -343,7 +343,17 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                     let receipt = Self.overview(revealLayout ? session.workspace : updated, onScreen: onScreen,
                                                 chatExpanded: binding?.isChatPanelExpanded, offersWorkspace: offersWorkspace,
                                                 previewError: previewError, compact: op == "edit" || op == "write")
-                    guard let steps = arguments["steps"]?.arrayValue, var fields = receipt.objectValue else {
+                    guard var fields = receipt.objectValue else {
+                        return .json(receipt)
+                    }
+                    guard let steps = arguments["steps"]?.arrayValue else {
+                        if (op == "write" || op == "edit"), onScreen, updated.h5.isShown,
+                           let verify = await Self.verifyInteractions, session.workspace.h5 == updated.h5,
+                           let report = try? await verify(session, []) {
+                            fields["layoutWarnings"] = report.objectValue?["layoutWarnings"]
+                            fields["unsupportedActions"] = report.objectValue?["unsupportedActions"]
+                            return .json(.object(fields))
+                        }
                         return .json(receipt)
                     }
 
@@ -602,7 +612,7 @@ extension AppAgentWorkspaceTool {
           Tap it or switch to chatPanel with trigger now to restore chat.
         - Check key interactions on an isolated copy of visible H5. Pass steps to write/edit or verify.
           Each step: action (tap/input/type/scroll/dragUp/dragDown/assert), unique CSS target, optional observe selector,
-          property (text/value/valid/checked/open/visible/height/aria-selected/aria-expanded), and equals (final value,
+          property (text/value/valid/checked/open/visible/height/aria-current/aria-selected/aria-expanded), and equals (final value,
           array for multiple observations) or change (increase/decrease/different). Check a real change for interaction.
           input commits a string value, type only types it. A check can follow as assert. Scroll offscreen targets first. requiresDevice means native
           effects are untested. Use action receipts for confirmation. Capture the workspace on request or when a material visual question remains unresolved.
@@ -645,6 +655,10 @@ extension AppAgentWorkspaceTool {
         - Sheets draw the grip; put summary before one scrollable body. Viewport sheets start half open;
           data-appagent-snaps="collapsed 35% 70% 100%" overrides stops. appAgent.workspace.setSheetSnap(sheet,"70%").
           For custom CSS sizing use data-appagent-sheet-layout="custom", open and --appagent-sheet-max-height.
+        - Local SF Symbols: <aa-icon name="house" size="22"></aa-icon>, <aa-label icon="briefcase">Work</aa-label>.
+          Add vertical to stack. Use src on aa-icon for artwork. <aa-selection> wraps custom content.
+        - <aa-tabbar><aa-tab icon="location.fill" selected>Home</aa-tab>…</aa-tabbar> aligns and selects on click.
+          Use manual for custom selection. Style with CSS (--aa-icon-size, --aa-active, --aa-selection) or slot="icon".
         - Optional feedback: appAgent.ui.toast(text), appAgent.workspace.runAction(button, asyncTask),
           <aa-loading>, <aa-empty title="…"> and <aa-skeleton rows="3">.
         - For frosted glass over a native slot, use data-appagent-glass on panels or buttons,

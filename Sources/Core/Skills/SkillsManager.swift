@@ -59,7 +59,8 @@ public actor SkillsManager {
             Only reproduce visible borders, dividers, gradients and shadows. A text-only brief guides behavior and hierarchy.
             Treat visible interaction cues as behavior. A grabber on a bottom sheet calls for drag-to-collapse
             and expand. Match its initial position; keep the useful summary or primary control visible when collapsed.
-            Build interactive elements separately from artwork. Do not use a full screenshot as the UI.
+            Build real controls. Match icons even beside text with aa-icon, aa-label or artwork. Avoid glyph substitutes.
+            Prefer aa-tabbar for tabs (workspace guide=h5). Never use a full screenshot as the UI.
             Show the initial layout, then fill its sections in place. Compare a rendered screenshot with the
             reference at the same viewport proportions. For key interactions, run workspace verify and assert the intended
             state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.

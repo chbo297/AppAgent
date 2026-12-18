@@ -27,7 +27,7 @@ enum AppAgentWorkspaceGlassBridge {
             }
 
             function buttonAt(x, y) {
-                return document.elementFromPoint(x, y)?.closest("button:not(:disabled)");
+                return document.elementFromPoint(x, y)?.closest("button:not(:disabled),aa-tab:not([disabled])");
             }
 
             function measure() {
@@ -58,9 +58,9 @@ enum AppAgentWorkspaceGlassBridge {
                         continue;
                     }
                     const buttons = [];
-                    if ((node.matches("button") || node.dataset.appagentGlass === "interactive") &&
+                    if ((node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive") &&
                         Math.min(w, h) <= 100) {
-                        const candidates = node.matches("button") ? [node] : node.querySelectorAll("button");
+                        const candidates = node.matches("button,aa-tab") ? [node] : node.querySelectorAll("button,aa-tab");
                         for (const button of candidates) {
                             const [bx, by, bw, bh] = box(button);
                             if (bw > 0 && bh > 0 && buttonAt(bx + bw / 2, by + bh / 2) === button &&

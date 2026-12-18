@@ -186,14 +186,15 @@ extension H5Tests {
         return try content(files: files, slot: slot)
     }
 
-    static func verify(_ html: String, steps: [[String: Any]]) throws -> JSONValue {
+    static func verify(_ html: String, steps: [[String: Any]], supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
         let values = try JSONDecoder().decode([JSONValue].self, from: JSONSerialization.data(withJSONObject: steps))
         var result: Result<JSONValue, Error>?
         Task { @MainActor in
             do {
                 let workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
                 let layout: [String: Any] = ["width": 400, "height": 800, "epoch": 1, "active": true, "hasSlot": false]
-                result = .success(try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: values))
+                result = .success(try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: values,
+                                                                           supportsAction: supportsAction))
             } catch {
                 result = .failure(error)
             }
@@ -209,6 +210,104 @@ extension H5Tests {
     }
 
     static func webKitTests() {
+        run("controls/system symbols, host isolation and optional tab behavior") {
+            var requested: [String] = []
+            let images = AppAgentWorkspaceImageSchemeHandler { name in
+                requested.append(name)
+                return AppAgentWorkspaceControls.symbolPNG("star")
+            }
+            let browser = try H5Browser(content: page("""
+                <aa-icon id="logo" name="host:logo"></aa-icon>
+                <aa-icon id="home" name="house.fill" size="26"></aa-icon>
+                <aa-selection id="pill"><aa-label id="work" icon="briefcase">Work</aa-label></aa-selection>
+                <aa-tabbar id="bar" style="border:1px solid">
+                  <aa-tab id="first" icon="house" selected>Home</aa-tab>
+                  <aa-tab id="second" icon="map">Explore</aa-tab>
+                  <aa-tab id="third" disabled>More</aa-tab>
+                  <aa-tab id="last"><span slot="icon">A</span>Custom</aa-tab>
+                </aa-tabbar>
+                """), images: images)
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.waitForJS("""
+                [home,work.shadowRoot.querySelector('aa-icon'),first.shadowRoot.querySelector('aa-icon')]
+                    .every(icon => icon?.shadowRoot.querySelector('i')?.style.webkitMaskImage)
+                    && logo.shadowRoot.querySelector('img')?.naturalWidth > 0
+                """)
+            try require(requested == ["logo"])
+            try browser.assertJS("""
+                (() => {
+                    const rect = el => el.getBoundingClientRect();
+                    if (rect(home).width !== 26 || rect(pill).width <= rect(home).width) {
+                        return false;
+                    }
+                    for (const w of [320,375,390,430]) {
+                        bar.style.width = w+'px';
+                        const a = rect(bar), b = rect(first);
+                        if (b.top-a.top !== 4 || a.bottom-b.bottom !== 4 || b.left-a.left !== 4
+                            || Math.abs(rect(last).width-b.width) > 0.1) {
+                            return false;
+                        }
+                    }
+                    bar.style.setProperty('--aa-icon-size','27px');
+                    if (rect(first.shadowRoot.querySelector('aa-icon')).width !== 27) {
+                        return false;
+                    }
+                    let changes = 0;
+                    bar.onchange = () => changes++;
+                    second.click();
+                    third.click();
+                    bar.setAttribute('manual','');
+                    first.click();
+                    bar.removeAttribute('manual');
+                    first.onclick = event => event.preventDefault();
+                    first.click();
+                    return changes === 1 && second.getAttribute('aria-selected') === 'true'
+                        && !first.hasAttribute('selected') && bar.querySelectorAll('[selected]').length === 1;
+                })()
+                """)
+        }
+        run("verify/selection geometry and glyph hints do not override successful assertions") {
+            let report = try verify("""
+                <nav style="display:flex;height:58px"><button style="height:52px;margin-top:1px" aria-current="page">▲</button>
+                  <button>More</button></nav>
+                <button>⌂ Home</button><button>▣ Work</button>
+                <aa-icon name="not.a.real.symbol"></aa-icon>
+                """, steps: [
+                    ["action": "assert", "target": "[aria-current]", "property": "aria-current", "equals": "page"]
+                ])
+            let warnings = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+            try require(warnings.contains {
+                $0.contains("1/5px")
+            } && warnings.filter {
+                $0.contains("placeholder")
+            }.count == 3 && warnings.contains {
+                $0.contains("missing symbol")
+            }, "\(report)")
+        }
+        run("verify/unsupported host calls are distinguished from device-only actions") {
+            let report = try verify("""
+                <script>hostApp.send('unregistered')</script>
+                <button onclick="hostApp.send('native');this.textContent='Open'">Go</button>
+                """, steps: [
+                    ["action": "tap", "target": "button", "property": "text", "equals": "Open"]
+                ]) { name in
+                    name == "native"
+                }
+            try require(report.objectValue?["unsupportedActions"] == .array([.string("unregistered")])
+                && report.objectValue?["requiresDevice"] == .array([.string("send")]), "\(report)")
+        }
+        run("verify/tab changes selection and keeps even insets") {
+            let report = try verify("""
+                <aa-tabbar><aa-tab selected>A</aa-tab><aa-tab id="next">B</aa-tab></aa-tabbar>
+                """, steps: [
+                    ["action": "tap", "target": "#next", "property": "aria-selected", "equals": "true"]
+                ])
+            try require(report.objectValue?["passed"] == .bool(true) && report.objectValue?["layoutWarnings"] == nil, "\(report)")
+        }
         run("glass/shared controls preserve DOM actions and reject covered or stale targets") {
             let browser = try H5Browser(content: page("""
                 <nav data-appagent-glass="interactive" style="position:fixed;left:20px;top:20px;width:48px;display:grid">
