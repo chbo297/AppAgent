@@ -102,7 +102,14 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     init(endpoints: [AppAgentEndpointSettings]) {
         savedEndpoints = endpoints
-        let settings = endpoints.first ?? AppAgentEndpointSettings()
+        var settings = endpoints.first ?? AppAgentEndpointSettings()
+
+        // 宿主移除当前接口后，编辑器仍能找回已保存的 OpenAI 草稿，点保存才启用。
+        if settings == AppAgentEndpointSettings(), let official = endpoints.first(where: { endpoint in
+            !endpoint.baseURL.isEmpty && AppAgentModelService.initial(for: endpoint) == .openAI
+        }) {
+            settings = official
+        }
         service = .initial(for: settings)
         draft = settings
         if settings == AppAgentEndpointSettings() {

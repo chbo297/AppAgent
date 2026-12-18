@@ -87,8 +87,21 @@ public enum AppAgentSettingsStore {
     /// 手动保存与宿主授权共用此入口。保存某个接口不覆盖其他地址的配置。
     @discardableResult
     public static func save(_ settings: AppAgentEndpointSettings) -> Bool {
+        update {
+            $0.save(settings)
+        }
+    }
+
+    /// 仅移除用户确认的那份配置。移除当前接口后保持未配置，不自动把请求转到其他服务。
+    public static func removeEndpoint(_ expected: AppAgentEndpointSettings) -> Bool {
+        update {
+            $0.removeEndpoint(expected)
+        }
+    }
+
+    private static func update(_ change: (EndpointStorage) -> Bool) -> Bool {
         configurationLock.lock()
-        let saved = storage.save(settings)
+        let saved = change(storage)
         configurationLock.unlock()
         guard saved else {
             return false
@@ -158,13 +171,37 @@ struct EndpointStorage {
               others.allSatisfy(\.hasUsableAPIKey) else {
             return false
         }
-        var endpoints = [current] + others
+        return persist([current] + others)
+    }
+
+    func removeEndpoint(_ expected: AppAgentEndpointSettings) -> Bool {
+        var endpoints = load()
+        guard !expected.endpointID.isEmpty, expected.hasUsableAPIKey,
+              let index = endpoints.firstIndex(of: expected) else {
+            return false
+        }
+        endpoints.remove(at: index)
+        guard endpoints.allSatisfy({ endpoint in
+            endpoint == AppAgentEndpointSettings() || endpoint.hasUsableAPIKey
+        }) else {
+            return false
+        }
+        if index == 0 {
+            endpoints.insert(AppAgentEndpointSettings(), at: 0)
+        }
+        return persist(endpoints)
+    }
+
+    private func persist(_ settings: [AppAgentEndpointSettings]) -> Bool {
+        var endpoints = settings
         var credentials: [String: Credentials] = [:]
         for index in endpoints.indices {
             let item = endpoints[index]
-            credentials[item.endpointID] = Credentials(apiKey: item.apiKey, headers: item.customHeaders)
             endpoints[index].apiKey = ""
             endpoints[index].customHeaders = [:]
+            if item != AppAgentEndpointSettings() {
+                credentials[item.endpointID] = Credentials(apiKey: item.apiKey, headers: item.customHeaders)
+            }
         }
         let encoder = JSONEncoder()
         guard let metadata = try? encoder.encode(endpoints),
@@ -174,7 +211,7 @@ struct EndpointStorage {
         let legacy = data.flatMap {
             try? JSONDecoder().decode(AppAgentEndpointSettings.self, from: $0)
         }
-        let value = clearing ? nil : String(decoding: secrets, as: UTF8.self)
+        let value = credentials.isEmpty ? nil : String(decoding: secrets, as: UTF8.self)
         guard write(value, AppAgentSettingsStore.credentialsAccount) else {
             return false
         }

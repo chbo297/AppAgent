@@ -60,6 +60,33 @@ final class EndpointSettingsPersistenceTests: XCTestCase {
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("fixture"))
     }
 
+    func testRemovingOneEndpointKeepsOthersWithoutAutomaticallySwitching() throws {
+        XCTAssertTrue(storage.save(official))
+        XCTAssertTrue(storage.save(gateway))
+        XCTAssertTrue(storage.removeEndpoint(gateway))
+        XCTAssertEqual(storage.load(), [AppAgentEndpointSettings(), official])
+        let encoded = try XCTUnwrap(keys[AppAgentSettingsStore.credentialsAccount])
+        XCTAssertFalse(encoded.contains("gateway-fixture"))
+        XCTAssertFalse(encoded.contains("private-fixture"))
+        XCTAssertTrue(storage.save(gateway))
+        XCTAssertTrue(storage.removeEndpoint(official))
+        XCTAssertEqual(storage.load(), [gateway])
+        XCTAssertTrue(storage.removeEndpoint(gateway))
+        XCTAssertEqual(storage.load(), [AppAgentEndpointSettings()])
+        XCTAssertTrue(keys.isEmpty)
+    }
+
+    func testRemovalRejectsStaleConfirmationAndKeychainFailure() {
+        XCTAssertTrue(storage.save(official))
+        var updated = official
+        updated.apiKey = "updated-fixture"
+        XCTAssertTrue(storage.save(updated))
+        XCTAssertFalse(storage.removeEndpoint(official))
+        failedAccount = AppAgentSettingsStore.credentialsAccount
+        XCTAssertFalse(storage.removeEndpoint(updated))
+        XCTAssertEqual(storage.load(), [updated])
+    }
+
     func testMigrateSingleEndpointAndClearAllWithoutClearingPreferences() throws {
         var previous = official
         previous.apiKey = ""

@@ -361,6 +361,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             baseURL: "https://api.openai.com/v1", apiKey: "personal-fixture",
             enabledModels: [.init(modelId: "personal", apiProtocol: .openaiResponses)]
         )
+        let afterRemoval = AppAgentSettingsViewController(endpoints: [AppAgentEndpointSettings(), official])
+        afterRemoval.loadViewIfNeeded()
+        XCTAssertEqual(try endpointField(afterRemoval, row: 0).text, official.apiKey)
+        XCTAssertEqual(modelNames(afterRemoval), ["personal"])
         var second = gateway
         second.baseURL = "https://gateway.example:9443/v1"
         second.apiKey = "second-fixture"

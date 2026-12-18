@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 宿主可用 `AppAgentSettingsStore.removeEndpoint(_:)` 移除单个已保存的接口。移除当前接口后暂停模型请求，保留其他服务的配置。（Codex）
+
 - 宿主可用 `AgentUI.sendUserRequest(_:for:)` 发送用户明确点选的操作。沿用当前会话、草稿和附件检查，普通建议继续用 `prepareDraft`。（Codex）
 
 - 设置直接打开模型配置，自定义接口可在「连接信息」中切换或新增。成功回答默认隐藏处理过程，宿主可通过 `AppAgentSettingsStore.alwaysShowThinkingProcess` 开启。（Codex）
