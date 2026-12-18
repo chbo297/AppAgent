@@ -682,6 +682,9 @@ public final class AISession: @unchecked Sendable {
             guard var record = records[turnID], record.runID == runID, !record.isFinished else {
                 return
             }
+            if record.chatAction?.content.isPrimary == true && action.content.isPrimary != true {
+                return
+            }
             record.chatAction = action
             records[turnID] = record
         }

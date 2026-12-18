@@ -239,7 +239,12 @@ public struct ChatActionContent: Codable, Sendable, Equatable {
     /// Optional thumbnail in the host application's asset catalog.
     public let imageAsset: String?
 
-    public init(title: String, subtitle: String? = nil, imageAsset: String? = nil) {
+    // Older transcripts omit this field. Their actions retain normal priority.
+    let isPrimary: Bool?
+
+    /// A primary action takes precedence over later ordinary actions in the same turn.
+    public init(title: String, subtitle: String? = nil, imageAsset: String? = nil, isPrimary: Bool = false) {
+        self.isPrimary = isPrimary ? true : nil
         self.title = title
         self.subtitle = subtitle
         self.imageAsset = imageAsset
@@ -306,7 +311,7 @@ public protocol ToolProtocol: Sendable {
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output
 
     /// Return button content only for calls a user can deliberately repeat. The
-    /// executor saves the last eligible successful call of a turn and checks this
+    /// executor saves the last successful action at the highest priority and checks this
     /// declaration again on tap. Implementations must be pure.
     func chatAction(for arguments: [String: JSONValue]) -> ChatActionContent?
 

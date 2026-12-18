@@ -82,6 +82,30 @@ final class ToolExecutionGateTests: XCTestCase {
         XCTAssertEqual(session.turnRecords[1]?.outcome, .answered)
     }
 
+    func testPrimaryActionSurvivesLaterOperationsOnlyInItsOwnTurn() throws {
+        let session = AISession(id: "action-priority")
+        let run = UUID()
+        session.openTurnRecord(turnID: 1, modelRef: nil, runID: run)
+        func attach(_ name: String, primary: Bool = false, turn: Int = 1) {
+            let action = ChatAction(toolName: name, arguments: [:], content: ChatActionContent(title: name, isPrimary: primary))
+            session.attachChatAction(action, turnID: turn, runID: run)
+        }
+        attach("first")
+        attach("second")
+        XCTAssertEqual(session.turnRecords[1]?.chatAction?.toolName, "second")
+        attach("result", primary: true)
+        attach("revision", primary: true)
+        attach("later")
+        let saved = try XCTUnwrap(session.turnRecords[1]?.chatAction)
+        XCTAssertEqual(saved.toolName, "revision")
+        XCTAssertEqual(try JSONDecoder().decode(ChatAction.self, from: JSONEncoder().encode(saved)), saved)
+
+        session.openTurnRecord(turnID: 2, modelRef: nil, runID: run)
+        attach("other", turn: 2)
+        XCTAssertEqual(session.turnRecords[2]?.chatAction?.toolName, "other")
+        XCTAssertEqual(session.turnRecords[1]?.chatAction, saved)
+    }
+
     func testRepeatActionRestoresWithoutExecutionAndRechecksCurrentGateOnTap() async throws {
         let gate = GateProbe()
         let tool = GateTool()
