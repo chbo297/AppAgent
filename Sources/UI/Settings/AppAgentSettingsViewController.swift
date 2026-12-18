@@ -28,7 +28,12 @@ public final class AppAgentSettingsViewController: UIViewController {
     /// 模型行的可编辑工作态：候选（模型 id + 协议）、是否勾选启用、实测状态。
     private struct ModelRow {
         var candidate: AppAgentModelCandidate
-        var enabled: Bool
+        var selectionOrder: Int?
+
+        var enabled: Bool {
+            selectionOrder != nil
+        }
+
         var supportsExplicitPromptCaching = false
         var probe: ProbeState = .untested
     }
@@ -37,6 +42,14 @@ public final class AppAgentSettingsViewController: UIViewController {
     private var credentialBaseURL: String
     private var service: AppAgentModelService
     private var modelRows: [ModelRow]
+    // 只投影原列表的下标，筛选不改变选中顺序，也不复制探测状态。
+    private var matches: [Int]?
+    private let modelSearch = UISearchTextField()
+    private let testSelectedButton = UIButton(type: .system)
+    private let testListButton = UIButton(type: .system)
+    private let modelsHeader = UIStackView()
+    private var probeTotal = 0
+    private var probeCompleted = 0
     private var savedEndpoints: [AppAgentEndpointSettings]
     private var draftID: String
     private var drafts: [String: (AppAgentEndpointSettings, [ModelRow])] = [:]
@@ -107,9 +120,9 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private static func rows(for settings: AppAgentEndpointSettings) -> [ModelRow] {
-        settings.normalized.enabledModels.map {
-            ModelRow(candidate: .init(modelId: $0.modelId, apiProtocol: $0.apiProtocol),
-                     enabled: true, supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
+        settings.normalized.enabledModels.enumerated().map { index, ref in
+            ModelRow(candidate: .init(modelId: ref.modelId, apiProtocol: ref.apiProtocol),
+                     selectionOrder: index, supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching)
         }
     }
 
@@ -125,8 +138,8 @@ public final class AppAgentSettingsViewController: UIViewController {
             title: "保存", style: .done, target: self, action: #selector(didTapSave)
         )
 
-        tableView.frame = view.bounds
-        tableView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        configureModelsHeader()
+        tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.backgroundColor = .clear
         tableView.keyboardDismissMode = .interactive
         tableView.dataSource = self
@@ -150,6 +163,12 @@ public final class AppAgentSettingsViewController: UIViewController {
         // 常驻编辑态：拖拽把手始终可见，勾选仍走点击。
         tableView.isEditing = true
         view.addSubview(tableView)
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+        ])
 
         configureField(baseURLField, placeholder: "https://example.com/v1", secure: false)
         baseURLField.keyboardType = .URL
@@ -210,6 +229,9 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
         view.endEditing(true)
         invalidateProbe()
+        if matches != nil {
+            sortModelRows(byLatency: true)
+        }
         drafts[draftID] = (draft, modelRows)
         if service == .custom {
             lastCustomID = draftID
@@ -218,6 +240,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         draftID = id
         let initial = saved ?? AppAgentEndpointSettings(baseURL: selected.baseURL)
         (draft, modelRows) = drafts[id] ?? (initial, Self.rows(for: initial))
+        resetModelSearch()
         credentialBaseURL = draft.baseURL
         baseURLField.text = draft.baseURL
         apiKeyField.text = draft.apiKey
@@ -266,9 +289,7 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     private func currentSettings() -> AppAgentEndpointSettings {
         var settings = draft
-        settings.enabledModels = modelRows.filter {
-            $0.enabled
-        }.map {
+        settings.enabledModels = selectedRows.map {
             AppAgentModelRef(modelId: $0.candidate.modelId, apiProtocol: $0.candidate.apiProtocol,
                              supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
         }
@@ -300,6 +321,7 @@ public final class AppAgentSettingsViewController: UIViewController {
             return
         }
         draft.baseURL = value
+        resetModelSearch()
         invalidateProbe()
     }
 
@@ -395,6 +417,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         draft = settings
         credentialBaseURL = ""
         modelRows = []
+        resetModelSearch()
         baseURLField.text = ""
         apiKeyField.text = ""
         apiKeyField.isSecureTextEntry = true
@@ -404,6 +427,209 @@ public final class AppAgentSettingsViewController: UIViewController {
         dismiss(animated: true)
     }
 
+    // MARK: - 模型筛选与优先级
+
+    private var visibleModelCount: Int {
+        matches?.count ?? modelRows.count
+    }
+
+    private var selectedRows: [ModelRow] {
+        modelRows.filter(\.enabled).sorted { left, right in
+            (left.selectionOrder ?? 0) < (right.selectionOrder ?? 0)
+        }
+    }
+
+    private var nextSelectionOrder: Int {
+        (modelRows.compactMap(\.selectionOrder).max() ?? -1) + 1
+    }
+
+    private func configureModelsHeader() {
+        let title = UILabel()
+        title.text = "模型优先级"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.textColor = AppAgentAppearance.primaryText
+        title.accessibilityTraits = .header
+        title.numberOfLines = 0
+
+        let actions = UIStackView(arrangedSubviews: [testSelectedButton, testListButton])
+        actions.spacing = 16
+        for button in [testSelectedButton, testListButton] {
+            button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.tintColor = AppAgentAppearance.accent
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        }
+        testListButton.accessibilityIdentifier = "appagent_test_list"
+        testSelectedButton.accessibilityIdentifier = "appagent_test_selected"
+        testListButton.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
+        testSelectedButton.addTarget(self, action: #selector(didTapTestSelected), for: .touchUpInside)
+
+        let heading = UIStackView(arrangedSubviews: [title, actions])
+        let large = traitCollection.preferredContentSizeCategory >= .extraExtraLarge
+        heading.axis = large ? .vertical : .horizontal
+        heading.alignment = large ? .leading : .center
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+            actions.axis = .vertical
+            actions.alignment = .leading
+            actions.spacing = 0
+        }
+        heading.spacing = 8
+        configureField(modelSearch, placeholder: "搜索模型名称或协议", secure: false)
+        modelSearch.accessibilityIdentifier = "appagent_model_search"
+        modelSearch.accessibilityLabel = "搜索模型名称或协议"
+        modelSearch.accessibilityHint = "可连续勾选多个模型，清空搜索后按勾选顺序置顶"
+        modelSearch.clearButtonMode = .always
+        modelSearch.spellCheckingType = .no
+        modelSearch.addTarget(self, action: #selector(modelSearchChanged), for: .editingChanged)
+        modelSearch.addTarget(self, action: #selector(revealModelSearch), for: .editingDidBegin)
+        modelSearch.addTarget(self, action: #selector(endModelSearchEditing), for: .editingDidEnd)
+        let searchHeight = modelSearch.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
+        searchHeight.priority = .defaultHigh
+        searchHeight.isActive = true
+
+        modelsHeader.axis = .vertical
+        modelsHeader.isLayoutMarginsRelativeArrangement = true
+        modelsHeader.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2)
+        modelsHeader.addArrangedSubview(heading)
+        modelsHeader.addArrangedSubview(modelSearch)
+        updateModelActions()
+    }
+
+    private func updateModelActions() {
+        let count = modelRows.lazy.filter(\.enabled).count
+        modelSearch.isHidden = modelRows.isEmpty
+        testSelectedButton.isHidden = isBusy || count == 0 || (matches == nil && count == modelRows.count)
+        testSelectedButton.setTitle("测试已选 (\(count))", for: .normal)
+        testListButton.isHidden = !isBusy && modelRows.isEmpty
+        testListButton.isEnabled = isBusy || visibleModelCount > 0
+        updateListButton()
+    }
+
+    private func updateListButton() {
+        let action: String
+        if isBusy {
+            action = probeTotal > 0 ? "停止 \(probeCompleted)/\(probeTotal)" : "停止"
+        } else if let matches {
+            action = matches.isEmpty ? "无匹配项" : "测试这 \(matches.count) 项"
+        } else {
+            action = "测试全部"
+        }
+        testListButton.setTitle(action, for: .normal)
+        testListButton.accessibilityHint = isBusy ? "保留已经完成的测试结果" : nil
+    }
+
+    private func resetModelSearch() {
+        modelSearch.text = nil
+        matches = nil
+    }
+
+    @objc private func revealModelSearch() {
+        tableView.layoutIfNeeded()
+        let header = tableView.rectForHeader(inSection: Section.models.rawValue)
+        let top = header.minY - tableView.adjustedContentInset.top
+        if modelSearch.isFirstResponder {
+            // 结果变少时仍为输入框留出滚动空间，避免输入期间随列表高度跳动。
+            let extra = max(0, top + tableView.bounds.height - tableView.contentSize.height)
+            if abs(tableView.contentInset.bottom - extra) > 0.5 {
+                tableView.contentInset.bottom = extra
+            }
+        }
+        let limit = tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
+        tableView.setContentOffset(CGPoint(x: 0, y: max(-tableView.adjustedContentInset.top, min(top, limit))), animated: false)
+    }
+
+    @objc private func endModelSearchEditing() {
+        tableView.contentInset.bottom = 0
+    }
+
+    @objc private func modelSearchChanged() {
+        guard modelSearch.markedTextRange == nil else {
+            return
+        }
+        cancelRowReorderIfNeeded()
+        let wasFiltering = matches != nil
+        rebuildMatches()
+        if wasFiltering && matches == nil {
+            sortModelRows(byLatency: true)
+        }
+        refreshModels()
+        revealModelSearch()
+    }
+
+    /// 同分沿用列表顺序。允许用空格组合模型名片段与协议，如「gpt mini responses」。
+    private func rebuildMatches() {
+        let query = (modelSearch.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else {
+            matches = nil
+            return
+        }
+        let words = query.split(whereSeparator: \.isWhitespace)
+        var buckets = Array(repeating: [Int](), count: 5)
+        for (index, row) in modelRows.enumerated() {
+            let name = row.candidate.modelId.lowercased()
+            let rank: Int
+            if name == query {
+                rank = 0
+            } else if name.hasPrefix(query) {
+                rank = 1
+            } else if name.split(whereSeparator: { character in
+                !character.isLetter && !character.isNumber
+            }).contains(where: { token in
+                token.hasPrefix(query)
+            }) {
+                rank = 2
+            } else if words.allSatisfy({ word in
+                name.contains(word)
+            }) {
+                rank = 3
+            } else {
+                let proto = Self.protocolDisplayName(row.candidate.apiProtocol).lowercased()
+                guard words.allSatisfy({ word in
+                    name.contains(word) || proto.contains(word)
+                }) else {
+                    continue
+                }
+                rank = 4
+            }
+            buckets[rank].append(index)
+        }
+        matches = buckets.flatMap {
+            $0
+        }
+    }
+
+    private func refreshModels() {
+        updateModelActions()
+        let section = Section.models.rawValue
+        guard modelSearch.isFirstResponder else {
+            tableView.reloadSections(IndexSet(integer: section), with: .none)
+            return
+        }
+
+        // 输入时仅更换结果行，保留搜索框、输入法和光标。
+        let old = tableView.numberOfRows(inSection: section)
+        let new = visibleModelCount + 1
+        let changed = tableView.indexPathsForVisibleRows?.filter {
+            $0.section == section && $0.row < min(old, new)
+        } ?? []
+        let delta = (min(old, new)..<max(old, new)).map {
+            IndexPath(row: $0, section: section)
+        }
+        UIView.performWithoutAnimation {
+            tableView.performBatchUpdates {
+                if new > old {
+                    tableView.insertRows(at: delta, with: .none)
+                } else if new < old {
+                    tableView.deleteRows(at: delta, with: .none)
+                }
+                tableView.reloadRows(at: changed, with: .none)
+            }
+        }
+    }
+
     // MARK: - 探查接口 + 并行实测
 
     @objc private func didTapProbe() {
@@ -411,10 +637,19 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     @objc private func didTapRetest() {
-        runProbe(refetchList: false)
+        if isBusy {
+            cancelProbe()
+            setBusy(false)
+        } else {
+            runProbe(refetchList: false)
+        }
     }
 
-    func runProbe(refetchList: Bool) {
+    @objc private func didTapTestSelected() {
+        runProbe(refetchList: false, selectedOnly: true)
+    }
+
+    func runProbe(refetchList: Bool, selectedOnly: Bool = false) {
         view.endEditing(true)
         commitEndpointEdit()
         let settings = currentSettings().normalized
@@ -426,11 +661,27 @@ public final class AppAgentSettingsViewController: UIViewController {
             showAlert("信息不完整", "请先填写 API Key。")
             return
         }
-        guard !isBusy else { return }
+        guard !isBusy else {
+            return
+        }
+        probeTotal = 0
+        probeCompleted = 0
 
-        // 开始时仅把已选项置前；完成后再按本次实测耗时排序，避免逐条回包时列表跳动。
+        // 点击时固定本轮候选，切换关键词不会改变已提交的测试范围。
         cancelRowReorderIfNeeded()
-        sortModelRows(byLatency: false)
+        if matches == nil {
+            sortModelRows(byLatency: false)
+        }
+        let targets: [AppAgentModelCandidate]
+        if refetchList || selectedOnly {
+            targets = selectedRows.map(\.candidate)
+        } else if let matches {
+            targets = matches.map {
+                modelRows[$0].candidate
+            }
+        } else {
+            targets = modelRows.map(\.candidate)
+        }
         setBusy(true)
         let generation = UUID()
         probeGeneration = generation
@@ -444,7 +695,8 @@ public final class AppAgentSettingsViewController: UIViewController {
                     guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
                     self.cancelRowReorderIfNeeded()
                     self.mergeCandidates(candidates)
-                    self.tableView.reloadData()
+                    self.rebuildMatches()
+                    self.refreshModels()
                 } catch {
                     guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
                     self.probeTask = nil
@@ -455,45 +707,54 @@ public final class AppAgentSettingsViewController: UIViewController {
                 }
             }
             guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
-            await self.testRows(settings: settings, generation: generation, selectedOnly: refetchList)
+            await self.testRows(targets, settings: settings, generation: generation)
             guard !Task.isCancelled, self.probeGeneration == generation else { return }
             self.cancelRowReorderIfNeeded()
-            self.sortModelRows(byLatency: true)
+            if self.matches == nil {
+                self.sortModelRows(byLatency: true)
+            }
             self.probeTask = nil
             self.setBusy(false)
         }
     }
 
-    private func invalidateProbe() {
+    private func cancelProbe() {
         probeGeneration = UUID()
         probeTask?.cancel()
         probeTask = nil
-        // 绿/红状态属于先前端点与凭据，编辑之后必须重新实测。
-        for index in modelRows.indices { modelRows[index].probe = .untested }
-        if isViewLoaded { setBusy(false) }
+        for index in modelRows.indices {
+            if case .testing = modelRows[index].probe {
+                modelRows[index].probe = .untested
+            }
+        }
     }
 
-    /// 并行实测所有条目：每个结果一回来就刷新对应行，逐个点亮绿/红点。
-    private func testRows(
-        settings: AppAgentEndpointSettings,
-        generation: UUID,
-        selectedOnly: Bool
-    ) async {
-        let indices = modelRows.indices.filter { index in
-            !selectedOnly || modelRows[index].enabled
+    private func invalidateProbe() {
+        cancelProbe()
+
+        // 绿/红状态属于先前端点与凭据，编辑之后必须重新实测。
+        for index in modelRows.indices {
+            modelRows[index].probe = .untested
         }
-        guard !indices.isEmpty else {
+        if isViewLoaded {
+            setBusy(false)
+        }
+    }
+
+    private func testRows(
+        _ candidates: [AppAgentModelCandidate], settings: AppAgentEndpointSettings, generation: UUID
+    ) async {
+        guard !candidates.isEmpty else {
             return
         }
         cancelRowReorderIfNeeded()
-        for index in indices {
+        probeTotal = candidates.count
+        let targets = Set(candidates)
+        for index in modelRows.indices where targets.contains(modelRows[index].candidate) {
             modelRows[index].probe = .testing
         }
-        tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        refreshModels()
 
-        let candidates = indices.map { index in
-            modelRows[index].candidate
-        }
         let (stream, continuation) = AsyncStream<AppAgentModelAvailability>.makePair()
         let availability = probeModelAvailability
         let probe = Task.detached {
@@ -516,11 +777,23 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     private func applyAvailability(_ result: AppAgentModelAvailability) {
         cancelRowReorderIfNeeded()
-        guard let index = modelRows.firstIndex(where: { $0.candidate == result.candidate }) else { return }
+        guard let index = modelRows.firstIndex(where: { row in
+            row.candidate == result.candidate
+        }), case .testing = modelRows[index].probe else {
+            return
+        }
+        probeCompleted += 1
+        updateListButton()
         modelRows[index].probe = result.isAvailable
             ? .available(result)
             : .unavailable(result.failureReason ?? "不可用")
-        tableView.reloadRows(at: [IndexPath(row: index, section: Section.models.rawValue)], with: .none)
+        let row = matches == nil ? index : matches?.firstIndex(of: index)
+        if let row {
+            let path = IndexPath(row: row, section: Section.models.rawValue)
+            if tableView.cellForRow(at: path) != nil {
+                tableView.reloadRows(at: [path], with: .none)
+            }
+        }
     }
 
     private func setBusy(_ busy: Bool) {
@@ -529,7 +802,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         probeButton.configuration?.showsActivityIndicator = busy
         probeButton.configuration?.title = busy ? "正在检测…" : "获取列表并测试已选模型"
         cancelRowReorderIfNeeded()
-        tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        refreshModels()
     }
 
     /// 探查结果异步回来时用户可能正拖着某行：先退出再进入编辑态结束这次拖拽，再刷新列表。
@@ -552,6 +825,9 @@ public final class AppAgentSettingsViewController: UIViewController {
             return .infinity
         }
         modelRows = modelRows.enumerated().sorted { lhs, rhs in
+            if let left = lhs.element.selectionOrder, let right = rhs.element.selectionOrder {
+                return left < right
+            }
             if lhs.element.enabled != rhs.element.enabled {
                 return lhs.element.enabled
             }
@@ -572,7 +848,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     private func mergeCandidates(_ candidates: [AppAgentModelCandidate]) {
         var known = Set(modelRows.map(\.candidate))
         for candidate in candidates where known.insert(candidate).inserted {
-            modelRows.append(ModelRow(candidate: candidate, enabled: false))
+            modelRows.append(ModelRow(candidate: candidate))
         }
     }
 
@@ -580,7 +856,9 @@ public final class AppAgentSettingsViewController: UIViewController {
     private func promptManualAdd(afterFailure message: String?) {
         let title = message == nil ? "手动添加模型" : "探查失败"
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        let suggestedID = matches?.isEmpty == true ? modelSearch.text : nil
         alert.addTextField {
+            $0.text = suggestedID
             $0.placeholder = "模型 id，如 gpt-4o"
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
@@ -601,13 +879,20 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     private func addManualRow(modelId: String, apiProtocol: APIProtocol) {
         let candidate = AppAgentModelCandidate(modelId: modelId, apiProtocol: apiProtocol)
-        if let index = modelRows.firstIndex(where: { $0.candidate == candidate }) {
-            modelRows[index].enabled = true
+        if let index = modelRows.firstIndex(where: { row in
+            row.candidate == candidate
+        }) {
+            if !modelRows[index].enabled {
+                modelRows[index].selectionOrder = nextSelectionOrder
+            }
         } else {
-            modelRows.append(ModelRow(candidate: candidate, enabled: true))
+            modelRows.append(ModelRow(candidate: candidate, selectionOrder: nextSelectionOrder))
         }
-        tableView.reloadData()
+        resetModelSearch()
+        sortModelRows(byLatency: false)
+        refreshModels()
     }
+
 }
 
 extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
@@ -617,7 +902,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .endpoint: return service == .custom ? 3 : 2
-        case .models: return modelRows.count + 1 // +1 = 手动添加
+        case .models: return visibleModelCount + 1 // +1 = 手动添加
         case .clear: return 1
         }
     }
@@ -631,6 +916,10 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         guard part != .clear else {
             return nil
         }
+        if part == .models {
+            updateModelActions()
+            return modelsHeader
+        }
         let header = UIStackView()
         header.isLayoutMarginsRelativeArrangement = true
         header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 2, bottom: 8, trailing: 2)
@@ -641,16 +930,8 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         label.textColor = AppAgentAppearance.primaryText
         label.accessibilityTraits = .header
         label.numberOfLines = 0
-        label.text = part == .models ? "模型优先级" : "连接信息"
+        label.text = "连接信息"
         header.addArrangedSubview(label)
-        if part == .models && !modelRows.isEmpty {
-            let button = UIButton(type: .system)
-            button.setTitle("测试全部", for: .normal)
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.isEnabled = !isBusy
-            button.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
-            header.addArrangedSubview(button)
-        }
         return header
     }
 
@@ -665,7 +946,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             }
             return hint + "各接口分别保存，点「保存」切换到当前接口。"
         case .models:
-            return modelRows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "勾选启用，拖动可调整回退顺序。"
+            return modelRows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "首个已选模型为默认模型。清空搜索后，可拖动调整优先级。"
         case .clear:
             return nil
         }
@@ -695,8 +976,10 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             ])
             return cell
         case .models:
-            if indexPath.row == modelRows.count {
-                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            if indexPath.row == visibleModelCount {
+                let empty = matches?.isEmpty == true
+                let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+                cell.detailTextLabel?.text = empty ? "没有匹配的模型，试试其他关键词" : nil
                 cell.backgroundColor = AppAgentAppearance.inputBarBackground
                 cell.imageView?.image = UIImage(systemName: "plus.circle")
                 cell.imageView?.tintColor = AppAgentAppearance.accent
@@ -704,7 +987,8 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
                 cell.textLabel?.textColor = AppAgentAppearance.accent
                 return cell
             }
-            let row = modelRows[indexPath.row]
+            let index = matches?[indexPath.row] ?? indexPath.row
+            let row = modelRows[index]
             let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
             cell.backgroundColor = AppAgentAppearance.inputBarBackground
             cell.imageView?.image = UIImage(systemName: row.enabled ? "checkmark.circle.fill" : "circle")
@@ -715,7 +999,8 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             cell.textLabel?.lineBreakMode = .byTruncatingMiddle
             let priority: String?
             if row.enabled {
-                priority = modelRows.firstIndex(where: \.enabled) == indexPath.row ? "默认" : "备选"
+                let first = modelRows.lazy.compactMap(\.selectionOrder).min()
+                priority = first == row.selectionOrder ? "默认" : "备选"
             } else {
                 priority = nil
             }
@@ -726,7 +1011,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
                                        row.enabled ? "已启用" : "未启用"].compactMap {
                 $0
             }.joined(separator: "，")
-            cell.showsReorderControl = true
+            cell.showsReorderControl = matches == nil
             return cell
         case .clear:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -821,19 +1106,27 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             present(makeClearConfirmation(), animated: true)
             return
         }
-        guard Section(rawValue: indexPath.section) == .models else { return }
-        if indexPath.row == modelRows.count {
-            promptManualAdd(afterFailure: nil)
-        } else {
-            modelRows[indexPath.row].enabled.toggle()
-            tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        guard Section(rawValue: indexPath.section) == .models else {
+            return
         }
+        if indexPath.row == visibleModelCount {
+            view.endEditing(true)
+            promptManualAdd(afterFailure: nil)
+            return
+        }
+        let index = matches?[indexPath.row] ?? indexPath.row
+        let selecting = !modelRows[index].enabled
+        modelRows[index].selectionOrder = selecting ? nextSelectionOrder : nil
+        if selecting && matches == nil {
+            sortModelRows(byLatency: false)
+        }
+        refreshModels()
     }
 
     // MARK: - 拖拽调整优先级（常驻编辑态，勾选仍走点击）
 
     public func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        indexPath.section == Section.models.rawValue && indexPath.row < modelRows.count
+        matches == nil && indexPath.section == Section.models.rawValue && indexPath.row < modelRows.count
     }
 
     public func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle { .none }
@@ -841,10 +1134,13 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { false }
 
     public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-        indexPath.section == Section.models.rawValue && indexPath.row < modelRows.count
+        matches == nil && indexPath.section == Section.models.rawValue && indexPath.row < modelRows.count
     }
 
     public func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposed: IndexPath) -> IndexPath {
+        guard matches == nil else {
+            return sourceIndexPath
+        }
         guard proposed.section == Section.models.rawValue else {
             return IndexPath(row: max(0, modelRows.count - 1), section: Section.models.rawValue)
         }
@@ -852,9 +1148,15 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     }
 
     public func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard matches == nil, modelRows.indices.contains(sourceIndexPath.row) else {
+            return
+        }
         let dest = min(destinationIndexPath.row, modelRows.count - 1)
         let moved = modelRows.remove(at: sourceIndexPath.row)
         modelRows.insert(moved, at: dest)
+        for index in modelRows.indices where modelRows[index].enabled {
+            modelRows[index].selectionOrder = index
+        }
         DispatchQueue.main.async { [weak self] in
             self?.tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
         }

@@ -463,6 +463,117 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
     }
 
+    private func searchField(_ controller: AppAgentSettingsViewController) throws -> UISearchTextField {
+        let header = controller.tableView(table(controller), viewForHeaderInSection: 1) as? UIStackView
+        return try XCTUnwrap(header?.arrangedSubviews.last as? UISearchTextField)
+    }
+
+    private func filter(_ query: String, in controller: AppAgentSettingsViewController) throws {
+        let field = try searchField(controller)
+        field.text = query
+        try invokeRegisteredAction(field, for: .editingChanged)
+    }
+
+    func testModelSearchRanksMatchesAndSavesSelectionOrderAcrossQueries() async throws {
+        let ids = ["agpt", "vendor/gpt-base", "GPT-mini", "GPT", "Tag-xl", "different"]
+        let controller = makeController(models: [.init(modelId: "primary", apiProtocol: .openaiResponses)])
+        let candidates = ids.map {
+            AppAgentModelCandidate(modelId: $0, apiProtocol: .openaiResponses)
+        }
+        controller.discoverModelCandidates = { _, _ in
+            candidates
+        }
+        controller.probeModelAvailability = { _, _, _ in
+        }
+        controller.runProbe(refetchList: true)
+        await controller.probeTask?.value
+        let list = table(controller)
+        let first = IndexPath(row: 0, section: 1)
+        let second = IndexPath(row: 1, section: 1)
+        try filter("  GpT ", in: controller)
+        let ranked = ["GPT", "GPT-mini", "vendor/gpt-base", "agpt"]
+        XCTAssertEqual(modelNames(controller), ranked)
+        XCTAssertFalse(controller.tableView(list, canMoveRowAt: first))
+        controller.tableView(list, didSelectRowAt: second)
+        controller.tableView(list, didSelectRowAt: first)
+        XCTAssertEqual(modelNames(controller), ranked)
+        try filter("Tag", in: controller)
+        controller.tableView(list, didSelectRowAt: first)
+        try filter("gpt mini responses", in: controller)
+        XCTAssertEqual(modelNames(controller), ["GPT-mini"])
+        controller.tableView(list, didSelectRowAt: first)
+        controller.tableView(list, didSelectRowAt: first)
+        try filter("absent", in: controller)
+        XCTAssertTrue(modelNames(controller).isEmpty)
+        var saved: AppAgentEndpointSettings?
+        controller.saveConfiguration = {
+            saved = $0
+            return true
+        }
+        let save = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+        let target = try XCTUnwrap(save.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(save.action))
+        let expected = ["primary", "GPT", "Tag-xl", "GPT-mini"]
+        XCTAssertEqual(saved?.enabledModels.map(\.modelId), expected)
+        try filter("", in: controller)
+        XCTAssertEqual(Array(modelNames(controller).prefix(4)), expected)
+        XCTAssertTrue(controller.tableView(list, canMoveRowAt: first))
+        controller.tableView(list, moveRowAt: second, to: first)
+        _ = target.perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(saved?.enabledModels.first?.modelId, "GPT")
+        try filter("tag", in: controller)
+        try choose(.openAI, in: list)
+        XCTAssertEqual(try searchField(controller).text, "")
+        try choose(.custom, in: list)
+        XCTAssertEqual(Array(modelNames(controller).prefix(2)), ["GPT", "primary"])
+    }
+
+    func testScopedProbeUsesModelAndProtocolAndIgnoresLateResultsAfterStop() async throws {
+        let responses = AppAgentModelCandidate(modelId: "same", apiProtocol: .openaiResponses)
+        let chat = AppAgentModelCandidate(modelId: "same", apiProtocol: .openaiCompletions)
+        let controller = makeController(models: [.init(modelId: "same", apiProtocol: .openaiResponses)])
+        controller.discoverModelCandidates = { _, _ in
+            [responses, chat]
+        }
+        controller.probeModelAvailability = { _, _, _ in
+        }
+        controller.runProbe(refetchList: true)
+        await controller.probeTask?.value
+        try filter("chat", in: controller)
+        controller.probeModelAvailability = { candidates, _, report in
+            XCTAssertEqual(candidates, [responses])
+            report(.init(candidate: responses, isAvailable: true, firstTokenLatency: 0.2))
+        }
+        controller.runProbe(refetchList: false, selectedOnly: true)
+        await controller.probeTask?.value
+        let gate = AvailabilityGate()
+        controller.probeModelAvailability = { candidates, _, report in
+            XCTAssertEqual(candidates, [chat])
+            await gate.probe(onResult: report)
+        }
+        controller.runProbe(refetchList: false)
+        let task = try XCTUnwrap(controller.probeTask)
+        try filter("responses", in: controller)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        let header = try XCTUnwrap(controller.tableView(table(controller), viewForHeaderInSection: 1))
+        let buttons = header.subviews.flatMap(\.subviews).flatMap(\.subviews)
+        let stop = try XCTUnwrap(buttons.first(where: {
+            $0.accessibilityIdentifier == "appagent_test_list"
+        }) as? UIButton)
+        XCTAssertTrue(stop.currentTitle?.contains("停止") == true)
+        try invokeRegisteredAction(stop)
+        XCTAssertTrue(task.isCancelled)
+        await gate.finish(.init(candidate: chat, isAvailable: true, firstTokenLatency: 0.1))
+        await task.value
+        try filter("", in: controller)
+        let first = controller.tableView(table(controller), cellForRowAt: IndexPath(row: 0, section: 1))
+        let second = controller.tableView(table(controller), cellForRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertTrue(first.accessibilityLabel?.contains("文本可用") == true)
+        XCTAssertTrue(second.accessibilityLabel?.contains("未实测") == true)
+    }
+
     private func choose(_ service: AppAgentModelService, in table: UITableView) throws {
         let picker = try XCTUnwrap(table.tableHeaderView as? AppAgentModelServicePicker)
         let choices = try XCTUnwrap(picker.arrangedSubviews.last as? UIStackView)

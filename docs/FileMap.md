@@ -200,7 +200,7 @@
 | `UI/ChatMessageAssembler.swift` | 把 wire 记录组装成用户视角的对话列表（按 turnID 归属，工具往返收进过程区） |
 | `UI/AppAgentMarkdown.swift` | agent 回复的 markdown 渲染（块级规整 + 系统解析器 + 字号派生） |
 | `UI/SessionSidebar/` | 会话列表与废纸篓 |
-| `UI/Settings/AppAgentSettingsViewController.swift` | 模型设置：端点草稿、模型探测、可用性实测与回退优先级 |
+| `UI/Settings/AppAgentSettingsViewController.swift` | 模型设置：端点草稿、名称与协议筛选、按范围测试、已选优先级与拖动排序 |
 | `UI/Settings/AppAgentModelServicePicker.swift` | OpenAI、Claude 和自定义接口的预设与选择控件 |
 | `UI/Settings/AppAgentSessionPermissionsViewController.swift` | 会话设置：列出当前会话的权限状态，可修改或撤销 |
 | `UI/Debug/` | 模型调用调试窗口 + 响应区域调试窗口（👻 悬浮按钮） |
