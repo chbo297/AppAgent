@@ -89,10 +89,11 @@ final class HotfixScopeUITests: XCTestCase {
             )
             XCTAssertFalse(applied.success)
             XCTAssertTrue(applied.message.hasPrefix("JS error: bridge:"), applied.message)
-            // Preserve existing slot semantics: failure reports do not remove/roll back the slot.
+
+            // Retain failed source for retry without advertising an active patch.
             let stored = await provider.list(context: context)
             XCTAssertEqual(stored.map(\.name), [name])
-            XCTAssertEqual(stored.first?.enabled, true)
+            XCTAssertEqual(stored.first?.enabled, false)
             let disabled = await provider.setEnabled(name: name, enabled: false, context: context)
             XCTAssertTrue(disabled)
             let reenabled = await provider.setEnabled(name: name, enabled: true, context: context)
@@ -107,6 +108,27 @@ final class HotfixScopeUITests: XCTestCase {
         XCTAssertTrue(success.success)
         let replayed = await provider.setEnabled(name: "pure-js", enabled: true, context: context)
         XCTAssertTrue(replayed)
+    }
+
+    func testFailedInstallAndReplacementRemainDisabledUntilSuccess() async {
+        let context = HostInspectionContext(sceneIdentifier: "hotfix-test")
+        let provider = DefaultHotfixProvider()
+        let failed = await provider.applySynchronously(
+            name: "sample", javascript: "throw Error('failure')", applyMode: "instant", summary: ""
+        )
+        XCTAssertFalse(failed.success)
+        let initial = await provider.list(context: context)
+        XCTAssertEqual(initial.first?.enabled, false)
+
+        for success in [true, false, true] {
+            let result = await provider.apply(
+                name: "sample", javascript: success ? "'ok'" : "missingFunction()",
+                applyMode: "instant", summary: "", context: context
+            )
+            let listed = await provider.list(context: context)
+            XCTAssertEqual(result.success, success)
+            XCTAssertEqual(listed.map(\.enabled), [success])
+        }
     }
 
     func testPatchSlotsCannotBeReadReplacedOrReplayedFromNarrowerScope() async {

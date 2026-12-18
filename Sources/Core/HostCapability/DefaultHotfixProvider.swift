@@ -81,19 +81,20 @@ public actor DefaultHotfixProvider: HotfixProvider {
             order.append(name)
         }
         let hooks = HotfixHookSet()
-        slots[name] = Slot(javascript: javascript, enabled: true, summary: summary, applyMode: applyMode,
+        slots[name] = Slot(javascript: javascript, enabled: false, summary: summary, applyMode: applyMode,
                            context: context, hooks: hooks)
         guard !Task.isCancelled else {
             return HotfixApplyResult(success: false, applyMode: applyMode, message: "Patch unavailable in this scope.", needsRestart: false)
         }
         let output = await evaluateSlot(name, script: javascript, inspection: context, hooks: hooks)
-        dropIfReplaced(hooks, name: name)
+        let succeeded = !output.hasPrefix("JS error")
+        finishInstall(name, hooks: hooks, succeeded: succeeded)
         AppAgentDebugLog.shared.record(
-            output.hasPrefix("JS error") ? .failure : .info,
+            succeeded ? .info : .failure,
             message: "hotfix '\(name)' \(output)"
         )
         return HotfixApplyResult(
-            success: !output.hasPrefix("JS error"),
+            success: succeeded,
             applyMode: applyMode,
             message: output,
             needsRestart: applyMode == "restart",
@@ -111,22 +112,14 @@ public actor DefaultHotfixProvider: HotfixProvider {
         // 关掉要恢复被拦截的方法；重新开启前也先恢复，免得同一个方法被拦两次而报错。
         slot.hooks.removeAll()
         let hooks = HotfixHookSet()
-        slot.enabled = enabled
+        slot.enabled = false
         slot.hooks = hooks
         slots[name] = slot
         guard enabled else { return true }
-        // 重新开启 = 重新 eval 一遍，JS 报错就算没开成功（含被取消：evaluate 会返回
-        // "JS error: cancelled"，走同一个失败回滚）。
         let output = await evaluateSlot(name, script: slot.javascript, inspection: slot.context, hooks: hooks)
-        dropIfReplaced(hooks, name: name)
         let succeeded = !output.hasPrefix("JS error")
+        finishInstall(name, hooks: hooks, succeeded: succeeded)
         if !succeeded {
-            // eval 失败不能留「enabled=true 但 hook 没装上」的假状态：list 会对模型撒谎。
-            // 槽位在 eval 期间被换掉/移除（hooks 已不是当前值）时不回滚，别动别人的新槽位。
-            if var current = slots[name], current.hooks === hooks {
-                current.enabled = false
-                slots[name] = current
-            }
             AppAgentDebugLog.shared.record(.failure, message: "hotfix '\(name)' enable failed: \(output)")
         }
         return succeeded
@@ -174,7 +167,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
         let output = evaluateSlot(name, script: javascript, inspection: context, hooks: hooks)
         let failed = output.hasPrefix("JS error")
         AppAgentDebugLog.shared.record(failed ? .failure : .info, message: "hotfix '\(name)' sync \(output)")
-        let slot = Slot(javascript: javascript, enabled: true, summary: summary, applyMode: applyMode,
+        let slot = Slot(javascript: javascript, enabled: !failed, summary: summary, applyMode: applyMode,
                         context: context, hooks: hooks)
         syncInbox.pending.append((name: name, slot: slot))
         return HotfixApplyResult(success: !failed, applyMode: applyMode, message: output, needsRestart: false,
@@ -192,11 +185,13 @@ public actor DefaultHotfixProvider: HotfixProvider {
         }
     }
 
-    /// eval 期间（跨了挂起点）槽位被换掉或移除时，这次装上的拦截不能留着。
-    private func dropIfReplaced(_ hooks: HotfixHookSet, name: String) {
-        if slots[name]?.hooks !== hooks {
+    /// 安装成功后才标记启用。等待主线程执行期间，槽位可能已被替换或移除。
+    private func finishInstall(_ name: String, hooks: HotfixHookSet, succeeded: Bool) {
+        guard slots[name]?.hooks === hooks else {
             hooks.removeAll()
+            return
         }
+        slots[name]?.enabled = succeeded
     }
 
     // MARK: - JS 执行 + 运行时桥

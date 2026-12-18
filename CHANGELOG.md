@@ -410,6 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 热修复首次安装、替换或重新启用失败时保留脚本供重试，列表统一显示为停用。
+
 - Endpoint settings preserve the first entry and its capabilities when a model and protocol pair appears more than once.
 - The model settings page now lists each newly discovered model and protocol pair once, preserving existing selections and priority.
 - Workspace screenshots wait for web and slot updates and recapture both layers if drawing resumes. They support explicit foreground sessions and immediate diagnostics, and preserve transparent top insets on iOS 26.
