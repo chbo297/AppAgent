@@ -56,7 +56,7 @@ final class SessionWorkspaceTests: XCTestCase {
         let overview = try XCTUnwrap(tool.guides["h5"])
 
         // 只约束通用首读预算。宿主增补和按需详情独立演进。
-        XCTAssertLessThan(overview.count, 3000)
+        XCTAssertLessThan(overview.count, 2400)
         XCTAssertTrue(overview.contains("Bottom Sheet [h5.sheet]"))
         XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>…</summary><div>…</div></details>"))
         XCTAssertTrue(overview.contains("hostApp.requestChanges"))
@@ -67,9 +67,6 @@ final class SessionWorkspaceTests: XCTestCase {
             ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
             ("icon", "<aa-icon ", "data-aa-missing"),
             ("label", "<aa-label ", "vertical"),
-            ("selection", "<aa-selection>", "--aa-selection"),
-            ("tabbar", "<aa-tabbar><aa-tab ", "event.detail.tab"),
-            ("feedback", "appAgent.workspace.runAction", "duration"),
             ("workspace", "index.html", "switchView"),
             ("verify", "steps", "dragDown"),
             ("layout", "data-appagent-avoid-toggle", "setTouchRegions"),
@@ -82,6 +79,33 @@ final class SessionWorkspaceTests: XCTestCase {
             XCTAssertTrue(overview.contains(usage), topic)
             XCTAssertFalse(overview.contains(option), topic)
             XCTAssertTrue(detail.contains(option), topic)
+        }
+    }
+
+    func testMoreComponentsListNamesOnlyAndProvideUsageOnDemand() throws {
+        let guides = AppAgentWorkspaceTool().guides
+        let overview = try XCTUnwrap(guides["h5"])
+        let sections = overview.components(separatedBy: "\nMORE COMPONENTS\n")
+        XCTAssertEqual(sections.count, 2)
+        let common = try XCTUnwrap(sections.first)
+        let more = try XCTUnwrap(sections.last)
+        for name in ["sheet", "glass", "icon", "label"] {
+            XCTAssertTrue(common.contains("[h5.\(name)]"))
+        }
+        let entries = [
+            ("tabbar", "Tab Bar", ["<aa-tabbar><aa-tab ", "event.detail.tab"]),
+            ("selection", "Selection Highlight", ["<aa-selection>", "--aa-selection"]),
+            ("feedback", "Toast, Loading, Empty State, Skeleton, Async Button",
+             ["appAgent.ui.toast(", "<aa-loading>", "<aa-empty>", "<aa-skeleton>", "appAgent.workspace.runAction("])
+        ]
+        for (name, title, interfaces) in entries {
+            let key = "h5." + name
+            XCTAssertTrue(more.contains("- " + title + " [" + key + "]\n"))
+            let detail = try XCTUnwrap(guides[key])
+            for api in interfaces {
+                XCTAssertFalse(overview.contains(api), api)
+                XCTAssertTrue(detail.contains(api), api)
+            }
         }
     }
 
