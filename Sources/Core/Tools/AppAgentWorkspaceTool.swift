@@ -52,7 +52,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         switch arguments["op"]?.stringValue {
         case "write":
             return .new
-        case "edit", "set_state", "delete":
+        case "edit", "set_state", "delete_files":
             return .continue
         default:
             return nil
@@ -67,7 +67,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     public let outputMaxBytes: Int? = 32 * 1024
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
-    static let operations = ["read", "verify", "write", "edit", "delete", "set_state", "clear", "show", "hide", "switch_view"]
+    static let operations = ["read", "verify", "write", "edit", "delete_files", "set_state", "clear_h5", "show_layer", "hide_layer", "switch_view"]
 
     /// 原始不可变元数据；重配只换 slots，不从合成后的 usageGuide 反向解析宿主说明。
     let slots: [AppAgentWorkspaceSlot]
@@ -83,7 +83,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.slots = slots
         self.hostGuide = hostGuide
         var description = """
-            Present H5, native slots or both in this session. Plain show keeps chat in place.
+            Present H5, native slots or both in this session. show_layer keeps chat in place unless trigger is set. clear_h5 resets H5 and title only.
             For custom pages read guide=h5 for layout, actions and checks, or guide=<slot> for its bindings.
             Reuse guidance. Batch related edits and checks. Pair reads with independent lookups.
             """
@@ -140,9 +140,9 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             "replace_all": .boolean(description: "Write removes unlisted files."),
             "old": .string(description: "Unique match."),
             "new": .string(description: "Replacement."),
-            "paths": .array(description: "delete: files to remove.", items: .string()),
+            "paths": .array(description: "delete_files: files to remove.", items: .string()),
             "state": .object(description: "write/set_state: string values, null deletes."),
-            "target": .string(description: "write: slot. show/hide: h5, slot or omit for all. switch_view: workspace/chatPanel.",
+            "target": .string(description: "write: slot. show_layer/hide_layer: h5, slot or omit for all. switch_view: workspace/chatPanel.",
                               enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
                                   !slotNames.contains(target)
                               }),
@@ -214,7 +214,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         guard ["now", "preview"].contains(arguments["trigger"]?.stringValue ?? ""), let op = arguments["op"]?.stringValue else {
             return false
         }
-        return ["switch_view", "write", "show"].contains(op)
+        return ["switch_view", "write", "show_layer"].contains(op)
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
@@ -231,13 +231,13 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         let fullscreen = arguments["fullscreen"] == .bool(true)
         let trigger = arguments["trigger"]?.stringValue
         let switchesImmediately = trigger == "now" || trigger == "preview"
-        let revealLayout = (op == "write" || op == "show") && switchesImmediately
+        let revealLayout = (op == "write" || op == "show_layer") && switchesImmediately
         let binding = revealLayout || (op == "switch_view" && switchesImmediately)
             ? await SessionUIOperationBinding.originating(for: self, session: session) : nil
         if fullscreen && !revealLayout {
             guard op == "switch_view", arguments["target"]?.stringValue == "workspace",
                   switchesImmediately else {
-                return .error("fullscreen requires trigger now or preview on write, show or switch_view to workspace")
+                return .error("fullscreen requires trigger now or preview on write, show_layer or switch_view to workspace")
             }
         }
         let checking = op == "verify" || arguments["steps"] != nil
@@ -325,10 +325,10 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                     try Task.checkCancellation()
                     try configured.apply(op, arguments: arguments, to: &workspace)
                 }
-                if (op == "show" || op == "hide") && arguments["target"] == nil {
-                    session.setWorkspaceVisibilityPreference(op == "show")
+                if (op == "show_layer" || op == "hide_layer") && arguments["target"] == nil {
+                    session.setWorkspaceVisibilityPreference(op == "show_layer")
                 }
-                if ["show", "write", "edit", "set_state"].contains(op), updated.hasContent {
+                if ["show_layer", "write", "edit", "set_state"].contains(op), updated.hasContent {
                     offersWorkspace = session.offerWorkspaceForCurrentTurn()
                 }
                 if revealLayout {
@@ -337,7 +337,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                                                                resultIsReady: trigger == "now")
                 }
                 // 文件和状态提交即完成。WebView 在通知后异步加载，此刻的诊断可能属于上一个文档。
-                if op != "show" && op != "hide" {
+                if op != "show_layer" && op != "hide_layer" {
                     let binding = session.uiBinding
                     let onScreen = session.isEditingDisplayedWorkspace && binding?.isWorkspaceVisible == true
                     let receipt = Self.overview(revealLayout ? session.workspace : updated, onScreen: onScreen,
@@ -499,22 +499,26 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 }
                 workspace.h5.files[path] = text.replacingCharacters(in: range, with: new)
             }
-        case "delete":
-            guard case .array(let raw)? = arguments["paths"] else {
-                throw SessionWorkspaceError("delete requires paths")
+        case "delete_files":
+            guard let paths = arguments["paths"]?.arrayValue, !paths.isEmpty,
+                  paths.allSatisfy({ path in
+                      path.stringValue?.isEmpty == false
+                  }) else {
+                throw SessionWorkspaceError("delete_files requires nonempty paths.")
             }
-            for value in raw {
-                if let path = value.stringValue {
-                    workspace.h5.files.removeValue(forKey: path)
-                }
+            for path in paths.compactMap(\.stringValue) {
+                workspace.h5.files.removeValue(forKey: path)
             }
         case "set_state":
             try applyState(arguments["state"], to: &workspace)
-        case "clear":
+        case "clear_h5":
+            guard arguments.count == 1 else {
+                throw SessionWorkspaceError("clear_h5 resets all H5 files, state and title. Use delete_files with paths for individual files.")
+            }
             workspace.h5 = SessionWorkspace.H5()
             workspace.title = ""
-        case "show", "hide":
-            let shown = op == "show"
+        case "show_layer", "hide_layer":
+            let shown = op == "show_layer"
             try setLayer(arguments["target"]?.stringValue, shown: shown, in: &workspace)
             if shown, !workspace.hasContent {
                 throw SessionWorkspaceError("nothing to show yet: write index.html and show h5, or show a slot")
@@ -544,7 +548,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         if compact, let slot = workspace.shownSlot {
             result["selectedSlot"] = .string(slot)
             if !workspace.isShown {
-                result["display"] = .string("Selected but hidden. To present, use show with trigger preview or now.")
+                result["display"] = .string("Selected but hidden. To present, use show_layer with trigger preview or now.")
             }
         }
         if !compact {
@@ -580,11 +584,11 @@ extension AppAgentWorkspaceTool {
     static let guide = """
         LIFECYCLE
         - The workspace has the H5 page (default shown) and, if the App provides them, native slot views under
-          it (default hidden; one shown at a time). show / hide with target h5 or a slot name toggle that layer;
+          it (default hidden; one shown at a time). show_layer / hide_layer with target h5 or a slot name toggle that layer;
           without target they toggle the whole workspace and keep the layer settings.
         - write can select a slot via target and open it with trigger preview or now in one call. A background conversation may edit and
           show its own workspace; it appears when that conversation is on screen. onScreen in a result says
-          the workspace is on screen at the time of that call. A page action can change this before your next call. focused means the conversation panel has yielded to the workspace. Content changes acknowledge the session update immediately. show / hide
+          the workspace is on screen at the time of that call. A page action can change this before your next call. focused means the conversation panel has yielded to the workspace. Content changes acknowledge the session update immediately. show_layer / hide_layer
           and read without a path also report live diagnostics when visible; file changes reload asynchronously.
         - Pass initial state with write to commit the page and its verified data together. When delivering
           incrementally, batch verified updates with edit or set_state and mark partial results or failures.

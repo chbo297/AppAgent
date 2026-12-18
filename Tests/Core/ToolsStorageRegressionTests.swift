@@ -351,7 +351,7 @@ final class ToolsStorageRegressionTests: XCTestCase {
         ))
         let session = await agent.createSession()
         let output = try await MemoryTool().execute(arguments: [
-            "action": .string("add"), "content": .string("must not claim saved")
+            "op": .string("add"), "content": .string("must not claim saved")
         ], session: session)
         assertError(output, parameter: "disabled")
     }

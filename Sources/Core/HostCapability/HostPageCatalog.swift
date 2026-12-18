@@ -3,7 +3,7 @@
 //  AppAgent — 宿主能力层
 //
 //  页面的产品说明由宿主提供：app_ui 用它说「当前是首页」，而不是「当前是 BMMapMainPage」；
-//  app_runtime_inspect 在类名后面附上同一份说明。宿主没登记的页面，app_ui 才退回系统标题或类名。
+//  app_ui 启用 includeClasses 时在类名后面附上同一份说明。宿主没登记的页面，app_ui 才退回系统标题或类名。
 //
 
 #if canImport(UIKit)

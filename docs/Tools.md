@@ -8,6 +8,15 @@ Expose the canonical parameters and the constraints needed for a first call. Use
 
 Count function definitions after provider mapping. Cache markers in the internal segment list are not callable tools.
 
+## Choosing operations
+
+- `memory`, `clipboard` and `todo` take `op`. For a session checklist use `list`, `upsert` by id, or `replace` with a complete list. Invalid items reject the batch.
+- `session` uses `archive`, `list_archived` and `restore_archived`. Permanent deletion is available only in the UI.
+- `workspace` uses `show_layer` and `hide_layer` for visibility, `switch_view` for navigation, `delete_files` for selected paths and `clear_h5` for all H5 content and the title.
+- `device_info` describes hardware and the OS. Use `host_info` for app identity and build information.
+- Use `app_ui` to inspect views. With debug available, `includeClasses=true` adds implementation details under the same scope rules. Use `app_runtime_inspect` for `get_object_property`, `set_object_property`, `set_view_property`, `invoke_view_method` and `invoke_method`.
+- `app_hotfix set_enabled` requires the slot name and a boolean `enabled`.
+
 ## Host inspection boundary
 
 Hosts can opt into on-demand patch management with
@@ -18,7 +27,7 @@ tool available immediately. Loading a group does not grant runtime permissions.
 Hosts that save patches through their own tool pass `persistenceHint`. For a
 process-only provider the hint replaces the generic persistence sentence in the
 tool description and is returned as `persistence` after `apply` or enabling
-`toggle`. The SDK does not name host tools; the host supplies the whole sentence.
+`set_enabled`. The SDK does not name host tools; the host supplies the whole sentence.
 
 `app_runtime_inspect`, `app_hotfix`, `app_user_defaults` and host
 resources accessed through `file` default to `scope: "host"`. Omit the parameter

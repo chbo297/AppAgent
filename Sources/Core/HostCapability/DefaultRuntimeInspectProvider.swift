@@ -244,7 +244,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     /// 只做「按 path 找到视图 + 查方法签名 + 对作用域白名单」，一行运行时状态都不改 ——
     /// `selectorRejection` 本来就是这三件事，这里只是把它提到授权之前调一次。
     ///
-    /// 只覆盖 `view_invoke`（真机那次浪费掉的 4 次调用全是它）。类方法版 `invoke` 的目标解析
+    /// 只覆盖 `invoke_view_method`（真机那次浪费掉的 4 次调用全是它）。类方法版 `invoke_method` 的目标解析
     /// 牵涉元类与单例，判定条件不止签名，留给执行阶段报准确的错。
     public func invocationRejection(path: String?, className: String?, selector: String,
                                     argumentCount: Int, context: HostInspectionContext) async -> String? {
@@ -297,7 +297,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         var topController: String
         var containers: [String]
         var title: String?
-        /// 给模型看的页面称呼，随检查视角变化（app_ui 是页面名，app_runtime_inspect 是类名 + 说明）。
+        /// 给模型看的页面称呼，随检查视角变化（app_ui 默认显示页面名，includeClasses 显示类名和说明）。
         var displayName: String? = nil
     }
 
@@ -402,7 +402,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         }
         guard RuntimeInspectTool.allowsUIAction else { return "not_foreground" }
         return "(no activatable target at or above '\(path)': 没有 UIControl 祖先，accessibilityActivate() 也不接受。"
-            + "只挂手势识别器的视图无法可靠触发——页面跳转请用 page_navigate，其它状态改动用 view_set / property_set)"
+            + "只挂手势识别器的视图无法可靠触发——页面跳转请用 page_navigate，其它状态改动用 set_view_property / set_object_property)"
     }
 
     /// Addressable readers may inspect hidden views; user-equivalent activation may not.
@@ -1104,7 +1104,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     }
 
     /// 改之前的原值，格式与 `applyValue` 接受的 value 一致 —— 所以模型把它原样写回去
-    /// 就完成了回滚。`view_set` 之前是单向的：改坏了没有任何撤销路径（我自己撞过一次，
+    /// 就完成了回滚。`set_view_property` 之前是单向的：改坏了没有任何撤销路径（我自己撞过一次，
     /// 自检把 demo 的 tab bar 改成了半透明蓝块）。
     @MainActor
     static func readValue(from view: UIView, key: String, context: HostInspectionContext = .init()) -> String {
@@ -1141,7 +1141,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         return String(format: "#%02X%02X%02X%02X", clamp(r), clamp(g), clamp(b), clamp(a))
     }
 
-    /// 对单个视图应用一次属性修改（view_set 与 JS 桥共用；已在主线程）。
+    /// 对单个视图应用一次属性修改（set_view_property 与 JS 桥共用；已在主线程）。
     /// 成功时附带改前的原值，调用方把它写回同一个 key 即可回滚。
     @MainActor
     static func applyValue(to view: UIView, key: String, value: String, context: HostInspectionContext = .init()) -> String {
@@ -1360,7 +1360,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
     /// `isHidden` 返回 BOOL，把 1 当对象指针 `takeUnretainedValue()` 直接崩；返回结构体
     /// （`frame`）的 ABI 走 sret，更是必崩。所以先按 ObjC 类型编码筛一遍：只放行
     /// 「参数全是对象、返回 void 或对象」的选择器，原始类型的属性让模型改走
-    /// `view_set` / `property_set`（KVC 会正确装箱）。
+    /// `set_view_property` / `set_object_property`（KVC 会正确装箱）。
     ///
     /// 返回 nil = 可以调；返回字符串 = 拒绝理由（以 `(selector ` 起头，工具层按前缀判失败）。
     @MainActor
@@ -1395,7 +1395,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
             let type = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
             guard isObjectEncoding(type) else {
                 return "(selector \(name) argument #\(i + 1) is ObjC type '\(type)', not an object — "
-                    + "reflection can only pass objects. Use view_set / property_set for primitives.)"
+                    + "reflection can only pass objects. Use set_view_property / set_object_property for primitives.)"
             }
         }
         let returnPointer = method_copyReturnType(method)
@@ -1403,7 +1403,7 @@ public final class DefaultRuntimeInspectProvider: RuntimeInspectProvider, Sendab
         free(returnPointer)
         guard returnType == "v" || isObjectEncoding(returnType) else {
             return "(selector \(name) returns ObjC type '\(returnType)', not an object — "
-                + "reading it as one would crash. Use property_value / view_info to read primitives.)"
+                + "reading it as one would crash. Use get_object_property / view_info to read primitives.)"
         }
         if context.scope != .all {
             // Arbitrary host selectors can reach global state; target filtering is not a sandbox.

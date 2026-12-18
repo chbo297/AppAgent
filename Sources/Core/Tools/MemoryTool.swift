@@ -14,8 +14,7 @@ public struct MemoryTool: ToolProtocol {
     public let description = "Store, recall or remove durable information across sessions."
     public let parameters = Tool.Schema(
         properties: [
-            "action": .string(
-                description: "The action to perform.",
+            "op": .string(
                 enumValues: ["add", "search", "remove"]
             ),
             "content": .string(
@@ -32,13 +31,13 @@ public struct MemoryTool: ToolProtocol {
                 description: "Entry ID to remove. Required for 'remove'."
             )
         ],
-        required: ["action"]
+        required: ["op"]
     )
     public let group: String = "core"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        switch arguments["action"]?.stringValue {
+        switch arguments["op"]?.stringValue {
         case "search": return .safe
         case "add": return .moderate
         case "remove": return .sensitive
@@ -49,21 +48,21 @@ public struct MemoryTool: ToolProtocol {
     public init() {}
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
-        guard let actionStr = arguments["action"]?.stringValue else {
-            return .error("Missing required parameter: action")
+        guard let op = arguments["op"]?.stringValue else {
+            return .error("Missing required parameter: op")
         }
 
         guard let memoryStore = session.agentMask?.agent?.memoryStore else {
             return .error("Memory store not available")
         }
 
-        switch actionStr {
+        switch op {
         case "add":
             guard memoryStore.config.longTermEnabled else {
                 return .error("Long-term memory is disabled; the entry was not saved.")
             }
             guard let content = arguments["content"]?.stringValue, !content.isEmpty else {
-                return .error("Missing required parameter: content (for action 'add')")
+                return .error("Missing required parameter: content (for op 'add')")
             }
             let maxLength = memoryStore.config.maxEntryLength
             if content.count > maxLength {
@@ -80,7 +79,7 @@ public struct MemoryTool: ToolProtocol {
 
         case "search":
             guard let query = arguments["query"]?.stringValue, !query.isEmpty else {
-                return .error("Missing required parameter: query (for action 'search')")
+                return .error("Missing required parameter: query (for op 'search')")
             }
             let results = await memoryStore.searchLongTerm(query: query, limit: 10)
             if results.isEmpty {
@@ -100,10 +99,10 @@ public struct MemoryTool: ToolProtocol {
 
         case "remove":
             guard let id = arguments["id"]?.stringValue, !id.isEmpty else {
-                return .error("Missing required parameter: id (for action 'remove')")
+                return .error("Missing required parameter: id (for op 'remove')")
             }
             guard try await memoryStore.removeLongTerm(id: id) else {
-                return .error("No memory entry with id '\(id)'. Use action 'search' to look up ids first.")
+                return .error("No memory entry with id '\(id)'. Use op 'search' to look up ids first.")
             }
             return .json(.object([
                 "success": .bool(true),
@@ -111,7 +110,7 @@ public struct MemoryTool: ToolProtocol {
             ]))
 
         default:
-            return .error("Unknown action: '\(actionStr)'. Use 'add', 'search', or 'remove'.")
+            return .error("Unknown op: '\(op)'. Use 'add', 'search', or 'remove'.")
         }
     }
 }

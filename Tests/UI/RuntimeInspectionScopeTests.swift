@@ -697,8 +697,8 @@ final class RuntimeInspectionScopeTests: XCTestCase {
         let session = AISession(id: UUID().uuidString)
         session.inspectionSceneIdentifier = "scene-A"
         session.decisionResponders = DecisionResponderCentral()
-        let operations = ["ui_hierarchy", "view_tree", "view_find", "view_info", "view_set", "view_invoke",
-                          "class_list", "method_list", "property_list", "property_value", "property_set", "invoke"]
+        let operations = ["ui_hierarchy", "view_tree", "view_find", "view_info", "set_view_property", "invoke_view_method",
+                          "class_list", "method_list", "property_list", "get_object_property", "set_object_property", "invoke_method"]
         for operation in operations {
             let tool = RuntimeInspectTool.uiOperations.contains(operation) ? ui : objects
             _ = try await tool.execute(arguments: [

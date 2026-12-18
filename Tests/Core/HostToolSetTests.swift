@@ -229,6 +229,22 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertFalse(promptText(disabled).contains(rules))
     }
 
+    func testUIClassesRequireAnAvailableRuntimeTool() async throws {
+        let provider = StubRuntimeProvider()
+        let ui = RuntimeInspectTool.ui(provider: provider)
+        let runtime = RuntimeInspectTool(provider: provider)
+        let session = AISession(id: "classes")
+        let args: [String: JSONValue] = ["op": .string("ui_hierarchy"), "includeClasses": .bool(true)]
+        guard case .error = try await ui.execute(arguments: args, session: session) else {
+            return XCTFail("Unexpected implementation details")
+        }
+        session.syncInstalledTools([ui, runtime])
+        let details = try await ui.execute(arguments: args, session: session)
+        XCTAssertEqual(details.stringValue, "implementation")
+        let plain = try await ui.execute(arguments: ["op": .string("ui_hierarchy")], session: session)
+        XCTAssertEqual(plain.stringValue, "product")
+    }
+
     func testRuntimeToolsAreSplitIntoEverydayUIAndDebugObjects() {
         let provider = StubRuntimeProvider()
         let ui = RuntimeInspectTool.ui(provider: provider)
@@ -237,18 +253,18 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertNil(ui.deferredGroup)
         XCTAssertEqual(objects.name, "app_runtime_inspect")
         XCTAssertEqual(objects.deferredGroup, ToolGroups.debug)
-        // 看界面两边都有（呈现不同）；模拟操作只在 app_ui，内存与反射只在 app_runtime_inspect。
+        // 界面查询归 app_ui，内存与反射归 app_runtime_inspect。
         let shared: Set<String> = ["ui_hierarchy", "view_tree", "view_find", "view_info"]
         let uiOps = Set(RuntimeInspectTool.uiOperations)
         let debugOps = Set(RuntimeInspectTool.objectOperations)
-        XCTAssertEqual(uiOps.intersection(debugOps), shared)
-        XCTAssertTrue(uiOps.subtracting(shared).isDisjoint(with: debugOps))
+        XCTAssertTrue(shared.isSubset(of: uiOps))
+        XCTAssertTrue(uiOps.isDisjoint(with: debugOps))
     }
 }
 
 private struct StubRuntimeProvider: RuntimeInspectProvider {
     func uiHierarchy(context: HostInspectionContext) async -> String {
-        ""
+        context.perspective == .implementation ? "implementation" : "product"
     }
 
     func classList(matching filter: String?, context: HostInspectionContext) async -> [String] {

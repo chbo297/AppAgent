@@ -10,30 +10,28 @@ import Foundation
 /// State is stored in `session.uiState` so the UI layer can observe changes.
 /// Reference: hermes-agent `todo` tool.
 public final class TodoTool: ToolProtocol {
+    private static let statuses = ["pending", "in_progress", "completed", "cancelled"]
     public let name = "todo"
     public let description = "Read or update the current session checklist."
     public let parameters = Tool.Schema(
         properties: [
+            "op": .string(enumValues: ["list", "upsert", "replace"]),
             "todos": .array(
-                description: "Task items to write. Omit to read current list.",
+                description: "upsert by id, replace the entire list.",
                 items: .object(
                     properties: [
                         "id": .string(description: "Unique item identifier"),
                         "content": .string(description: "Task description"),
                         "status": .string(
                             description: "Current status",
-                            enumValues: ["pending", "in_progress", "completed", "cancelled"]
+                            enumValues: TodoTool.statuses
                         )
                     ],
                     required: ["id", "content", "status"]
                 )
-            ),
-            "merge": .boolean(
-                description: "true: update existing items by id, add new ones. false (default): replace the entire list.",
-                defaultValue: .bool(false)
             )
         ],
-        required: []
+        required: ["op"]
     )
     public let group: String = "core"
     public let safetyLevel: Tool.SafetyLevel = .safe
@@ -44,39 +42,45 @@ public final class TodoTool: ToolProtocol {
     public init() {}
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        arguments["todos"] == nil ? .safe : .moderate
+        arguments["op"] == .string("list") ? .safe : .moderate
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
-        guard let value = arguments["todos"] else {
-            return currentListOutput(session: session)
+        guard let op = arguments["op"]?.stringValue, ["list", "upsert", "replace"].contains(op),
+              Set(arguments.keys).isSubset(of: ["op", "todos"]) else {
+            return .error("Use list, upsert by id, or replace for a complete list.")
         }
-        guard let todosValue = value.arrayValue else {
-            return .error("'todos' must be an array.")
+        if op == "list" {
+            guard arguments["todos"] == nil else {
+                return .error("list takes no todos. Use upsert to update items.")
+            }
+            return currentListOutput(session: session)
         }
         guard !SessionToolAccess.isReadOnly(session) else {
             return .error("The current session is read-only.")
         }
-
-        let merge = arguments["merge"]?.boolValue ?? false
-        let newItems = parseTodoItems(todosValue)
-
-        if merge {
-            // Merge: update existing by id, add new
-            var current = loadTodos(session: session)
-            for item in newItems {
-                if let idx = current.firstIndex(where: { $0.id == item.id }) {
-                    current[idx] = item
-                } else {
-                    current.append(item)
-                }
-            }
-            saveTodos(current, session: session)
-        } else {
-            // Replace
-            saveTodos(newItems, session: session)
+        guard let rows = arguments["todos"]?.arrayValue, op == "replace" || !rows.isEmpty else {
+            return .error("Supply todos. Only replace accepts an empty list.")
         }
-
+        var items = op == "replace" ? [] : loadTodos(session: session)
+        var ids = Set<String>()
+        for (index, row) in rows.enumerated() {
+            guard let id = row["id"]?.stringValue, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ids.insert(id).inserted, let content = row["content"]?.stringValue,
+                  !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let status = row["status"]?.stringValue, Self.statuses.contains(status) else {
+                return .error("todos[\(index)] needs a unique id, content and a valid status. Nothing changed.")
+            }
+            let item = TodoItem(id: id, content: content, status: status)
+            if let i = items.firstIndex(where: { existing in
+                existing.id == id
+            }) {
+                items[i] = item
+            } else {
+                items.append(item)
+            }
+        }
+        saveTodos(items, session: session)
         return currentListOutput(session: session)
     }
 
@@ -106,18 +110,6 @@ public final class TodoTool: ToolProtocol {
 
     private func saveTodos(_ items: [TodoItem], session: AISession) {
         session.uiState.set(Self.stateKey, value: items)
-    }
-
-    private func parseTodoItems(_ array: [JSONValue]) -> [TodoItem] {
-        array.compactMap { value -> TodoItem? in
-            guard let obj = value.objectValue,
-                  let id = obj["id"]?.stringValue,
-                  let content = obj["content"]?.stringValue,
-                  let status = obj["status"]?.stringValue else {
-                return nil
-            }
-            return TodoItem(id: id, content: content, status: status)
-        }
     }
 }
 

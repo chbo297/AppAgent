@@ -17,7 +17,7 @@ public struct HotfixTool: ToolProtocol {
         return """
         Only for hosts that enable runtime patches. \(lifetime)
         'list' shows installed slots. 'apply' installs/replaces 'name' with 'javascript'. \
-        'toggle' sets 'enabled'. 'remove' removes the slot.
+        'set_enabled' sets 'enabled'. 'remove' removes the slot.
         JS bridge: appagent.uiTree(maxDepth) and appagent.uiInfo(path) return text. \
         For child objects use appagent.call(view, 'subviews', []). \
         appagent.uiSet(path, key, valueString), appagent.uiInvoke(path, selector, argsJSONString), appagent.log(text). \
@@ -34,14 +34,14 @@ public struct HotfixTool: ToolProtocol {
             properties: [
                 "scope": HostInspectionScope.parameter,
                 "op": .string(description: "Operation.",
-                              enumValues: ["list", "apply", "toggle", "remove"]),
+                              enumValues: ["list", "apply", "set_enabled", "remove"]),
                 "_why": .string(description: "One sentence on why this is needed. Shown to the user when they are asked to approve; supply it for 'apply'."),
                 "name": .string(description: "Patch slot name."),
                 "javascript": .string(description: "JS patch source for apply."),
                 "applyMode": .string(description: "Activation timing.",
                                      enumValues: provider.isRuntimeOnly ? ["instant"] : ["instant", "restart"]),
                 "summary": .string(description: "Short human summary of the patch."),
-                "enabled": .boolean(description: "For toggle.")
+                "enabled": .boolean(description: "For set_enabled.")
             ],
             required: ["op"]
         )
@@ -55,7 +55,7 @@ public struct HotfixTool: ToolProtocol {
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
         case "list": return .safe
-        case "toggle", "remove": return .moderate
+        case "set_enabled", "remove": return .moderate
         case "apply": return .dangerous
         default: return .sensitive
         }
@@ -121,12 +121,13 @@ public struct HotfixTool: ToolProtocol {
                 "needsRestart": .bool(result.needsRestart),
                 "message": .string(result.message)
             ], installed: true)
-        case "toggle":
+        case "set_enabled":
             guard let name = arguments["name"]?.stringValue else {
-                return .error("'name' is required for toggle")
+                return .error("'name' is required for set_enabled")
             }
-            var enabled = true
-            if case .bool(let b)? = arguments["enabled"] { enabled = b }
+            guard case .bool(let enabled)? = arguments["enabled"] else {
+                return .error("set_enabled requires enabled=true or false. Nothing changed.")
+            }
             let ok = await provider.setEnabled(name: name, enabled: enabled, context: context)
             guard ok else { return .error("no patch named '\(name)' (or re-enabling it failed).") }
             return receipt(["success": .bool(true), "enabled": .bool(enabled)], installed: enabled)

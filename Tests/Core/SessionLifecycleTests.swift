@@ -23,7 +23,7 @@ final class SessionLifecycleTests: XCTestCase {
         let source = await first.createSession(title: "Keep forever")
         source.addUserMessage("complete history")
         let snapshot = source.toSnapshot()
-        try await first.deleteSession(source.id)
+        try await first.archiveSession(source.id)
         XCTAssertNil(first.session(id: source.id))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("trash/\(source.id).json").path))
 
@@ -268,7 +268,9 @@ final class SessionLifecycleTests: XCTestCase {
         let owner = agent(storage)
         let session = await owner.createSession(title: "Keep")
         try await owner.sessionManager.saveSession(session)
-        await rejects { try await owner.deleteSession(session.id) }
+        await rejects {
+            try await owner.archiveSession(session.id)
+        }
         XCTAssertTrue(owner.session(id: session.id) === session)
         let deletes = await storage.deleteCount
         XCTAssertEqual(deletes, 0)

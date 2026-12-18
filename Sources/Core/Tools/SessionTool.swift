@@ -22,7 +22,7 @@ public struct SessionTool: SessionUIBoundTool {
         properties: [
             "op": .string(enumValues: [
                     "search", "list", "read", "read_image", "create", "switch", "set_model", "models",
-                    "rename", "archive", "delete", "archived", "restore", "merge", "chat_panel"
+                    "rename", "archive", "list_archived", "restore_archived", "merge", "chat_panel"
                 ],
                 defaultValue: .string("list")
             ),
@@ -62,9 +62,9 @@ public struct SessionTool: SessionUIBoundTool {
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue ?? "list" {
-        case "search", "list", "read", "read_image", "models", "archived":
+        case "search", "list", "read", "read_image", "models", "list_archived":
             return .safe
-        case "create", "rename", "switch", "set_model", "merge", "restore", "chat_panel", "archive", "delete":
+        case "create", "rename", "switch", "set_model", "merge", "restore_archived", "chat_panel", "archive":
             return .moderate
         default:
             return .sensitive

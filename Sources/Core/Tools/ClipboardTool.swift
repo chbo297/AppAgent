@@ -14,39 +14,34 @@ import AppKit
 /// Tool for reading and writing the system clipboard.
 public struct ClipboardTool: ToolProtocol {
     public let name = "clipboard"
-    public let description = """
-        Read or write the system clipboard. \
-        Use action 'read' to get current clipboard content. \
-        Use action 'write' to set clipboard content.
-        """
+    public let description = "Read or write the system clipboard."
     public let parameters = Tool.Schema(
         properties: [
-            "action": .string(
-                description: "The action to perform.",
+            "op": .string(
                 enumValues: ["read", "write"]
             ),
             "content": .string(
                 description: "Text to copy to clipboard. Required for 'write'."
             )
         ],
-        required: ["action"]
+        required: ["op"]
     )
     public let group: String = "system"
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
-        arguments["action"]?.stringValue == "read" ? .safe : .moderate
+        arguments["op"]?.stringValue == "read" ? .safe : .moderate
     }
 
     public init() {}
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
-        guard let action = arguments["action"]?.stringValue else {
-            return .error("Missing required parameter: action")
+        guard let op = arguments["op"]?.stringValue else {
+            return .error("Missing required parameter: op")
         }
 
         #if canImport(UIKit)
-        switch action {
+        switch op {
         case "read":
             let text = UIPasteboard.general.string ?? ""
             return .json(.object([
@@ -56,7 +51,7 @@ public struct ClipboardTool: ToolProtocol {
 
         case "write":
             guard let content = arguments["content"]?.stringValue else {
-                return .error("Missing required parameter: content (for action 'write')")
+                return .error("Missing required parameter: content (for op 'write')")
             }
             UIPasteboard.general.string = content
             return .json(.object([
@@ -65,11 +60,11 @@ public struct ClipboardTool: ToolProtocol {
             ]))
 
         default:
-            return .error("Unknown action: '\(action)'. Use 'read' or 'write'.")
+            return .error("Unknown op: '\(op)'. Use 'read' or 'write'.")
         }
         #elseif canImport(AppKit)
         // macOS support
-        switch action {
+        switch op {
         case "read":
             let pb = NSPasteboard.general
             let text = pb.string(forType: .string) ?? ""
@@ -80,7 +75,7 @@ public struct ClipboardTool: ToolProtocol {
 
         case "write":
             guard let content = arguments["content"]?.stringValue else {
-                return .error("Missing required parameter: content (for action 'write')")
+                return .error("Missing required parameter: content (for op 'write')")
             }
             let pb = NSPasteboard.general
             pb.clearContents()
@@ -91,7 +86,7 @@ public struct ClipboardTool: ToolProtocol {
             ]))
 
         default:
-            return .error("Unknown action: '\(action)'. Use 'read' or 'write'.")
+            return .error("Unknown op: '\(op)'. Use 'read' or 'write'.")
         }
         #else
         return .error("Clipboard is not available on this platform.")

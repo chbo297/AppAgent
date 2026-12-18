@@ -201,8 +201,7 @@ public struct AIAgentProfile: Sendable {
         "session": """
             Access AppAgent conversations only when needed. Do not preload other histories.
             Use lifecycle operations only when the user's request requires them.
-            'delete' means archive; there is no permanent deletion via tools, and only the
-            user can purge in the UI.
+            Archive is recoverable. Only the user can purge in the UI.
             """,
         "open_entry": """
             Open a product entry within the app. An entry may open one page or start a multi-page

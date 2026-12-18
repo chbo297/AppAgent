@@ -116,7 +116,7 @@ final class RuntimeInspectViewTests: XCTestCase {
         ))
         session.decisionResponders = DecisionResponderCentral()
         for key in ["removeFromSuperview", "detachAndReturn.tag", "getTitle"] {
-            let arguments: [String: JSONValue] = ["op": .string("property_value"), "keyPath": .string(key)]
+            let arguments: [String: JSONValue] = ["op": .string("get_object_property"), "keyPath": .string(key)]
             XCTAssertEqual(tool.safetyLevel(for: arguments), .safe)
             let output = try await tool.execute(arguments: arguments, session: session)
             guard case .error(let reason) = output else {
@@ -128,7 +128,7 @@ final class RuntimeInspectViewTests: XCTestCase {
         XCTAssertTrue(probe.superview === container)
         XCTAssertEqual(probe.effects, 0)
         let output = try await tool.execute(
-            arguments: ["op": .string("property_value"), "keyPath": .string("title")], session: session
+            arguments: ["op": .string("get_object_property"), "keyPath": .string("title")], session: session
         )
         guard case .text(let text) = output else {
             return XCTFail("Declared properties must remain available in read-only sessions")
@@ -306,13 +306,13 @@ final class RuntimeInspectViewTests: XCTestCase {
         guard case .error = missingPath else { return XCTFail("expected error for missing path") }
 
         let missingKey = try await tool.execute(
-            arguments: ["op": .string("view_set"), "path": .string("0")], session: session
+            arguments: ["op": .string("set_view_property"), "path": .string("0")], session: session
         )
         guard case .error = missingKey else { return XCTFail("expected error for missing key") }
 
         let ok = try await tool.execute(
             arguments: [
-                "op": .string("view_set"), "path": .string("0"),
+                "op": .string("set_view_property"), "path": .string("0"),
                 "key": .string("alpha"), "value": .string("0.5")
             ],
             session: session
@@ -329,33 +329,33 @@ final class RuntimeInspectViewTests: XCTestCase {
         let session = AISession(id: "s", title: "t")
 
         let badValue = try await tool.execute(arguments: [
-            "op": .string("view_set"), "path": .string("0"),
+            "op": .string("set_view_property"), "path": .string("0"),
             "key": .string("frame"), "value": .string("garbage")
         ], session: session)
         guard case .error(let viewSetMessage) = badValue else {
-            return XCTFail("expected view_set failure to be an error")
+            return XCTFail("expected set_view_property failure to be an error")
         }
         XCTAssertTrue(viewSetMessage.contains("Invalid rect"))
 
         let badKVCWrite = try await tool.execute(arguments: [
-            "op": .string("property_set"), "keyPath": .string("nope"), "value": .string("1")
+            "op": .string("set_object_property"), "keyPath": .string("nope"), "value": .string("1")
         ], session: session)
         guard case .error = badKVCWrite else {
-            return XCTFail("expected property_set failure to be an error")
+            return XCTFail("expected set_object_property failure to be an error")
         }
     }
 
-    /// 读也一样：`property_value` 以前绕过判定直接 `.text(...)`，
+    /// 读也一样：`get_object_property` 以前绕过判定直接 `.text(...)`，
     /// 于是 "Failed to read …" 会被模型当成读到的值。
     func testPropertyValueFailureSurfacesAsError() async throws {
         let tool = RuntimeInspectTool(provider: FailingRuntimeProvider())
         let session = AISession(id: "s", title: "t")
 
         let failed = try await tool.execute(arguments: [
-            "op": .string("property_value"), "keyPath": .string("nope")
+            "op": .string("get_object_property"), "keyPath": .string("nope")
         ], session: session)
         guard case .error(let message) = failed else {
-            return XCTFail("expected property_value failure to be an error")
+            return XCTFail("expected get_object_property failure to be an error")
         }
         XCTAssertTrue(message.hasPrefix("Failed to read"))
     }

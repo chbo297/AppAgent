@@ -491,10 +491,10 @@ public final class AIAgent: @unchecked Sendable {
         _ = try await sessionManager.restoreAllIfNeeded()
     }
 
-    /// Compatibility alias for recoverable archive. Never permanently deletes history.
-    public func deleteSession(_ id: String) async throws {
-        try await sessionManager.deleteSession(id)
-        delegate?.aiAgent(self, didDeleteSession: id)
+    /// Move a conversation to recoverable history.
+    public func archiveSession(_ id: String) async throws {
+        try await sessionManager.archiveSession(id)
+        delegate?.aiAgent(self, didArchiveSession: id)
     }
 
     /// Find a session by ID.

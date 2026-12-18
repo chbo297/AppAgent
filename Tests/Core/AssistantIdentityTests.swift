@@ -264,8 +264,7 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertTrue(session.contains("only when needed"))
         XCTAssertTrue(session.contains("Do not preload"))
         XCTAssertTrue(session.contains("AppAgent conversations"))
-        XCTAssertTrue(session.contains("'delete' means archive"))
-        XCTAssertTrue(session.contains("no permanent deletion via tools"))
+        XCTAssertTrue(session.contains("Archive is recoverable"))
         XCTAssertTrue(session.contains("user can purge in the UI"))
     }
 

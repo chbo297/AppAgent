@@ -23,7 +23,7 @@ public struct DeviceInfoTool: ToolProtocol {
         properties: [
             "section": .string(
                 description: "Which slice to report. Omit or use 'all' for everything.",
-                enumValues: ["all", "device", "system_version", "os", "app", "storage", "memory", "locale", "power"]
+                enumValues: ["all", "device", "system_version", "os", "storage", "memory", "locale", "power"]
             )
         ],
         required: [], valueReply: true
@@ -52,7 +52,7 @@ public struct DeviceInfoTool: ToolProtocol {
             }
             return .json(.object(["os": .object(["name": name, "version": version])]))
         }
-        let known = ["all", "device", "os", "app", "storage", "memory", "locale", "power"]
+        let known = ["all", "device", "os", "storage", "memory", "locale", "power"]
         guard known.contains(section) else {
             return .error("Unknown section: '\(section)'. Use one of \(known.joined(separator: ", ")).")
         }
@@ -61,7 +61,6 @@ public struct DeviceInfoTool: ToolProtocol {
         let wantsAll = section == "all"
         if wantsAll || section == "device" { result["device"] = await Self.deviceSection() }
         if wantsAll || section == "os" { result["os"] = Self.osSection() }
-        if wantsAll || section == "app" { result["app"] = Self.appSection() }
         if wantsAll || section == "storage" { result["storage"] = Self.storageSection() }
         if wantsAll || section == "memory" { result["memory"] = Self.memorySection() }
         if wantsAll || section == "locale" { result["locale"] = Self.localeSection() }
@@ -113,15 +112,6 @@ public struct DeviceInfoTool: ToolProtocol {
         let v = info.operatingSystemVersion
         obj["version"] = .string("\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")
         return .object(obj)
-    }
-
-    static func appSection() -> JSONValue {
-        let bundle = Bundle.main
-        return .object([
-            "bundle_id": .string(bundle.bundleIdentifier ?? "unknown"),
-            "version": .string(bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"),
-            "build": .string(bundle.infoDictionary?["CFBundleVersion"] as? String ?? "unknown")
-        ])
     }
 
     static func storageSection() -> JSONValue {

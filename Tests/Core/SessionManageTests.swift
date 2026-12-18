@@ -3,7 +3,7 @@
 //  AppAgent — unified session tool (codex-style self-awareness)
 //
 //  Exercises the agent's ability to introspect and manage its own sessions:
-//  list (with runtime status + is_current), read history, rename, and delete
+//  list (with runtime status + is_current), read history, rename, and archive
 //  (including the guard against deleting the current session).
 //
 
@@ -37,6 +37,32 @@ final class SessionManageTests: XCTestCase {
         case .file: return .string(out.stringValue)
         case .image(let image): return .object(["image": .string(image.caption)])
         }
+    }
+
+    func testChecklistUpdatesRequireAnExplicitModeAndValidateAllItems() async throws {
+        let agent = makeAgent()
+        let session = await agent.createSession()
+        let tool = TodoTool()
+        let a: JSONValue = .object(["id": .string("a"), "content": .string("A"), "status": .string("pending")])
+        let b: JSONValue = .object(["id": .string("b"), "content": .string("B"), "status": .string("completed")])
+        let initial: [String: JSONValue] = ["op": .string("replace"), "todos": .array([a])]
+        _ = try await tool.execute(arguments: initial, session: session)
+        _ = try await tool.execute(arguments: ["op": .string("upsert"), "todos": .array([b])], session: session)
+        let invalid: [[String: JSONValue]] = [
+            ["todos": .array([])],
+            ["op": .string("replace"), "todos": .array([b, .null])],
+            ["op": .string("upsert"), "todos": .array([b, b])]
+        ]
+        for args in invalid {
+            guard case .error = try await tool.execute(arguments: args, session: session) else {
+                return XCTFail("Invalid write accepted")
+            }
+        }
+        let result = try await tool.execute(arguments: ["op": .string("list")], session: session)
+        guard case .json(let data) = result else {
+            return XCTFail("Expected list")
+        }
+        XCTAssertEqual(data["todos"], .array([a, b]))
     }
 
     func testListReportsSessionsStatusAndCurrent() async throws {
@@ -87,33 +113,36 @@ final class SessionManageTests: XCTestCase {
         XCTAssertEqual(target.title, "New Name")
     }
 
-    func testDeleteArchivesSessionRecoverably() async throws {
+    func testArchiveAndRestoreSession() async throws {
         let agent = makeAgent()
         let s1 = await agent.createSession(title: "Home")
         let target = await agent.createSession(title: "Trash Me")
         XCTAssertEqual(agent.allSessions.count, 2)
 
         let result = try await run([
-            "op": .string("delete"),
+            "op": .string("archive"),
             "session_id": .string(target.id)
         ], on: s1)
         XCTAssertEqual(result["success"]?.boolValue, true)
-        XCTAssertEqual(result["deleted_session_id"]?.stringValue, target.id)
+        XCTAssertEqual(result["archived_session_id"]?.stringValue, target.id)
         XCTAssertNil(agent.session(id: target.id))
         XCTAssertEqual(agent.allSessions.count, 1)
         let archives = try await agent.sessionManager.archivedSessions()
         XCTAssertEqual(archives.map(\.id), [target.id])
-        let restored = try await run(["op": .string("restore"), "session_id": .string(target.id)], on: s1)
+        XCTAssertNil(result["deleted_session_id"])
+        let listed = try await run(["op": .string("list_archived")], on: s1)
+        XCTAssertEqual(listed["sessions"]?.arrayValue?.first?["session_id"], .string(target.id))
+        let restored = try await run(["op": .string("restore_archived"), "session_id": .string(target.id)], on: s1)
         XCTAssertEqual(restored["success"]?.boolValue, true)
         XCTAssertEqual(agent.allSessions.count, 2)
     }
 
-    func testCannotDeleteCurrentSession() async throws {
+    func testCannotArchiveCurrentSession() async throws {
         let agent = makeAgent()
         let s1 = await agent.createSession(title: "Current")
 
         let result = try await run([
-            "op": .string("delete"),
+            "op": .string("archive"),
             "session_id": .string(s1.id)
         ], on: s1)
         // Guarded: returns an error and the session survives.
@@ -121,12 +150,12 @@ final class SessionManageTests: XCTestCase {
         XCTAssertNotNil(agent.session(id: s1.id))
     }
 
-    func testDeleteMissingSessionErrors() async throws {
+    func testArchiveMissingSessionErrors() async throws {
         let agent = makeAgent()
         let s1 = await agent.createSession(title: "Current")
 
         let result = try await run([
-            "op": .string("delete"),
+            "op": .string("archive"),
             "session_id": .string("does-not-exist")
         ], on: s1)
         XCTAssertNotNil(result["error"]?.stringValue)
@@ -438,12 +467,12 @@ final class SessionManageTests: XCTestCase {
         let agent = makeAgent()
         let current = await agent.createSession(title: "Current")
         let target = await agent.createSession(title: "Keep")
-        for op in ["purge", "permanent_delete", "clear"] {
+        for op in ["delete", "purge", "permanent_delete", "clear"] {
             let result = try await run(["op": .string(op), "session_id": .string(target.id)], on: current)
             XCTAssertNotNil(result["error"])
         }
         for key in ["purge", "permanent_delete", "permanent", "force", "options"] {
-            let result = try await run(["op": .string("delete"), "session_id": .string(target.id),
+            let result = try await run(["op": .string("archive"), "session_id": .string(target.id),
                                         key: .bool(true)], on: current)
             XCTAssertNotNil(result["error"])
         }
@@ -463,7 +492,7 @@ final class SessionManageTests: XCTestCase {
         let child = AISession(id: "child", agentMask: agent.buildMask(), delegationDepth: 1)
         child.decisionParent = readOnlyParent
         for caller in [readOnlyParent, child] {
-            for op in ["create", "archive", "delete", "restore", "rename", "switch", "set_model", "merge"] {
+            for op in ["create", "archive", "restore_archived", "rename", "switch", "set_model", "merge"] {
                 let result = try await run(["op": .string(op), "session_id": .string(target.id),
                                             "title": .string("changed"), "model": .string("no/model"),
                                             "source_session_ids": .array([.string(target.id), .string(parent.id)])],

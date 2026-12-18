@@ -328,7 +328,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
                 return reject("(selector \(selector) not found on \(type(of: view)))")
             }
             let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8))) as? [Any] ?? []
-            // JS 桥和 view_invoke 共用同一条反射路径，也得过同一道类型闸门
+            // JS 桥和 invoke_view_method 共用同一条反射路径，也得过同一道类型闸门
             // （见 DefaultRuntimeInspectProvider.selectorRejection：原始类型的参数会被
             // 当指针写进去、原始类型的返回值按对象解引用会崩）。
             if let rejection = DefaultRuntimeInspectProvider.selectorRejection(

@@ -3,7 +3,7 @@
 AppAgent keeps conversation history separate from general-purpose file access.
 `prepareInitialSession()` checks cancellation after waits and before first-session publication/selection; cancellation does not cancel other queued lifecycle work or roll back already committed storage/history changes.
 `session` provides `search`, `list`, `read`, `create`, `switch`, `rename`, `archive`,
-`delete`, `archived`, `restore` and `merge`, plus `models`, `set_model` and `chat_panel`.
+`list_archived`, `restore_archived` and `merge`, plus `models`, `set_model` and `chat_panel`.
 
 ## Chat panel（op='chat_panel'）
 
@@ -15,8 +15,7 @@ The input bar itself (ball or expanded) belongs to `AgentUI.displayState`, not t
 
 ## Archive and restore
 
-`archive` moves a session into recoverable Trash. `delete` is an alias for the
-same operation, never permanent deletion. Trash is not automatically emptied.
+`archive` moves a session into recoverable Trash. Trash is not automatically emptied.
 
 Example arguments to `session`:
 
@@ -25,11 +24,16 @@ Example arguments to `session`:
 ```
 
 ```json
-{"op": "archived"}
+{
+  "op": "list_archived"
+}
 ```
 
 ```json
-{"op": "restore", "session_id": "<archived-session-id>"}
+{
+  "op": "restore_archived",
+  "session_id": "<archived-session-id>"
+}
 ```
 
 Running, streaming and unfinished sessions cannot be archived. A tool cannot

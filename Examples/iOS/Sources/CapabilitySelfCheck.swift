@@ -386,13 +386,13 @@ enum CapabilitySelfCheck {
                     ["op": .string("method_list"), "class": .string("HostTabBarController")], session: session)
         await check(rec, "property_list(UILabel)", runtime,
                     ["op": .string("property_list"), "class": .string("UILabel")], session: session)
-        await check(rec, "property_value(view.tag)", runtime,
-                    ["op": .string("property_value"), "keyPath": .string("view.tag")], session: session)
+        await check(rec, "get_object_property(view.tag)", runtime,
+                    ["op": .string("get_object_property"), "keyPath": .string("view.tag")], session: session)
         await checkKVCOps(rec, session: session, runtime: runtime)
         await check(rec, "view_tree(maxDepth 3)", runtime,
                     ["op": .string("view_tree"), "maxDepth": .number(3)], session: session, preview: 700)
 
-        // 变更类操作（view_set / view_invoke / JS uiSet）打在自检自己插入的
+        // 变更类操作（set_view_property / invoke_view_method / JS uiSet）打在自检自己插入的
         // 一次性视图上，而不是真实 UIKit 内部视图 —— 否则自检跑完会把界面改坏，
         // 下次有人打开 app 会以为 UI 有 bug。跑完在本函数末尾移除。
         let hostWindowPrefix = summary.range(of: #"W[0-9]+:"# , options: .regularExpression)
@@ -413,24 +413,24 @@ enum CapabilitySelfCheck {
                         session: session)
             await checkViewActivate(rec, session: session, runtime: runtime,
                                     windowPrefix: hostWindowPrefix, hiddenPath: path)
-            await check(rec, "view_set(frame)", runtime, [
-                "op": .string("view_set"), "path": .string(path),
+            await check(rec, "set_view_property(frame)", runtime, [
+                "op": .string("set_view_property"), "path": .string(path),
                 "key": .string("frame"), "value": .string("0,0,120,80")
             ], session: session)
             // 改动必须带回原值，否则模型改坏了没有撤销路径
             let setResult = await withBudget { () async throws -> String in
                 try await runtime.execute(arguments: [
-                    "op": .string("view_set"), "path": .string(path),
+                    "op": .string("set_view_property"), "path": .string(path),
                     "key": .string("alpha"), "value": .string("0.5")
                 ], session: session).stringValue
             } ?? ""
-            rec.record("view_set 返回改前原值", ok: setResult.contains("previous:"),
+            rec.record("set_view_property 返回改前原值", ok: setResult.contains("previous:"),
                        detail: trimmed(setResult, 160))
             // 把原值写回去 = 回滚
             if let previous = setResult.components(separatedBy: "previous: ").last?
                 .components(separatedBy: " ").first {
                 await check(rec, "把原值写回即回滚", runtime, [
-                    "op": .string("view_set"), "path": .string(path),
+                    "op": .string("set_view_property"), "path": .string(path),
                     "key": .string("alpha"), "value": .string(previous)
                 ], session: session)
                 let restored = await withBudget { () async throws -> String in
@@ -439,16 +439,16 @@ enum CapabilitySelfCheck {
                 rec.record("alpha 已还原", ok: restored == "1.00" || restored == previous,
                            detail: "alpha=\(restored) (previous=\(previous))")
             }
-            await check(rec, "view_set(backgroundColor)", runtime, [
-                "op": .string("view_set"), "path": .string(path),
+            await check(rec, "set_view_property(backgroundColor)", runtime, [
+                "op": .string("set_view_property"), "path": .string(path),
                 "key": .string("backgroundColor"), "value": .string("#3366FF")
             ], session: session)
-            await check(rec, "view_set(alpha)", runtime, [
-                "op": .string("view_set"), "path": .string(path),
+            await check(rec, "set_view_property(alpha)", runtime, [
+                "op": .string("set_view_property"), "path": .string(path),
                 "key": .string("alpha"), "value": .string("0.75")
             ], session: session)
-            await check(rec, "view_invoke(setNeedsLayout)", runtime, [
-                "op": .string("view_invoke"), "path": .string(path), "selector": .string("setNeedsLayout")
+            await check(rec, "invoke_view_method(setNeedsLayout)", runtime, [
+                "op": .string("invoke_view_method"), "path": .string(path), "selector": .string("setNeedsLayout")
             ], session: session)
             // 变更真的落到了那个视图上（自己的视图才敢精确比对）
             let applied = await withBudget { () async throws -> String in
@@ -478,7 +478,7 @@ enum CapabilitySelfCheck {
             "summary": .string("selfcheck: JS 改运行时 UI")
         ], session: session)
         await check(rec, "list", hotfix, ["op": .string("list")], session: session)
-        // JS 桥和 view_invoke 共用反射路径，同一道类型闸门也要拦住 JS 侧。
+        // JS 桥和 invoke_view_method 共用反射路径，同一道类型闸门也要拦住 JS 侧。
         let jsGuard = await withBudget { () async throws -> String in
             try await hotfix.execute(arguments: [
                 "op": .string("apply"), "name": .string("selfcheck-js-guard"),
@@ -499,13 +499,13 @@ enum CapabilitySelfCheck {
         await check(rec, "remove(坏 JS 槽位)", hotfix,
                     ["op": .string("remove"), "name": .string("selfcheck-bad-js")], session: session)
         await check(rec, "toggle(on)", hotfix, [
-            "op": .string("toggle"), "name": .string("selfcheck-js"), "enabled": .bool(true)
+            "op": .string("set_enabled"), "name": .string("selfcheck-js"), "enabled": .bool(true)
         ], session: session)
         await check(rec, "toggle(off)", hotfix, [
-            "op": .string("toggle"), "name": .string("selfcheck-js"), "enabled": .bool(false)
+            "op": .string("set_enabled"), "name": .string("selfcheck-js"), "enabled": .bool(false)
         ], session: session)
         await check(rec, "toggle(未知补丁) rejected", hotfix, [
-            "op": .string("toggle"), "name": .string("no-such-patch"), "enabled": .bool(false)
+            "op": .string("set_enabled"), "name": .string("no-such-patch"), "enabled": .bool(false)
         ], expect: .errorContains("no patch named"), session: session)
         await check(rec, "remove", hotfix, [
             "op": .string("remove"), "name": .string("selfcheck-js")
@@ -530,8 +530,8 @@ enum CapabilitySelfCheck {
                     return true
                 }
             }
-            await check(rec, "宿主 view_set 拒绝嵌入 SDK 临时视图", runtime,
-                        ["op": .string("view_set"), "path": .string(scratch),
+            await check(rec, "宿主 set_view_property 拒绝嵌入 SDK 临时视图", runtime,
+                        ["op": .string("set_view_property"), "path": .string(scratch),
                          "key": .string("tag"), "value": .string("271828")],
                         expect: .errorContains("no view at path"), session: session)
             await check(rec, "宿主 screenshot 拒绝嵌入 SDK 临时视图", ScreenshotTool(),
@@ -596,70 +596,70 @@ enum CapabilitySelfCheck {
     /// 自检期间持有的一次性视图。所有变更类内省操作都打在它身上。
     @MainActor private static var scratchView: UIView?
 
-    // MARK: - KVC 读写 + 类反射（property_value / property_set / invoke）
+    // MARK: - KVC 读写 + 类反射（get_object_property / set_object_property / invoke）
 
     /// 这一组的重点是**失败必须被报成失败**：provider 用 sentinel 字符串表达错误，
     /// 工具层判错一旦漏掉，模型会把 "Failed to read …" 当成读到的值继续推理。
     private static func checkKVCOps(_ rec: Recorder, session: AISession, runtime: SelfCheckRuntimeTools) async {
-        await check(rec, "property_value(未定义 keyPath) rejected", runtime,
-                    ["op": .string("property_value"), "keyPath": .string("selfcheckNoSuchKey")],
+        await check(rec, "get_object_property(未定义 keyPath) rejected", runtime,
+                    ["op": .string("get_object_property"), "keyPath": .string("selfcheckNoSuchKey")],
                     expect: .errorContains("not a declared property/ivar"), session: session)
-        await check(rec, "property_value(未知类) rejected", runtime,
-                    ["op": .string("property_value"), "keyPath": .string("view.tag"),
+        await check(rec, "get_object_property(未知类) rejected", runtime,
+                    ["op": .string("get_object_property"), "keyPath": .string("view.tag"),
                      "class": .string("NoSuchClassHere")],
                     expect: .errorContains("no target object for KVC"), session: session)
 
         // KVC 写一遍来回：读原值 → 写 4242 → 读回 → 写回原值 → 确认复位。
         let readTag = { () async -> String in
             await withBudget { () async throws -> String in
-                try await runtime.execute(arguments: ["op": .string("property_value"),
+                try await runtime.execute(arguments: ["op": .string("get_object_property"),
                                                       "keyPath": .string("view.tag")],
                                           session: session).stringValue
             } ?? "TIMEOUT"
         }
         let originalTag = await readTag()
-        await check(rec, "property_set(view.tag=4242)", runtime,
-                    ["op": .string("property_set"), "keyPath": .string("view.tag"),
+        await check(rec, "set_object_property(view.tag=4242)", runtime,
+                    ["op": .string("set_object_property"), "keyPath": .string("view.tag"),
                      "value": .string("4242")], session: session)
         let afterWrite = await readTag()
-        rec.record("property_set 写入可读回", ok: afterWrite == "4242",
+        rec.record("set_object_property 写入可读回", ok: afterWrite == "4242",
                    detail: "before=\(originalTag) after=\(afterWrite)")
         if originalTag != "TIMEOUT" {
-            await check(rec, "property_set 写回原值", runtime,
-                        ["op": .string("property_set"), "keyPath": .string("view.tag"),
+            await check(rec, "set_object_property 写回原值", runtime,
+                        ["op": .string("set_object_property"), "keyPath": .string("view.tag"),
                          "value": .string(originalTag)], session: session)
             let restored = await readTag()
             rec.record("view.tag 已复位（KVC 无残留）", ok: restored == originalTag,
                        detail: "tag=\(restored) (original=\(originalTag))")
         }
-        await check(rec, "property_set(未定义 keyPath) rejected", runtime,
-                    ["op": .string("property_set"), "keyPath": .string("selfcheckNoSuchKey"),
+        await check(rec, "set_object_property(未定义 keyPath) rejected", runtime,
+                    ["op": .string("set_object_property"), "keyPath": .string("selfcheckNoSuchKey"),
                      "value": .string("1")],
                     expect: .errorContains("not a declared property/ivar"), session: session)
 
         // The top page is the selected tab's content, not HostTabBarController.
         // Host scope must not fall back to its class object; approved all may.
         await check(rec, "invoke(HostTabBarController.description) host 拒绝类对象回退", runtime,
-                    ["op": .string("invoke"), "class": .string("HostTabBarController"),
+                    ["op": .string("invoke_method"), "class": .string("HostTabBarController"),
                      "selector": .string("description")],
                     expect: .errorContains("selector description not found on HostTabBarController instance/class"),
                     session: session, preview: 200)
         // Go through execute → HostInspectionAccess → SelfCheckDecisionResponder,
         // not a provider call with a fabricated all-scope context.
         await check(rec, "invoke(HostTabBarController.description) 授权 all 放行类方法", runtime,
-                    ["op": .string("invoke"), "class": .string("HostTabBarController"),
+                    ["op": .string("invoke_method"), "class": .string("HostTabBarController"),
                      "selector": .string("description"), "scope": .string("all")],
                     expect: .ok, session: session, preview: 200)
         await check(rec, "invoke(未知类) rejected", runtime,
-                    ["op": .string("invoke"), "class": .string("NoSuchClassHere"),
+                    ["op": .string("invoke_method"), "class": .string("NoSuchClassHere"),
                      "selector": .string("description")],
                     expect: .errorContains("class not found"), session: session)
         await check(rec, "invoke(未知 selector) rejected", runtime,
-                    ["op": .string("invoke"), "class": .string("HostTabBarController"),
+                    ["op": .string("invoke_method"), "class": .string("HostTabBarController"),
                      "selector": .string("selfcheckNoSuchSelector")],
                     expect: .errorContains("not found"), session: session)
         await check(rec, "invoke(缺 selector) rejected", runtime,
-                    ["op": .string("invoke"), "class": .string("HostTabBarController")],
+                    ["op": .string("invoke_method"), "class": .string("HostTabBarController")],
                     expect: .errorContains("required"), session: session)
     }
 
@@ -673,24 +673,24 @@ enum CapabilitySelfCheck {
     ) async {
         // Object-compatible ABI is necessary, not sufficient: description is an
         // arbitrary selector, so host must reject it and only approved all may run it.
-        await check(rec, "view_invoke(description) host 拒绝任意 selector", runtime,
-                    ["op": .string("view_invoke"), "path": .string(path),
+        await check(rec, "invoke_view_method(description) host 拒绝任意 selector", runtime,
+                    ["op": .string("invoke_view_method"), "path": .string(path),
                      "selector": .string("description")],
                     expect: .errorContains("selector description requires all scope"), session: session)
         // 授权前置校验：注定失败的调用必须在「问用户」之前就能判出来。真机上这一步缺失，
-        // 用户为一个不可能成功的 view_invoke(delegate) 点掉了 4.9 秒的「允许」。
+        // 用户为一个不可能成功的 invoke_view_method(delegate) 点掉了 4.9 秒的「允许」。
         // 这里直接问工具的预检入口 —— 它必须不执行就给出与执行阶段一致的拒绝理由。
         // 用 description 而不是真机那次的 delegate：临时视图是个纯 UIView，不响应 delegate，
         // 会先被「selector 不存在」挡掉，测不到作用域白名单这条规则。
         let preflightScope = await runtime.preflightRejection(
-            for: ["op": .string("view_invoke"), "path": .string(path), "selector": .string("description")],
+            for: ["op": .string("invoke_view_method"), "path": .string(path), "selector": .string("description")],
             session: session
         )
         rec.record("预检在授权前拦下受限 selector",
                    ok: preflightScope?.contains("requires all scope") == true,
                    detail: preflightScope ?? "nil（没拦住）")
         let preflightPrimitive = await runtime.preflightRejection(
-            for: ["op": .string("view_invoke"), "path": .string(path),
+            for: ["op": .string("invoke_view_method"), "path": .string(path),
                   "selector": .string("setTag:"), "argumentsJSON": .string("[1]")],
             session: session
         )
@@ -699,29 +699,29 @@ enum CapabilitySelfCheck {
                    detail: preflightPrimitive ?? "nil（没拦住）")
         // 能正常执行的调用不许被预检误伤，否则等于把功能拦死了。
         let preflightAllowed = await runtime.preflightRejection(
-            for: ["op": .string("view_invoke"), "path": .string(path),
+            for: ["op": .string("invoke_view_method"), "path": .string(path),
                   "selector": .string("setNeedsLayout")],
             session: session
         )
         rec.record("预检放行白名单内的 selector", ok: preflightAllowed == nil,
                    detail: preflightAllowed ?? "nil（放行）")
-        await check(rec, "view_invoke(description) 授权 all 放行对象返回值", runtime,
-                    ["op": .string("view_invoke"), "path": .string(path),
+        await check(rec, "invoke_view_method(description) 授权 all 放行对象返回值", runtime,
+                    ["op": .string("invoke_view_method"), "path": .string(path),
                      "selector": .string("description"), "scope": .string("all")],
                     expect: .ok, session: session, preview: 200)
         // Scope approval must never bypass the primitive ABI guard.
         for scope in ["host", "all"] {
-            await check(rec, "view_invoke(setTag:, scope:\(scope)) 拒绝原始类型参数", runtime,
-                        ["op": .string("view_invoke"), "path": .string(path), "scope": .string(scope),
+            await check(rec, "invoke_view_method(setTag:, scope:\(scope)) 拒绝原始类型参数", runtime,
+                        ["op": .string("invoke_view_method"), "path": .string(path), "scope": .string(scope),
                          "selector": .string("setTag:"), "argumentsJSON": .string("[7]")],
                         expect: .errorContains("not an object"), session: session)
-            await check(rec, "view_invoke(isHidden, scope:\(scope)) 拒绝原始类型返回值", runtime,
-                        ["op": .string("view_invoke"), "path": .string(path), "scope": .string(scope),
+            await check(rec, "invoke_view_method(isHidden, scope:\(scope)) 拒绝原始类型返回值", runtime,
+                        ["op": .string("invoke_view_method"), "path": .string(path), "scope": .string(scope),
                          "selector": .string("isHidden")],
                         expect: .errorContains("not an object"), session: session)
         }
-        await check(rec, "view_invoke(未知 selector) rejected", runtime,
-                    ["op": .string("view_invoke"), "path": .string(path),
+        await check(rec, "invoke_view_method(未知 selector) rejected", runtime,
+                    ["op": .string("invoke_view_method"), "path": .string(path),
                      "selector": .string("selfcheckNoSuchSelector")],
                     expect: .errorContains("not found"), session: session)
         let tag = await withBudget { () async throws -> Int in
@@ -730,27 +730,27 @@ enum CapabilitySelfCheck {
         rec.record("被拒的 setTag: 没写脏 tag", ok: tag == 0, detail: "tag=\(tag)")
 
         // 写类操作的失败文案五花八门，必须条条都报成失败。
-        // view_set reads the rollback value first; an unknown key fails that read
+        // set_view_property reads the rollback value first; an unknown key fails that read
         // before any setter is attempted, and mutationOutput must still report an error.
-        await check(rec, "view_set(未知 key) rejected", runtime,
-                    ["op": .string("view_set"), "path": .string(path),
+        await check(rec, "set_view_property(未知 key) rejected", runtime,
+                    ["op": .string("set_view_property"), "path": .string(path),
                      "key": .string("selfcheckNoSuchKey"), "value": .string("1")],
                     expect: .errorContains("not a declared property/ivar"), session: session)
-        await check(rec, "view_set(坏 rect) rejected", runtime,
-                    ["op": .string("view_set"), "path": .string(path),
+        await check(rec, "set_view_property(坏 rect) rejected", runtime,
+                    ["op": .string("set_view_property"), "path": .string(path),
                      "key": .string("frame"), "value": .string("garbage")],
                     expect: .errorContains("Invalid rect"), session: session)
-        await check(rec, "view_set(坏 alpha) rejected", runtime,
-                    ["op": .string("view_set"), "path": .string(path),
+        await check(rec, "set_view_property(坏 alpha) rejected", runtime,
+                    ["op": .string("set_view_property"), "path": .string(path),
                      "key": .string("alpha"), "value": .string("abc")],
                     expect: .errorContains("Invalid alpha"), session: session)
-        await check(rec, "view_set(纯 UIView 没有 text) rejected", runtime,
-                    ["op": .string("view_set"), "path": .string(path),
+        await check(rec, "set_view_property(纯 UIView 没有 text) rejected", runtime,
+                    ["op": .string("set_view_property"), "path": .string(path),
                      "key": .string("text"), "value": .string("x")],
                     expect: .errorContains("no text/title"), session: session)
         // KVC 兜底分支也要能被判成成功（成功文案统一 "OK." 起头）。
-        await check(rec, "view_set(KVC 兜底 accessibilityLabel)", runtime,
-                    ["op": .string("view_set"), "path": .string(path),
+        await check(rec, "set_view_property(KVC 兜底 accessibilityLabel)", runtime,
+                    ["op": .string("set_view_property"), "path": .string(path),
                      "key": .string("accessibilityLabel"), "value": .string("selfcheck")],
                     session: session)
         await check(rec, "view_tree(坏 path) rejected", runtime,
@@ -937,7 +937,7 @@ enum CapabilitySelfCheck {
         let memory = MemoryTool()
         let added = await withBudget { () async throws -> String in
             try await memory.execute(arguments: [
-                "action": .string("add"),
+                "op": .string("add"),
                 "content": .string("selfcheck 用户偏好：报告用中文"),
                 "tags": .array([.string("selfcheck")])
             ], session: session).stringValue
@@ -952,26 +952,27 @@ enum CapabilitySelfCheck {
             rec.record("add", ok: false, detail: trimmed(added ?? "TIMEOUT"))
         }
         await check(rec, "search", memory,
-                    ["action": .string("search"), "query": .string("selfcheck")], session: session)
+                    ["op": .string("search"), "query": .string("selfcheck")], session: session)
         await check(rec, "remove(bogus id) rejected", memory,
-                    ["action": .string("remove"), "id": .string("no-such-entry")],
+                    ["op": .string("remove"), "id": .string("no-such-entry")],
                     expect: .errorContains("No memory entry"), session: session)
         if let id = addedId {
             await check(rec, "remove(real id)", memory,
-                        ["action": .string("remove"), "id": .string(id)], session: session)
+                        ["op": .string("remove"), "id": .string(id)], session: session)
         }
 
         rec.section("todo")
         let todo = TodoTool()
-        await check(rec, "write", todo, [
+        await check(rec, "replace", todo, [
+            "op": .string("replace"),
             "todos": .array([
                 .object(["id": .string("t1"), "content": .string("跑自检"), "status": .string("in_progress")]),
                 .object(["id": .string("t2"), "content": .string("看报告"), "status": .string("pending")])
             ])
         ], session: session)
-        await check(rec, "read", todo, [:], session: session)
-        await check(rec, "merge update", todo, [
-            "merge": .bool(true),
+        await check(rec, "list", todo, ["op": .string("list")], session: session)
+        await check(rec, "upsert", todo, [
+            "op": .string("upsert"),
             "todos": .array([
                 .object(["id": .string("t1"), "content": .string("跑自检"), "status": .string("completed")])
             ])
@@ -987,9 +988,9 @@ enum CapabilitySelfCheck {
         rec.section("clipboard / haptic / text_to_speech")
         let clipboard = ClipboardTool()
         await check(rec, "clipboard write", clipboard,
-                    ["action": .string("write"), "content": .string("selfcheck-clip")], session: session)
+                    ["op": .string("write"), "content": .string("selfcheck-clip")], session: session)
         await check(rec, "clipboard read", clipboard,
-                    ["action": .string("read")], session: session)
+                    ["op": .string("read")], session: session)
         // 只清掉自己写进去的内容，不去「先读旧值再还原」——读一段别的来源写入的
         // 剪贴板会触发系统粘贴授权，无人点确认时会一直卡住（实测卡死过一次）。
         let cleared = await withBudget { () async throws -> Bool in
@@ -1074,7 +1075,7 @@ enum CapabilitySelfCheck {
                     ["op": .string("clear"), "session_id": .string(session.id)],
                     expect: .errorContains("irreversibly"), session: session)
         await check(rec, "delete(current) rejected", sessions,
-                    ["op": .string("delete"), "session_id": .string(session.id)],
+                    ["op": .string("archive"), "session_id": .string(session.id)],
                     expect: .errorContains("current"), session: session)
         // 建一个一次性会话，只为验证「删别人是允许的」，跑完立刻删掉，不留残留。
         let throwaway = await withBudget { () async throws -> String? in
@@ -1088,7 +1089,7 @@ enum CapabilitySelfCheck {
         } ?? nil
         if let throwaway {
             await check(rec, "delete(非当前会话) 允许", sessions,
-                        ["op": .string("delete"), "session_id": .string(throwaway)], session: session)
+                        ["op": .string("archive"), "session_id": .string(throwaway)], session: session)
         } else {
             rec.record("delete(非当前会话) 允许", ok: false, detail: "create 没返回 session_id")
         }
@@ -1305,12 +1306,12 @@ enum CapabilitySelfCheck {
         }
 
         let runtime = SelfCheckRuntimeTools(provider: DefaultRuntimeInspectProvider())
-        expect("app_runtime_inspect ui_hierarchy = safe",
+        expect("app_ui ui_hierarchy = safe",
                runtime.safetyLevel(for: ["op": .string("ui_hierarchy")]), .safe)
-        expect("app_runtime_inspect view_set = moderate",
-               runtime.safetyLevel(for: ["op": .string("view_set")]), .moderate)
-        expect("app_runtime_inspect invoke = sensitive",
-               runtime.safetyLevel(for: ["op": .string("invoke")]), .sensitive)
+        expect("app_runtime_inspect set_view_property = moderate",
+               runtime.safetyLevel(for: ["op": .string("set_view_property")]), .moderate)
+        expect("app_runtime_inspect invoke_method = sensitive",
+               runtime.safetyLevel(for: ["op": .string("invoke_method")]), .sensitive)
 
         let file = FileTool()
         expect("file list = safe", file.safetyLevel(for: ["op": .string("list")]), .safe)

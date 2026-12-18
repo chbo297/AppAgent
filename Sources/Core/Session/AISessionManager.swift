@@ -182,11 +182,6 @@ public final class AISessionManager: @unchecked Sendable {
         return session
     }
 
-    /// Compatibility alias: deletion is always recoverable archival.
-    public func deleteSession(_ id: String) async throws {
-        try await archiveSession(id)
-    }
-
     public func archiveSession(_ id: String) async throws {
         try await lifecycleQueue.run { [self] in
             guard let session = session(id: id) else { throw SessionLifecycleError.notFound(id) }

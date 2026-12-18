@@ -28,7 +28,7 @@ struct SessionLifecycleExecutor {
             }.sorted().joined(separator: ", ")
             return .error(
                 "Unsupported parameter for op='\(op)': \(unknown). 'query' is only valid for op='search'. "
-                    + "Permanent deletion is not available; delete only archives."
+                    + "Only recoverable archive is available."
             )
         }
         for key in ["op", "session_id", "title", "model"] where arguments[key] != nil {
@@ -95,12 +95,12 @@ struct SessionLifecycleExecutor {
                 return .error("'title' is required and must be non-empty for 'rename'.")
             }
             return try await renameSession(id: sid, title: title, agent: agent)
-        case "delete", "archive":
+        case "archive":
             guard let sid = arguments["session_id"]?.stringValue else {
-                return .error("'session_id' is required for 'delete'.")
+                return .error("'session_id' is required for 'archive'.")
             }
-            return await deleteSession(id: sid, agent: agent, current: session)
-        case "archived":
+            return await archiveSession(id: sid, agent: agent, current: session)
+        case "list_archived":
             let snapshots = try await agent.sessionManager.archivedSessions()
             return .json(.object([
                 "count": .number(Double(snapshots.count)),
@@ -113,9 +113,9 @@ struct SessionLifecycleExecutor {
                     } ?? .null
                 ]) })
             ]))
-        case "restore":
+        case "restore_archived":
             guard let id = arguments["session_id"]?.stringValue else {
-                return .error("'session_id' is required for 'restore'.")
+                return .error("'session_id' is required for 'restore_archived'.")
             }
             let restored = try await agent.sessionManager.restoreArchivedSession(id)
             agent.delegate?.aiAgent(agent, didCreateSession: restored)
@@ -137,7 +137,7 @@ struct SessionLifecycleExecutor {
                                   "source_session_ids": .array(values),
                                   "message_count": .number(Double(merged.messages.count))]))
         default:
-            return .error("Unknown op: '\(op)'. Use list/read/create/switch/set_model/models/rename/archive/archived/restore/merge. Permanent deletion is unavailable.")
+            return .error("Unknown op: '\(op)'. Use list/read/create/switch/set_model/models/rename/archive/list_archived/restore_archived/merge. Permanent deletion is unavailable.")
         }
         } catch {
             return .error("Session operation failed: \(error.localizedDescription)")
@@ -394,7 +394,7 @@ struct SessionLifecycleExecutor {
         ])
     }
 
-    private func deleteSession(id: String, agent: AIAgent, current: AISession) async -> Tool.Output {
+    private func archiveSession(id: String, agent: AIAgent, current: AISession) async -> Tool.Output {
         guard agent.session(id: id) != nil else {
             return .error("No session found with id '\(id)'.")
         }
@@ -402,13 +402,12 @@ struct SessionLifecycleExecutor {
             return .error("Cannot archive the current session you are running in. Switch to or create another session first.")
         }
         do {
-            try await agent.deleteSession(id)
+            try await agent.archiveSession(id)
         } catch {
             return .error("Failed to archive session '\(id)': \(error.localizedDescription)")
         }
         return .json(.object([
             "success": .bool(true),
-            "deleted_session_id": .string(id),
             "archived_session_id": .string(id),
             "recoverable": .bool(true)
         ]))

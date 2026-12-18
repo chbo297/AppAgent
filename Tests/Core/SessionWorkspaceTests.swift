@@ -325,6 +325,30 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.isShown)
     }
 
+    func testFileRemovalAndH5ResetPreserveNativeContent() async throws {
+        let session = AISession(id: "reset")
+        let tool = AppAgentWorkspaceTool(slots: [.init(name: "canvas", summary: "Drawing")])
+        try session.updateWorkspace { data in
+            data.slots["canvas"] = .init(content: ["id": "kept"])
+            data.h5.files = ["index.html": "panel", "old.js": "old"]
+            data.h5.state = ["value": "1"]
+            data.title = "prior"
+        }
+        let paths = JSONValue.array([.string("old.js")])
+        let invalid = try await tool.execute(arguments: ["op": .string("clear_h5"), "paths": paths], session: session)
+        guard case .error = invalid else {
+            return XCTFail("A selective delete must never reset the page")
+        }
+        XCTAssertEqual(session.workspace.h5.files.count, 2)
+        _ = try await tool.execute(arguments: ["op": .string("delete_files"), "paths": paths], session: session)
+        XCTAssertEqual(session.workspace.h5.files, ["index.html": "panel"])
+        _ = try await tool.execute(arguments: ["op": .string("clear_h5")], session: session)
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+        XCTAssertTrue(session.workspace.h5.state.isEmpty)
+        XCTAssertTrue(session.workspace.title.isEmpty)
+        XCTAssertEqual(session.workspace.slots["canvas"]?.content["id"], "kept")
+    }
+
     func testWriteCommitsInitialStateWithPageOrRejectsBoth() async throws {
         let session = AISession(id: "initial-state")
         let tool = AppAgentWorkspaceTool()
@@ -566,7 +590,7 @@ final class SessionWorkspaceTests: XCTestCase {
             )
         }
         try await first.sessionManager.saveSession(session)
-        try await first.deleteSession(session.id)
+        try await first.archiveSession(session.id)
         let restarted = agent(FileSessionStorage(directory: root))
         try await restarted.restoreAll()
         let restored = try await restarted.sessionManager.restoreArchivedSession(session.id)

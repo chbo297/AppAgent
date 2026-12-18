@@ -3,7 +3,7 @@ import XCTest
 
 /// 授权前置校验的接线回归。
 ///
-/// 真机上一次 `view_invoke` 因为选择器不在受限作用域白名单里必然被拒，却先占掉用户
+/// 真机上一次 `invoke_view_method` 因为选择器不在受限作用域白名单里必然被拒，却先占掉用户
 /// 4.9 秒去点「允许」，点完才报错。修法是给 `ToolProtocol` 加 `preflightRejection`，
 /// 由 `LLMExecutor` 在弹授权卡**之前**问一次。
 ///

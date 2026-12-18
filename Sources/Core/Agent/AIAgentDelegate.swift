@@ -14,8 +14,8 @@ public protocol AIAgentDelegate: AnyObject, Sendable {
     /// Called when a new session is created.
     func aiAgent(_ aiAgent: AIAgent, didCreateSession session: AISession)
 
-    /// Called when a session is deleted.
-    func aiAgent(_ aiAgent: AIAgent, didDeleteSession sessionId: String)
+    /// Called when a session is archived.
+    func aiAgent(_ aiAgent: AIAgent, didArchiveSession sessionId: String)
 
     /// Called once for an admitted top-level user turn, before the first model request.
     /// Schedule optional preparation asynchronously. Recheck the session before touching UI.
@@ -45,7 +45,7 @@ public protocol AIAgentDelegate: AnyObject, Sendable {
 // Default no-op implementations.
 extension AIAgentDelegate {
     public func aiAgent(_ aiAgent: AIAgent, didCreateSession session: AISession) {}
-    public func aiAgent(_ aiAgent: AIAgent, didDeleteSession sessionId: String) {}
+    public func aiAgent(_ aiAgent: AIAgent, didArchiveSession sessionId: String) {}
     public func aiAgent(_ aiAgent: AIAgent, session: AISession, didStartUserTurn turnID: Int) {
     }
 

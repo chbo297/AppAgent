@@ -410,7 +410,7 @@ final class HostToolsTests: XCTestCase {
         }
         XCTAssertEqual(
             Set(object.keys),
-            ["device", "os", "app", "storage", "memory", "locale", "power"]
+            ["device", "os", "storage", "memory", "locale", "power"]
         )
     }
 

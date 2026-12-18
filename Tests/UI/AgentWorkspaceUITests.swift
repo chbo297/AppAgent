@@ -106,7 +106,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         _ = try await tool.execute(arguments: [
             "op": .string("set_state"), "state": .object(["tab": .string("two")])
         ], session: session)
-        _ = try await tool.execute(arguments: ["op": .string("show")], session: session)
+        _ = try await tool.execute(arguments: ["op": .string("show_layer")], session: session)
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertEqual(session.workspace.h5.files["index.html"], "<main>second</main>")
         XCTAssertEqual(session.workspace.h5.state["tab"], "two")
@@ -118,8 +118,8 @@ final class AgentWorkspaceUITests: XCTestCase {
             workspace.tearDown()
         }
         workspace.isEnabled = false
-        _ = try await tool.execute(arguments: ["op": .string("hide")], session: session)
-        _ = try await tool.execute(arguments: ["op": .string("clear")], session: session)
+        _ = try await tool.execute(arguments: ["op": .string("hide_layer")], session: session)
+        _ = try await tool.execute(arguments: ["op": .string("clear_h5")], session: session)
         XCTAssertFalse(session.workspace.isShown)
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
         assertNoLazyControllers(workspace)
@@ -1395,7 +1395,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let tool = AppAgentWorkspaceTool(slots: host.workspaceSlots)
         let result = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
             try await tool.execute(arguments: [
-                "op": .string("show"), "target": .string("canvas"), "trigger": .string("preview")
+                "op": .string("show_layer"), "target": .string("canvas"), "trigger": .string("preview")
             ], session: session)
         }
         guard case .json(.object(let receipt)) = result else {
@@ -1469,7 +1469,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let controller = ui.viewController
         let tool = AppAgentWorkspaceTool(slots: host.workspaceSlots)
         let result = try await tool.execute(arguments: [
-            "op": .string("show"), "target": .string("canvas"),
+            "op": .string("show_layer"), "target": .string("canvas"),
             "trigger": .string("now"), "fullscreen": .bool(true)
         ], session: session)
         guard case .json(.object(let receipt)) = result else {
@@ -1715,7 +1715,7 @@ final class AgentWorkspaceUITests: XCTestCase {
                 tool.name == "workspace"
             } as? AppAgentWorkspaceTool)), ["h5", "canvas", "workspace", "chatPanel"])
             let output = try await XCTUnwrap(session.tool(AppAgentWorkspaceTool.self)).execute(arguments: [
-                "op": .string("show"), "target": .string("canvas")
+                "op": .string("show_layer"), "target": .string("canvas")
             ], session: session)
             guard case .json = output else {
                 return XCTFail(output.stringValue)
@@ -1732,7 +1732,7 @@ final class AgentWorkspaceUITests: XCTestCase {
                 tool.name == "workspace"
             } as? AppAgentWorkspaceTool)), ["h5", "workspace", "chatPanel"])
             let rejected = try await tool.execute(arguments: [
-                "op": .string("show"), "target": .string("canvas")
+                "op": .string("show_layer"), "target": .string("canvas")
             ], session: session)
             guard case .error = rejected else {
                 return XCTFail("Shared registry must not leak another agent's slot schema or execution")
@@ -1754,7 +1754,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         await existing.reinstallTools(replacing: ["workspace"])
         XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
         try await agent.sessionManager.saveSession(future)
-        try await agent.deleteSession(future.id)
+        try await agent.archiveSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
         XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
         workspace.configure(host: nil)
@@ -1864,7 +1864,7 @@ final class AgentWorkspaceUITests: XCTestCase {
             }?.usageGuide, registered.usageGuide)
         }
         try await agent.sessionManager.saveSession(future)
-        try await agent.deleteSession(future.id)
+        try await agent.archiveSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
         XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
         XCTAssertEqual(restored.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)

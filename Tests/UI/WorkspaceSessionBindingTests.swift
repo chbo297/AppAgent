@@ -429,7 +429,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertTrue(ui.state.isWorkspaceExpanded)
 
         let show = try await tool.execute(arguments: [
-            "op": .string("show"), "trigger": .string("now"), "fullscreen": .bool(true)
+            "op": .string("show_layer"), "trigger": .string("now"), "fullscreen": .bool(true)
         ], session: session)
         guard case .json(.object(let shown)) = show else {
             return XCTFail("Missing fullscreen show receipt")
@@ -440,7 +440,7 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         XCTAssertTrue(ui.state.isWorkspaceExpanded)
         XCTAssertNotNil(ui.workspace.liveReport(session: session))
 
-        _ = try await tool.execute(arguments: ["op": .string("hide")], session: session)
+        _ = try await tool.execute(arguments: ["op": .string("hide_layer")], session: session)
         try await waitUntil {
             !ui.state.isWorkspaceExpanded && ui.workspace.liveReport(session: session) == nil
         }

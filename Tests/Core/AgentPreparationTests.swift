@@ -871,7 +871,7 @@ final class AgentPreparationTests: XCTestCase {
         }
         let first = try await owner.prepareInitialSession()
         let next = await owner.createSession()
-        try await owner.sessionManager.deleteSession(first.id)
+        try await owner.sessionManager.archiveSession(first.id)
         let reboundTask = try XCTUnwrap(rebound.wrappedValue)
         let selected = try await reboundTask.value
         XCTAssertTrue(selected === next)

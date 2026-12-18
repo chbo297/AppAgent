@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 会话归档、清单增量更新和工作区清理改为显式操作。界面读取统一由 `app_ui` 提供，调试时可用 `includeClasses` 查看类名。补丁开关要求明确目标状态。（Codex）
+
 - Use `AgentUI.canShowSuggestion` and `showSuggestion(_:symbol:action:onOpen:onClose:)` for suggestion bubbles. The notification callback is now `receive(_:opened:showReminder:)`.
 
 - 精简 `app_user_defaults` 和 `web_fetch` 的工具说明，下载大文件的处理提示只在响应截断时提供。（Codex）

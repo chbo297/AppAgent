@@ -126,7 +126,7 @@ final class HotfixScopeUITests: XCTestCase {
         XCTAssertEqual(slots.count, 1)
         XCTAssertEqual(slots.first?.enabled, true)
         let toggled = try await tool.execute(arguments: [
-            "op": .string("toggle"), "name": .string("demo"), "enabled": .bool(true)
+            "op": .string("set_enabled"), "name": .string("demo"), "enabled": .bool(true)
         ], session: session)
         guard case .json(let status) = toggled else {
             return XCTFail(toggled.stringValue)

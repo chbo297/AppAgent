@@ -2,6 +2,21 @@ import XCTest
 @testable import AppAgent
 
 final class HotfixScopeTests: XCTestCase {
+    func testSetEnabledNeverInfersTheRequestedState() async throws {
+        let provider = RecordingHotfixScopeProvider()
+        let tool = HotfixTool(provider: provider)
+        let session = AISession(id: "invalid-state")
+        for state: JSONValue? in [nil, .string("false"), .null] {
+            var args: [String: JSONValue] = ["op": .string("set_enabled"), "name": .string("patch")]
+            args["enabled"] = state
+            guard case .error = try await tool.execute(arguments: args, session: session) else {
+                return XCTFail("Missing or invalid state must not enable a patch")
+            }
+        }
+        let calls = await provider.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testHostCanDeferHotfixWithoutInvokingProvider() async throws {
         let provider = RecordingHotfixScopeProvider()
         XCTAssertNil(HotfixTool(provider: provider).deferredGroup)
@@ -31,9 +46,9 @@ final class HotfixScopeTests: XCTestCase {
         let tool = HotfixTool(provider: provider)
         let session = AISession(id: "hotfix-scope")
         session.inspectionSceneIdentifier = "scene"
-        for op in ["list", "apply", "toggle", "remove"] {
+        for op in ["list", "apply", "set_enabled", "remove"] {
             let output = try await tool.execute(arguments: [
-                "op": .string(op), "name": .string("patch"), "javascript": .string("1")
+                "op": .string(op), "name": .string("patch"), "javascript": .string("1"), "enabled": .bool(true)
             ], session: session)
             if op == "apply" {
                 guard case .json(let result) = output else {
@@ -53,7 +68,7 @@ final class HotfixScopeTests: XCTestCase {
         let tool = HotfixTool(provider: provider)
         let session = AISession(id: "hotfix-denied")
         session.decisionResponders = DecisionResponderCentral()
-        for op in ["list", "apply", "toggle", "remove"] {
+        for op in ["list", "apply", "set_enabled", "remove"] {
             let output = try await tool.execute(arguments: [
                 "op": .string(op), "scope": .string("all"),
                 "name": .string("patch"), "javascript": .string("1")
@@ -73,8 +88,8 @@ final class HotfixScopeTests: XCTestCase {
         session.inspectionSceneIdentifier = "scene"
         let cases: [(arguments: [String: JSONValue], expected: String?)] = [
             (["op": .string("apply"), "name": .string("patch"), "javascript": .string("1")], hint),
-            (["op": .string("toggle"), "name": .string("patch"), "enabled": .bool(true)], hint),
-            (["op": .string("toggle"), "name": .string("patch"), "enabled": .bool(false)], nil)
+            (["op": .string("set_enabled"), "name": .string("patch"), "enabled": .bool(true)], hint),
+            (["op": .string("set_enabled"), "name": .string("patch"), "enabled": .bool(false)], nil)
         ]
         for item in cases {
             let output = try await tool.execute(arguments: item.arguments, session: session)

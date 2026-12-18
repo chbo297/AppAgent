@@ -125,10 +125,8 @@ device_info, host_info, load_tools, app_ui, app_runtime_inspect, screenshot, wor
 
 **宿主能力工具（`Core/HostCapability/HostToolset.swift` 按可用 provider 装配）**：
 `app_ui`（看：ui_hierarchy / view_tree / view_find / view_info；模拟用户操作：view_activate / page_navigate / page_scroll，常驻）、
-`app_runtime_inspect`（内存对象读取、类/方法反射、view_set / invoke，debug 组）、`app_hotfix`、`app_web_inspect`。
-两个运行时工具共用一个 `RuntimeInspectProvider`。`ui_hierarchy` / `view_tree` / `view_find` / `view_info` 两边都有，呈现不同：
-`app_ui` 按产品说页面名、用途和控件文字，类名只在页面没有任何说明时兜底；`app_runtime_inspect` 给类名并附页面说明
-（`HostInspectionContext.perspective`）。页面名和用途由宿主经 `HostPageCatalog.describer` 提供。
+`app_runtime_inspect`（内存对象读取、类/方法反射、set_view_property / invoke_method，debug 组）、`app_hotfix`、`app_web_inspect`。
+两个运行时工具共用一个 `RuntimeInspectProvider`。界面读取统一用 `app_ui`，默认展示产品信息。加载 debug 后用 `includeClasses=true` 获取类名和页面说明（`HostInspectionContext.perspective`）。页面名和用途由宿主经 `HostPageCatalog.describer` 提供。
 其余 op 只属于一边，调错工具直接报错。协议与默认实现都在 `Core/HostCapability/`。
 H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注册。
 
@@ -142,7 +140,7 @@ H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注�
 （`ToolGroups.debug`），宿主调试工具可直接加入。
 
 「让界面动起来」优先用 `page_navigate` / `view_activate`，不要用反射硬凑：真机上一次
-「切到 profile 页」因为没有这两个 op，模型绕着 `view_invoke` 试了 9 轮、烧掉 231 秒。
+「切到 profile 页」因为没有这两个 op，模型绕着 `invoke_view_method` 试了 9 轮、烧掉 231 秒。
 
 通过 `AIAgentProfile.disabledBuiltInTools` 禁用指定工具；工具按 `group` 归类
 （core / session / host-storage / host-runtime），可用 `ToolPolicy` 的 allowedGroups / excludedGroups

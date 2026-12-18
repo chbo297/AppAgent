@@ -429,7 +429,7 @@ final class AppAgentCoreTests: XCTestCase {
     func testOpenAIChatCompletionsParserToolCallWithEmptyContinuationFields() throws {
         var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
         let chunks = [
-            #"{"choices":[{"index":0,"delta":{"content":"","tool_calls":[{"id":"call_abc","index":0,"type":"function","function":{"name":"app_runtime_inspect","arguments":"{"}}]}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"content":"","tool_calls":[{"id":"call_abc","index":0,"type":"function","function":{"name":"app_ui","arguments":"{"}}]}}]}"#,
             #"{"choices":[{"index":0,"delta":{"content":"","tool_calls":[{"id":"","index":0,"type":"function","function":{"name":"","arguments":"\"op\": \"ui_hierarchy\""}}]}}]}"#,
             #"{"choices":[{"index":0,"delta":{"content":"","tool_calls":[{"id":"","index":0,"type":"function","function":{"name":"","arguments":"}"}}]}}]}"#
         ]
@@ -450,7 +450,7 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertEqual(finish.count, 2)
         if case .toolCall(let call) = finish[0] {
             XCTAssertEqual(call.id, "call_abc")
-            XCTAssertEqual(call.name, "app_runtime_inspect")
+            XCTAssertEqual(call.name, "app_ui")
             XCTAssertEqual(call.arguments["op"]?.stringValue, "ui_hierarchy")
         } else {
             XCTFail("Expected tool call, got \(finish[0])")
@@ -1185,7 +1185,7 @@ final class AppAgentCoreTests: XCTestCase {
         let session = await agent.createSession(title: "To Delete")
         XCTAssertEqual(agent.allSessions.count, 1)
 
-        try await agent.deleteSession(session.id)
+        try await agent.archiveSession(session.id)
         XCTAssertEqual(agent.allSessions.count, 0)
         XCTAssertNil(agent.session(id: session.id))
         let archived = try await agent.sessionManager.archivedSessions()
@@ -1765,16 +1765,15 @@ final class AppAgentCoreTests: XCTestCase {
 
         let sessions = SessionTool()
         XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("list")]), .safe)
-        XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("delete")]), .moderate)
         XCTAssertEqual(sessions.safetyLevel(for: ["op": .string("archive")]), .moderate)
 
         let todo = TodoTool()
-        XCTAssertEqual(todo.safetyLevel(for: [:]), .safe)
-        XCTAssertEqual(todo.safetyLevel(for: ["todos": .array([])]), .moderate)
+        XCTAssertEqual(todo.safetyLevel(for: ["op": .string("list")]), .safe)
+        XCTAssertEqual(todo.safetyLevel(for: ["op": .string("replace"), "todos": .array([])]), .moderate)
 
         let memory = MemoryTool()
-        XCTAssertEqual(memory.safetyLevel(for: ["action": .string("search")]), .safe)
-        XCTAssertEqual(memory.safetyLevel(for: ["action": .string("remove")]), .sensitive)
+        XCTAssertEqual(memory.safetyLevel(for: ["op": .string("search")]), .safe)
+        XCTAssertEqual(memory.safetyLevel(for: ["op": .string("remove")]), .sensitive)
 
         // 缺 op 时不能降级成 safe，否则模型省掉参数就绕过了闸门
         XCTAssertGreaterThan(file.safetyLevel(for: [:]), .safe)
@@ -1805,9 +1804,9 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertNotEqual(
             LLMExecutor.approvalKey(tool: "file", arguments: ["op": .string("read")]),
             LLMExecutor.approvalKey(tool: "file", arguments: ["op": .string("delete")]))
-        // action 型工具（memory / clipboard）走同一套
+        // memory / clipboard 也按 op 判定
         XCTAssertEqual(
-            LLMExecutor.approvalKey(tool: "memory", arguments: ["action": .string("remove")]),
+            LLMExecutor.approvalKey(tool: "memory", arguments: ["op": .string("remove")]),
             "memory:remove")
         // 单 op 工具退化成 "*"
         XCTAssertEqual(LLMExecutor.approvalKey(tool: "file", arguments: [:]), "file:*")

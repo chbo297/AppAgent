@@ -113,7 +113,7 @@
 | `WebFetchTool.swift` | 抓任意 http(s) URL：HTML→文本 / raw / head，可 save_as 落盘；SSRF 拦截 + 不可信栅栏 |
 | `ScreenshotTool.swift` | 截当前 window 或指定 path 视图：默认以 `Tool.Output.image` 内联给模型，`save_as_file` 才落盘（取代原 vision_analyze） |
 | `SandboxPathResolver.swift` | 安全路径解析，防止目录遍历攻击 |
-| `SessionLifecycleExecutor.swift` | `session` 的生命周期分支：list/read/create/switch/rename/models/set_model；archive/delete 可恢复归档、archived/restore/merge；clear 禁用，模型无永久删除（见 `docs/SessionHistory.md`） |
+| `SessionLifecycleExecutor.swift` | `session` 的生命周期分支：list/read/create/switch/rename/models/set_model；archive 可恢复归档、list_archived/restore_archived/merge；clear 禁用，模型无永久删除（见 `docs/SessionHistory.md`） |
 | `SessionSearchExecutor.swift` | `session` 的历史搜索分支 |
 | `AppUserDefaultsTool.swift` | UserDefaults read/write/remove/list（group host-storage） |
 | `DeviceInfoTool.swift` | `device_info`：设备、系统、App、存储、内存、地区、电量分节读取 |

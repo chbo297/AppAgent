@@ -42,7 +42,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 | 会话是否绑定在界面上 | 是这套界面的当前会话。界面暂时隐藏时仍然绑定着 | `AISession.uiBinding != nil` |
 | 界面是否显示 | 整套对话界面（含小球）在不在屏幕上；`AgentUI.show/hide` | `uiBinding.isUIVisible`、`AppAgentUIState.isWindowVisible` |
 | 输入栏展开 / 收球 | `AgentUI.setDisplayState`；普通浏览保留输入栏与拖拽条，全屏浏览保留小球 | `uiBinding.isChatPanelExpanded`、`AppAgentUIState.isInputBarCollapsed` |
-| 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；工作区收放按钮或 `workspace show/hide` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
+| 工作区展开 / 收起 | 会话要显示工作区、有可显示内容、工作区功能开着；工作区收放按钮或 `workspace show_layer/hide_layer` 改它 | `uiBinding.isWorkspaceExpanded`、`AppAgentUIState.isWorkspaceExpanded` |
 | App 是否 active | 系统 active / 非 active | `uiBinding.isApplicationActive` |
 | 窗口场景是否 active | 这套 AgentUI 所属的 UIWindowScene 是否为 foregroundActive | `uiBinding.isSceneActive` |
 
@@ -89,17 +89,17 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 - 生成结果的工具遵循 `WorkspaceContentTool`，按操作返回默认模式。`write` 等创建操作返回 `.new`，允许显式延续。`edit`、`set_state` 等依赖已有内容的操作返回 `.continue`。查询和窗口操作返回 `nil`，不决定构建模式。
 - SDK 负责把模式放入模型工具定义，并在调用业务工具之前取出。工具通过 `session.workspace`、`slotContent`、`slotState` 准备数据，在 `updateWorkspace` 内提交。首次有效内容写入确定本轮模式，后续预览、补充和交付共享同一草稿。校验失败不占用模式。
 - 数据尚不足以展示时保留旧窗口。新结果可展示后整体切换。历史答复保留交付快照，编辑当前选择不会改写历史。未完成时落盘保留原选择，失败或取消恢复它。浏览其他历史结果时，正在执行的工具继续更新自己的草稿。
-- `workspaceMode` 是 SDK 保留参数。`replace_all` 只控制本次写入是否替换草稿里的 H5 文件集合，`clear` 只清理 H5 和标题。
+- `workspaceMode` 是 SDK 保留参数。`replace_all` 只控制本次写入是否替换草稿里的 H5 文件集合，`clear_h5` 只清理 H5 和标题。
 
 ## 浏览和返回
 
 - 原生入口 `ui.switchView(to: .workspace, for: session)` 默认保留输入栏，临时将对话面板降到只显示拖拽条的最小档。全屏浏览时调用 `ui.switchView(to: .workspace, for: session, fullscreen: true)`，输入栏收成小球，工作区仍可操作。两种方式都保留原对话档位。点小球或切换到 `.chatPanel` 后恢复该档位。
-- 用户要求全屏或底部操作会被输入栏挡住时，在带 `trigger: now` 或 `trigger: preview` 的 `write`、`show` 或目标为 `workspace` 的 `switch_view` 上加 `fullscreen: true`。只在首次展示时切换，后续刷新沿用用户选择。全屏状态只在当前界面生效，换会话或关闭工作区后失效。
+- 用户要求全屏或底部操作会被输入栏挡住时，在带 `trigger: now` 或 `trigger: preview` 的 `write`、`show_layer` 或目标为 `workspace` 的 `switch_view` 上加 `fullscreen: true`。只在首次展示时切换，后续刷新沿用用户选择。全屏状态只在当前界面生效，换会话或关闭工作区后失效。
 - 每个会话共用一个工作窗口。成功回答若生成了展示，SDK 按该轮保存交付时的文件、页面状态、插槽内容和状态，并默认填充最新结果。纯文字回答沿用当前窗口。点击回复正文左下角的实心矩形可把该轮填充到工作区，保留窗口的收放和浮动按钮位置。蓝色标出已填充的结果，未选中的结果用灰色。
 - 模型可用 `workspace(op: switch_view, target: workspace, trigger: button)` 把已有内容作为本轮答案交付。`trigger: now` 可切换到 Workspace 或聊天，`trigger: preview` 用于 Workspace。两者都要求原会话仍绑定且界面未隐藏，收成小球仍可切换，原场景暂时失活时等待恢复。后台提交的数据照常保存，回到该会话时读取最新内容。没有逐轮展示数据的旧会话仍可用收放按钮打开保存的当前工作区。
 - H5 用 `await appAgent.workspace.switchView("workspace" | "chatPanel")` 切换。全屏时调用 `await appAgent.workspace.switchView("workspace", options)`，将 `options.fullscreen` 设为 `true`。布局事件中的 `inputMode` 为 `ball`，按小球实际矩形避让。读取返回值的 ok；失败时 code 为 not_foreground、no_content、unavailable 或 invalid_target。后台会话可以准备内容和回复按钮，不能切换前台屏幕。
 
-模型用 `write` 或 `show` 交付时，`trigger: now` 展开已就绪的结果并让出对话面板，即使还在组织最后的回复也没有进度条。耗时任务用 `trigger: preview` 提前展示有用的首屏，再原地成批更新内容。已有内容可用 `switch_view` 加同样的参数。单独使用普通 `show` 保留聊天面板。回执的 `onScreen` 表示已在屏幕上，`focused` 表示对话面板已让出，`previewError` 说明切换失败的原因。首屏依赖状态时，在同一次 `write` 同时提交页面文件与 `state`。
+模型用 `write` 或 `show_layer` 交付时，`trigger: now` 展开已就绪的结果并让出对话面板，即使还在组织最后的回复也没有进度条。耗时任务用 `trigger: preview` 提前展示有用的首屏，再原地成批更新内容。已有内容可用 `switch_view` 加同样的参数。单独使用普通 `show_layer` 保留聊天面板。回执的 `onScreen` 表示已在屏幕上，`focused` 表示对话面板已让出，`previewError` 说明切换失败的原因。首屏依赖状态时，在同一次 `write` 同时提交页面文件与 `state`。
 
 用户让出对话面板查看本轮未完成的工作区时，右上角显示实际运行阶段、尚未返回的工具或当前请求的新正文。聊天面板完全收起时，工作区直接读取会话进度，消息列表在重新展开时按会话版本刷新。H5 未就绪或纯原生插槽时由 UIKit 显示。展开聊天、转到历史展示、交付就绪结果或本轮结束时，进度条消失。失败、取消或进程中断时丢弃本轮草稿。
 
@@ -248,8 +248,8 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 只改执行它的会话自己的数据，后台会话也能改；界面只跟随当前会话，后台改动在切到该会话时才显示。
 
 - `read`（`path` 直接读取文件，长文本用返回的 `nextOffset` 作为 `offset` 续读）/ `write`（`files`、`title`、`replace_all`，可选 `state` 按键合并，值为字符串或 null）/ `edit`（单处传 `path`、`old`、`new`。多处传 `edits`，可共用外层 `path` 或逐项指定，省略时编辑 `index.html`。最多 32 处，按序精确匹配，任一项缺失或不唯一则整批不提交）
-  / `delete`（`paths`）/ `set_state`（`state: {key: string|null}`）/ `clear`。
-- `show` / `hide` 配 `target`：不传是整个工作区（各层设置保留）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
+  / `delete_files`（`paths`）/ `set_state`（`state 中的值为 string 或 null`）/ `clear_h5`。
+- `show_layer` / `hide_layer` 配 `target`：不传是整个工作区（各层设置保留）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 首次展示可用 `write` 同时指定 `target` 为已注册插槽、`trigger=preview` 以及可选的 `steps`，一次写入、挂载并检查。只选插槽不抢前台，未知插槽整批拒绝。
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
@@ -257,7 +257,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
 - 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、地图等插槽反馈需在设备验证。
 - 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
-- 文件和状态变更提交到会话后立即返回概览。前台的 `show`、`hide` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
+- 文件和状态变更提交到会话后立即返回概览。前台的 `show_layer`、`hide_layer` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
 
 ## 页面 JS 约定（v6）
 

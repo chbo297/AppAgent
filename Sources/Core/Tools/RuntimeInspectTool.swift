@@ -25,10 +25,9 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
 
     public static let uiOperations = ["ui_hierarchy", "view_tree", "view_find", "view_info",
                                       "view_activate", "page_navigate", "page_scroll"]
-    /// 两个工具都能看界面：app_ui 说页面名和控件文字，app_runtime_inspect 带类名和页面说明。
-    public static let objectOperations = ["ui_hierarchy", "view_tree", "view_find", "view_info",
-                                          "property_value", "class_list", "method_list", "property_list",
-                                          "property_set", "view_set", "view_invoke", "invoke"]
+
+    public static let objectOperations = ["get_object_property", "class_list", "method_list", "property_list",
+                                          "set_object_property", "set_view_property", "invoke_view_method", "invoke_method"]
 
     public let facet: Facet
 
@@ -44,12 +43,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                 """
         case .objects:
             return """
-                Debug the host app's runtime: see the screen with class names (ui_hierarchy, view_tree, \
-                view_find, view_info), read values the app holds in memory such as page state or a \
-                loaded server response (property_value), list classes, methods and properties, and — only \
-                when the user asks to change or debug the app — edit a view or property (view_set, \
-                property_set) or call a method (view_invoke, invoke; asks the user first). View paths come \
-                from app_ui. The first call returns the full usage guide.
+                Inspect runtime objects, edit properties or call methods. For UI paths and classes use app_ui with includeClasses=true.
                 """
         }
     }
@@ -65,6 +59,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                 properties: [
                     "scope": HostInspectionScope.parameter,
                     "op": .string(enumValues: Self.uiOperations),
+                    "includeClasses": .boolean(description: "UI reads with debug tools loaded."),
                     "detail": .string(description: "ui_hierarchy. full can be large.",
                                       enumValues: ["summary", "full"],
                                       defaultValue: .string("summary")),
@@ -87,20 +82,15 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
                     "scope": HostInspectionScope.parameter,
                     "op": .string(description: "Operation; see the usage guide for what each one needs.",
                                   enumValues: Self.objectOperations),
-                    "_why": .string(description: "One sentence shown to the user when approval is needed. Give it for view_invoke / invoke."),
-                    "path": .string(description: "Path from ui_hierarchy, view_tree or view_find in either tool."),
-                    "detail": .string(description: "ui_hierarchy only. 'summary' (default) or 'full' (very large).",
-                                      enumValues: ["summary", "full"],
-                                      defaultValue: .string("summary")),
-                    "maxDepth": .integer(description: "view_tree depth limit (default 12).", minimum: 1, maximum: 40),
-                    "text": .string(description: "Required for view_find: words shown in the view."),
-                    "key": .string(description: "view_set property: frame, bounds, center, alpha, hidden, cornerRadius, backgroundColor, text; other names go through KVC."),
-                    "value": .string(description: "New value for view_set / property_set, always as a string: rect \"x,y,w,h\", point \"x,y\", color \"#RRGGBB\" or \"#RRGGBBAA\", bool \"true\"/\"false\", numbers as text."),
-                    "class": .string(description: "Class name for method_list / property_list / invoke, and optional root for property_value / property_set. Short Swift names work."),
-                    "keyPath": .string(description: "property_value / property_set key path from the top visible page (or from 'class'), e.g. \"viewModel.items.0.name\" or \"tabBarController.selectedIndex\"."),
+                    "_why": .string(description: "One sentence shown to the user when approval is needed. Give it for invoke_view_method / invoke_method."),
+                    "path": .string(description: "View path from app_ui."),
+                    "key": .string(description: "set_view_property property: frame, bounds, center, alpha, hidden, cornerRadius, backgroundColor, text; other names go through KVC."),
+                    "value": .string(description: "New value for set_view_property / set_object_property, always as a string: rect \"x,y,w,h\", point \"x,y\", color \"#RRGGBB\" or \"#RRGGBBAA\", bool \"true\"/\"false\", numbers as text."),
+                    "class": .string(description: "Class name for method_list / property_list / invoke_method, and optional root for get_object_property / set_object_property. Short Swift names work."),
+                    "keyPath": .string(description: "get_object_property / set_object_property key path from the top visible page (or from 'class'), e.g. \"viewModel.items.0.name\" or \"tabBarController.selectedIndex\"."),
                     "filter": .string(description: "class_list only, required: class-name substring such as the app's prefix."),
-                    "selector": .string(description: "view_invoke / invoke selector, e.g. \"setNeedsLayout\" or \"setTitle:forState:\"."),
-                    "arguments": .array(description: "view_invoke / invoke arguments, one JSON value per selector argument, e.g. [\"Hi\", 0]. Omit for none.")
+                    "selector": .string(description: "invoke_view_method / invoke_method selector, e.g. \"setNeedsLayout\" or \"setTitle:forState:\"."),
+                    "arguments": .array(description: "invoke_view_method / invoke_method arguments, one JSON value per selector argument, e.g. [\"Hi\", 0]. Omit for none.")
                 ],
                 required: ["op"]
             )
@@ -116,22 +106,20 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
 
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
-    /// 看和改在这个工具里差别巨大：`ui_hierarchy` 是纯读，`view_set` 会直接改掉线上
-    /// 界面，`invoke` 能反射调任意 selector。用同一个静态级别的后果我自己撞过一次
-    /// （自检把 demo 的 tab bar 改成了半透明蓝块，全程没有任何拦截）。
+    /// 按操作区分只读、属性修改和方法调用。
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
         case "ui_hierarchy", "view_tree", "view_find", "view_info",
-             "class_list", "method_list", "property_list", "property_value":
+             "class_list", "method_list", "property_list", "get_object_property":
             return .safe
-        case "view_set", "property_set":
+        case "set_view_property", "set_object_property":
             return .moderate
         // 模拟用户操作等价于用户自己点/滑了一下：宿主的 delegate、埋点、拦截逻辑全都照常
         // 跑，能做的事不超过一个真实用户。所以按普通改动对待，不再弹授权卡；
         // `toolMutationPolicy == .readOnly` 的硬边界仍然拦得住它们。
         case "view_activate", "page_navigate", "page_scroll":
             return .moderate
-        case "view_invoke", "invoke":
+        case "invoke_view_method", "invoke_method":
             return .sensitive
         default:
             return .moderate
@@ -174,19 +162,19 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         self.facet = facet
     }
 
-    /// `view_invoke` 里有两类拒绝理由不需要执行就能判定：选择器不在受限作用域的白名单里，
+    /// `invoke_view_method` 里有两类拒绝理由不需要执行就能判定：选择器不在受限作用域的白名单里，
     /// 以及签名带原始类型（反射只能传对象）。把它们提到授权之前，用户就不用再为一个
     /// 注定失败的调用点「允许」——真机实测那一次点掉了 4.9 秒，点完才报错。
     ///
     /// 提权作用域（appagent / all）不在这里判：它本身要走一次授权，那是它应有的流程。
     public func preflightRejection(for arguments: [String: JSONValue], session: AISession) async -> String? {
-        guard facet == .objects, arguments["op"]?.stringValue == "view_invoke" else {
+        guard facet == .objects, arguments["op"]?.stringValue == "invoke_view_method" else {
             return nil
         }
         guard (arguments["scope"]?.stringValue ?? "host") == "host" else { return nil }
         guard let path = arguments["path"]?.stringValue, !path.isEmpty else { return nil }
         guard let selector = arguments["selector"]?.stringValue, !selector.isEmpty else {
-            return "'selector' is required for view_invoke"
+            return "'selector' is required for invoke_view_method"
         }
         let argsJSON = Self.invocationArgumentsJSON(arguments)
         let argCount = ((try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8))) as? [Any])?.count ?? 0
@@ -208,7 +196,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         return failurePrefixes.contains(where: { text.hasPrefix($0) }) ? .error(text) : .text(text)
     }
 
-    /// 写类操作（`view_set` / `property_set`）的判定反过来做：**成功必须以 `OK.` 开头**。
+    /// 写类操作（`set_view_property` / `set_object_property`）的判定反过来做：**成功必须以 `OK.` 开头**。
     /// 靠「失败前缀清单」认失败太脆——provider 的失败文案有一堆形态
     /// （`Invalid rect '…'`、`Invalid alpha '…'`、`UIView has no text/title to set.`…），
     /// 漏一个就会把一次没生效的修改当成成功交给模型。
@@ -241,10 +229,19 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         if targetsUI, uiBinding == nil {
             return .error("not_foreground")
         }
+        let includeClasses = arguments["includeClasses"] == .bool(true)
+        if includeClasses {
+            guard facet == .ui, !isMutation,
+                  let runtime = session.tool(named: Self.objectsToolName) as? RuntimeInspectTool,
+                  runtime.facet == .objects, runtime.enabled else {
+                return .error("Load debug tools before requesting class names on app_ui reads.")
+            }
+            try await ToolExecutionAccess.requireAllowed(runtime, arguments: arguments, session: session)
+        }
         let authorizedContext = try await HostInspectionAccess.context(
-            arguments: arguments, session: session, tool: name,
+            arguments: arguments, session: session, tool: includeClasses ? Self.objectsToolName : name,
             isMutation: isMutation
-        ).withPerspective(facet == .ui ? .product : .implementation)
+        ).withPerspective(facet == .ui && !includeClasses ? .product : .implementation)
         if let target = uiBinding?.sceneIdentifier, let authorized = authorizedContext.sceneIdentifier,
            target != authorized {
             throw HostInspectionError.denied
@@ -279,16 +276,24 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         case "view_info":
             guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_info") }
             return output(await provider.viewInfo(path: path, context: context))
-        case "view_set":
-            guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_set") }
-            guard let key = arguments["key"]?.stringValue else { return .error("'key' is required for view_set") }
+        case "set_view_property":
+            guard let path = arguments["path"]?.stringValue else {
+                return .error("'path' is required for set_view_property")
+            }
+            guard let key = arguments["key"]?.stringValue else {
+                return .error("'key' is required for set_view_property")
+            }
             guard let value = Self.scalarText(arguments["value"]) else {
-                return .error("'value' is required for view_set")
+                return .error("'value' is required for set_view_property")
             }
             return mutationOutput(await provider.setViewValue(path: path, key: key, value: value, context: context))
-        case "view_invoke":
-            guard let path = arguments["path"]?.stringValue else { return .error("'path' is required for view_invoke") }
-            guard let selector = arguments["selector"]?.stringValue else { return .error("'selector' is required for view_invoke") }
+        case "invoke_view_method":
+            guard let path = arguments["path"]?.stringValue else {
+                return .error("'path' is required for invoke_view_method")
+            }
+            guard let selector = arguments["selector"]?.stringValue else {
+                return .error("'selector' is required for invoke_view_method")
+            }
             let argsJSON = Self.invocationArgumentsJSON(arguments)
             return output(await provider.invokeOnView(path: path, selector: selector, argumentsJSON: argsJSON, context: context))
 
@@ -327,24 +332,24 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         case "property_list":
             guard let className else { return .error("'class' is required for property_list") }
             return output((await provider.propertyList(ofClass: className, context: context)).joined(separator: "\n"))
-        case "property_value":
+        case "get_object_property":
             guard let keyPath = arguments["keyPath"]?.stringValue else {
-                return .error("'keyPath' is required for property_value")
+                return .error("'keyPath' is required for get_object_property")
             }
             let value = await provider.propertyValue(keyPath: keyPath, ofClass: className, context: context)
             guard let value else { return .text("(nil)") }
             return output(value)
-        case "property_set":
+        case "set_object_property":
             guard let keyPath = arguments["keyPath"]?.stringValue else {
-                return .error("'keyPath' is required for property_set")
+                return .error("'keyPath' is required for set_object_property")
             }
             guard let value = Self.scalarText(arguments["value"]) else {
-                return .error("'value' is required for property_set")
+                return .error("'value' is required for set_object_property")
             }
             return mutationOutput(await provider.setPropertyValue(keyPath: keyPath, value: value, ofClass: className, context: context))
-        case "invoke":
+        case "invoke_method":
             guard let className, let selector = arguments["selector"]?.stringValue else {
-                return .error("'class' and 'selector' are required for invoke")
+                return .error("'class' and 'selector' are required for invoke_method")
             }
             let argsJSON = Self.invocationArgumentsJSON(arguments)
             return output(await provider.invoke(className: className, selector: selector, argumentsJSON: argsJSON, context: context))
@@ -400,7 +405,7 @@ extension RuntimeInspectTool {
         - view_info (path): one view's live state (kind, page, frame, colors, text, subview count).
         - Pages are named by the host's page names and purposes, falling back to the page title; a class \
         name appears only for a page the host never described. For class names and code-level detail, \
-        use app_runtime_inspect (debug group).
+        load debug and pass includeClasses=true to app_ui.
         - Typical flow: ui_hierarchy → view_tree on the interesting path, or view_find for known text → \
         view_info → act.
         - Leave confirmation dialogs to the user. Never use UI actions to bypass missing data operations
@@ -424,16 +429,14 @@ extension RuntimeInspectTool {
         SCOPE
         - Default scope 'host' covers the host app's objects and classes. 'appagent' / 'all' need a \
         separate approval.
-        - Reads work on any host object: property_value walks properties, dictionary keys and array \
+        - Reads work on any host object: get_object_property walks properties, dictionary keys and array \
         indexes. Writes stay on UI object chains; limited scopes reject class singletons and arbitrary \
         selectors. Use view_find for known text or ui_hierarchy for an overview.
 
-        SEE THE SCREEN AS CODE
-        - ui_hierarchy / view_tree / view_find / view_info: same paths as app_ui, but with class names, \
-        superclasses and each page's class next to its product name and purpose.
+        - For views with class names use app_ui with includeClasses=true.
 
         READ APP DATA
-        - property_value (keyPath, class?): starts from the innermost visible page (the selected child \
+        - get_object_property (keyPath, class?): starts from the innermost visible page (the selected child \
         in a tab bar app; reach containers with "tabBarController.…" / "navigationController.…"). \
         Collections and server payloads can be read whole or step by step, e.g. "payload.shop.hours", \
         "items.0.name".
@@ -441,14 +444,14 @@ extension RuntimeInspectTool {
         method_list (class), property_list (class).
 
         CHANGE THE APP (only when the user asked to change or debug it)
-        - view_set (path, key, value): keys frame / bounds / center / alpha / hidden / cornerRadius / \
+        - set_view_property (path, key, value): keys frame / bounds / center / alpha / hidden / cornerRadius / \
         backgroundColor / text, anything else via KVC. The result shows the previous value; write it \
         back to undo.
-        - property_set (keyPath, value, class?): KVC write. Values are strings; numbers and true/false \
+        - set_object_property (keyPath, value, class?): KVC write. Values are strings; numbers and true/false \
         are converted.
-        - view_invoke (path, selector, arguments?, _why) / invoke (class, selector, arguments?, _why): \
+        - invoke_view_method (path, selector, arguments?, _why) / invoke_method (class, selector, arguments?, _why): \
         reflection, asks the user first. Arguments and return values must be objects: selectors that \
-        take or return primitives (setTag:, isHidden, frame) are rejected; use view_set / property_set / \
+        take or return primitives (setTag:, isHidden, frame) are rejected; use set_view_property / set_object_property / \
         app_ui view_info for those.
         - Every write reports whether the visible page actually changed, so a no-op shows up at once.
         """

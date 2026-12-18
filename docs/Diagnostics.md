@@ -119,7 +119,7 @@ SKIP_BUILD=1 Scripts/simulator-selfcheck.sh    # 复用上次构建
 - **自检必须把当前 scene 绑到 session 上**（`run(session:)` 开头设 `inspectionSceneIdentifier`）。显示中的 `AgentUI` 由内部 `bindUIState()` 绑定 scene，自检以前不绑，于是 `HostInspectionUIKit.includes` 在 `context.sceneIdentifier == nil` 处就短路返回，**整条场景过滤路径从未被执行过**。懒加载 tab 被误判成「不在本场景」（3 个 tab 报成 1 个）就藏在这个盲区里，活了 4 天没被发现。改这里之前先想清楚：不绑 = 自检跑在一个生产上不存在的配置下。
 - 首页「能力自检」按钮在 app 内弹出同一份报告。
 - 加新工具时**一并在 `CapabilitySelfCheck` 加一条检查**，用三种期望之一：`.ok`（必须成功）、`.errorContains(...)`（必须以某个错误拒绝）、`.completes`（只要求不挂死，用于依赖真实模型或宿主 UI 的项）。
-- **自检必须跑完不留痕**：变更类内省（`view_set` / `view_invoke` / JS `uiSet`）只打在 `installScratchView()` 挂上去的一次性隐藏视图上，绝不改真实 UIKit 视图；`view_activate` 的成功检查必须使用独立、可见、可交互的临时按钮，另用隐藏 scratch 验证拒绝，结束后一起移除；改了全局观感的（深浅色、当前 tab）要复位；剪贴板只清掉自己写的内容；`session` 工具建的一次性会话跑完要删掉（旧版 create → rename → archive → restore 每跑一次就在会话列表里多留一条）。报告里有「临时视图已移除 / 深浅色已复位 / tab 已复位 / 剪贴板已清理」几条守着这个约定。
+- **自检必须跑完不留痕**：变更类内省（`set_view_property` / `invoke_view_method` / JS `uiSet`）只打在 `installScratchView()` 挂上去的一次性隐藏视图上，绝不改真实 UIKit 视图；`view_activate` 的成功检查必须使用独立、可见、可交互的临时按钮，另用隐藏 scratch 验证拒绝，结束后一起移除；改了全局观感的（深浅色、当前 tab）要复位；剪贴板只清掉自己写的内容；`session` 工具建的一次性会话跑完要删掉（旧版 create → rename → archive → restore 每跑一次就在会话列表里多留一条）。报告里有「临时视图已移除 / 深浅色已复位 / tab 已复位 / 剪贴板已清理」几条守着这个约定。
 - **别在 `withBudget` 之外写可能阻塞的调用**。踩过：直接 `UIPasteboard.general.string` 读别的来源写入的剪贴板会触发系统粘贴授权，无人确认时整轮自检卡死（脚本 60s 超时才发现）。所以不去「读旧值再还原」剪贴板，且所有清理动作也一律包在 `withBudget` 里。
 
 ## 真机测试待办
