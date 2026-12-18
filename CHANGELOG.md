@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `app_ui` 和 `app_runtime_inspect` 支持用 `view_find` 按文字定位原生控件。临时补丁可随回执提示宿主的保存入口。（IDEV、Codex）
 
-- 新增 `Tool.confirmValues`，供工具按指定顺序直接返回已核实的数值和短文本。设备信息支持只取系统名和版本号。
+- 工具可通过 `Tool.confirmValues` 按 `_reply` 声明的格式返回已核实的值。字段不完整或格式不受支持时交还模型。设备信息支持只取系统名和版本号。
 
 - 热修复安装回执列出已注册事件，事件派发可通过 `onFailure` 接收回调异常，只有显式返回 `false` 才请求重试。调用标准属性 setter 前校验运行时可识别的对象类型。
 

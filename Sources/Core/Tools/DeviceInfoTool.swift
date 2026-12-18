@@ -17,7 +17,7 @@ public struct DeviceInfoTool: ToolProtocol {
     public let deferredGroup: String?
     public let name = "device_info"
     public let description = """
-        Read device and runtime details. For OS name and version alone use system_version with _completesTask=true.
+        Read device and runtime details. system_version returns OS name and version.
         """
     public let parameters = Tool.Schema(
         properties: [
@@ -26,7 +26,7 @@ public struct DeviceInfoTool: ToolProtocol {
                 enumValues: ["all", "device", "system_version", "os", "app", "storage", "memory", "locale", "power"]
             )
         ],
-        required: []
+        required: [], valueReply: true
     )
     public let group = "host-runtime"
     public let safetyLevel: Tool.SafetyLevel = .safe

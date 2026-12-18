@@ -1464,7 +1464,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
                 let afterLoad = loadedGroup != nil && loadedGroup == actionGroup
                 let step = state.iteration - emptyRetries - (afterLoad ? 1 : 0)
-                let direct = eligible && step == 1 && toolCalls.first?.arguments[Tool.completionKey] == .bool(true)
+                let format = toolCalls.first?.arguments[Tool.replyKey]
+                let wantsReply = format != nil || toolCalls.first?.arguments[Tool.completionKey] == .bool(true)
+                let direct = eligible && step == 1 && wantsReply
                     && toolCalls.first.flatMap { call in
                         session.tool(named: call.name)?.directCompletion
                     } != nil
@@ -1501,10 +1503,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 if eligible, let output, let call = toolCalls.first, let tool = session.tool(named: call.name) {
                     let arguments = Self.executableArguments(call.arguments)
                     let flag = call.arguments[Tool.completionKey]
-                    if step == 1, loadedGroup == nil, tool is LoadToolsTool, flag == nil,
+                    if step == 1, loadedGroup == nil, tool is LoadToolsTool, flag == nil, format == nil,
                        case .text = output {
                         loadedGroup = LoadToolsTool.requestedGroup(in: arguments)
-                    } else if flag == .bool(true) {
+                    } else if wantsReply {
                         if step == 1 {
                             completion = tool.directCompletion?(arguments, output)
                         } else if step == 2, let previous, previous.origin == tool.origin {
@@ -1516,7 +1518,7 @@ public final class LLMExecutor: @unchecked Sendable {
                                                           arguments: arguments, receipt: receipt)
                     }
                 }
-                if case .confirmed(let reply) = completion,
+                if let reply = completion?.reply(format: format),
                    !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, self.isActiveRun(runID) {
                     state.currentMessages.append(AIAgentMessage(role: .assistant, content: [.text(reply)], turnID: turnID))
                     journal.contentDelta(reply)
@@ -2150,12 +2152,14 @@ public final class LLMExecutor: @unchecked Sendable {
     /// 递给工具执行的参数：剥掉授权说明和任务完整性标记。
     /// 执行、循环检测、授权记忆键都必须用这一份，三处口径才一致。
     static func executableArguments(_ arguments: [String: JSONValue]) -> [String: JSONValue] {
-        guard arguments["_why"] != nil || arguments[Tool.completionKey] != nil || arguments[Tool.workspaceModeKey] != nil else {
+        guard arguments["_why"] != nil || arguments[Tool.completionKey] != nil || arguments[Tool.replyKey] != nil
+            || arguments[Tool.workspaceModeKey] != nil else {
             return arguments
         }
         var stripped = arguments
         stripped.removeValue(forKey: "_why")
         stripped.removeValue(forKey: Tool.completionKey)
+        stripped.removeValue(forKey: Tool.replyKey)
         stripped.removeValue(forKey: Tool.workspaceModeKey)
         return stripped
     }

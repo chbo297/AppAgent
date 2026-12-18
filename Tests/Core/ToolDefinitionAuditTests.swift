@@ -4,7 +4,7 @@ import XCTest
 
 final class ToolDefinitionAuditTests: XCTestCase {
     func testScalarReceiptRequiresEverySelectedValue() {
-        guard case .confirmed(let reply) = Tool.confirmValues([.number(2), .number(0), .string("ok"), .number(1.25)]) else {
+        guard let reply = Tool.confirmValues([.number(2), .number(0), .string("ok"), .number(1.25)]).reply(format: .string("# # # #")) else {
             return XCTFail("complete receipt expected")
         }
         XCTAssertEqual(reply, "2 0 ok 1.25")
@@ -26,7 +26,7 @@ final class ToolDefinitionAuditTests: XCTestCase {
         let confirm = try XCTUnwrap(tool.directCompletion)
         let args = ["section": JSONValue.string("system_version")]
         let output = try await tool.execute(arguments: args, session: session)
-        guard case .confirmed(let reply) = confirm(args, output),
+        guard let reply = confirm(args, output).reply(format: .string("# #")),
               case .json(let receipt) = output, let os = receipt["os"]?.objectValue else {
             return XCTFail("missing version reply")
         }
@@ -36,6 +36,20 @@ final class ToolDefinitionAuditTests: XCTestCase {
               case .continueWithModel = confirm(args, .error("offline")) else {
             return XCTFail("unverified completion")
         }
+    }
+
+    func testValueReplyFormatIsExplicitAndBounded() {
+        let pair = Tool.confirmValues([.number(0), .number(12)])
+        XCTAssertEqual(pair.reply(format: .string("#/#")), "0/12")
+        XCTAssertEqual(pair.reply(format: .string("#,#")), "0,12")
+        XCTAssertEqual(Tool.confirmValues([.number(0)]).reply(format: .string("#°")), "0°")
+        XCTAssertNil(pair.reply())
+        for pattern in ["#", "##", "# # #", "total #/#", "#/42", "# #!", String(repeating: "# ", count: 40)] {
+            XCTAssertNil(pair.reply(format: .string(pattern)))
+        }
+        XCTAssertNil(Tool.Completion.confirmed(reply: "ok").reply(format: .string("#")))
+        XCTAssertNotNil(DeviceInfoTool().modelParameters.properties["_reply"])
+        XCTAssertNil(DeviceInfoTool().modelParameters.properties["_completesTask"])
     }
 
     func testCompactReadParameters() {

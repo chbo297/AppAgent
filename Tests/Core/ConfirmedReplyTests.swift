@@ -28,6 +28,19 @@ final class ConfirmedReplyTests: XCTestCase {
         }
     }
 
+    func testValueFormatControlsConfirmationWithoutChangingToolArguments() async throws {
+        for variant in [Variant.values, .invalidFormat, .noFormat] {
+            let (agent, session, provider) = try await prepare(variant)
+            defer {
+                _ = agent
+            }
+            for await _ in session.executor.run("Return the results") {
+            }
+            XCTAssertEqual(provider.calls, variant == .values ? 1 : 2)
+            XCTAssertEqual(session.messages.last?.text, variant == .values ? "0/2" : "Summary.")
+        }
+    }
+
     func testHostReplyIsPersistedOnceAndNextTurnCanContinue() async throws {
         let (agent, session, provider) = try await prepare(.single)
         defer {
@@ -158,6 +171,7 @@ final class ConfirmedReplyTests: XCTestCase {
 }
 
 private enum Variant: Sendable {
+    case values, invalidFormat, noFormat
     case loaded, unrelatedGroup, failedLoad
     case pair, otherHost, unsuccessful, mismatch, unmarked, parallel, partial, legacy, declined, notJSON
     case single, compound, multiple, submitted, failed, truncated, priorText, app, blank, missing, invalid, unsupported
@@ -189,7 +203,10 @@ private struct PanelTool: ToolProtocol {
         variant == .loaded ? "panels" : nil
     }
     let description = "Show a panel."
-    let parameters = Tool.Schema(properties: [:], required: [])
+    var parameters: Tool.Schema {
+        Tool.Schema(valueReply: [.values, .invalidFormat, .noFormat].contains(variant))
+    }
+
     let variant: Variant
     var partial = false
 
@@ -200,7 +217,7 @@ private struct PanelTool: ToolProtocol {
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         XCTAssertTrue(arguments.isEmpty)
-        XCTAssertEqual(Tool.canCompleteDirectly, !partial && [.single, .submitted, .failed, .blank, .loaded].contains(variant), "\(variant)")
+        XCTAssertEqual(Tool.canCompleteDirectly, !partial && [.single, .submitted, .failed, .blank, .loaded, .values, .invalidFormat].contains(variant), "\(variant)")
         if variant == .failed {
             return .error("failed")
         }
@@ -227,6 +244,9 @@ private struct PanelTool: ToolProtocol {
         return { arguments, result in
             guard arguments.isEmpty, result.stringValue == "visible" else {
                 return .continueWithModel
+            }
+            if [.values, .invalidFormat, .noFormat].contains(variant) {
+                return Tool.confirmValues([.number(0), .number(2)])
             }
             return .confirmed(reply: variant == .blank ? "  " : "Opened.")
         }
@@ -300,8 +320,12 @@ private final class ReplyProvider: ModelProvider, @unchecked Sendable {
                 switch variant {
                 case .compound:
                     arguments = [Tool.completionKey: .bool(false)]
-                case .missing:
+                case .missing, .noFormat:
                     arguments = [:]
+                case .values:
+                    arguments = [Tool.replyKey: .string("#/#")]
+                case .invalidFormat:
+                    arguments = [Tool.replyKey: .string("value #")]
                 case .invalid:
                     arguments = [Tool.completionKey: .string("true")]
                 default:

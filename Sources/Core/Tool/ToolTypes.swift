@@ -15,6 +15,32 @@ public enum Tool {
     public enum Completion: Sendable {
         case continueWithModel
         case confirmed(reply: String)
+        case values([String])
+
+        /// Only insert validated fields. Unsupported layouts need a normal model response.
+        public func reply(format: JSONValue? = nil) -> String? {
+            switch self {
+            case .continueWithModel:
+                return nil
+            case .confirmed(let text):
+                return format == nil ? text : nil
+            case .values(let values):
+                guard case .string(let pattern) = format, !values.isEmpty, pattern.utf8.count <= 64 else {
+                    return nil
+                }
+                let literals = pattern.components(separatedBy: "#")
+                guard literals.count == values.count + 1, literals.first == "",
+                      literals.last == "" || literals.last == "°",
+                      literals.dropFirst().dropLast().allSatisfy({ separator in
+                          !separator.isEmpty && separator.allSatisfy(" ,，、/|;；:\n\t°".contains)
+                      }) else {
+                    return nil
+                }
+                return zip(values, literals.dropFirst()).map { value, suffix in
+                    value + suffix
+                }.joined()
+            }
+        }
     }
 
     /// Tools select trusted scalar fields in request order, after verifying the operation and receipt.
@@ -40,7 +66,7 @@ public enum Tool {
                 return .continueWithModel
             }
         }
-        return .confirmed(reply: parts.joined(separator: " "))
+        return .values(parts)
     }
 
     @TaskLocal static var directCompletionRequested = false
@@ -67,6 +93,7 @@ public enum Tool {
 
     static let workspaceModeKey = "workspaceMode"
     static let completionKey = "_completesTask"
+    static let replyKey = "_reply"
 
 
     /// Describes the input parameters of a tool (maps to a JSON Schema object type).
@@ -74,7 +101,10 @@ public enum Tool {
         public let properties: [String: JSONSchema]
         public let required: [String]
 
-        public init(properties: [String: JSONSchema] = [:], required: [String] = []) {
+        let valueReply: Bool
+
+        public init(properties: [String: JSONSchema] = [:], required: [String] = [], valueReply: Bool = false) {
+            self.valueReply = valueReply
             self.properties = properties
             self.required = required
         }
@@ -386,7 +416,11 @@ extension ToolProtocol {
                 description: "First write: continue updates the selected result.",
                 enumValues: ["new", "continue"])
         }
-        if directCompletion != nil || completionAfterResult != nil {
+        if schema.valueReply && directCompletion != nil {
+            fields[Tool.replyKey] = .string(description:
+                "Values only: one # per value, preserve requested separators/units (# #, #/#, #°). Omit for prose.")
+        }
+        if directCompletion != nil && !schema.valueReply || completionAfterResult != nil {
             fields[Tool.completionKey] = .boolean(description:
                 "True for a complete answer in one action. Omit for explanation or follow-up.")
         }
