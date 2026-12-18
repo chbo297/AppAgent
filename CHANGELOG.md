@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 新增 `Tool.confirmValues`，供工具按指定顺序直接返回已核实的数值和短文本。设备信息支持只取系统名和版本号。
+
 - 热修复安装回执列出已注册事件，事件派发可通过 `onFailure` 接收回调异常，只有显式返回 `false` 才请求重试。调用标准属性 setter 前校验运行时可识别的对象类型。
 
 - Model discovery accepts more catalog formats and distinguishes malformed responses from empty lists.

@@ -3,6 +3,41 @@ import XCTest
 @testable import AppAgent
 
 final class ToolDefinitionAuditTests: XCTestCase {
+    func testScalarReceiptRequiresEverySelectedValue() {
+        guard case .confirmed(let reply) = Tool.confirmValues([.number(2), .number(0), .string("ok"), .number(1.25)]) else {
+            return XCTFail("complete receipt expected")
+        }
+        XCTAssertEqual(reply, "2 0 ok 1.25")
+        let invalid: [[JSONValue?]] = [
+            [], [.null], [.number(.nan)], [.number(.infinity)], [.bool(true)], [.number(1), nil],
+            [.string("")], [.string("line\nbreak")], [.array([])], [.object([:])]
+        ]
+        for values in invalid {
+            guard case .continueWithModel = Tool.confirmValues(values) else {
+                return XCTFail("unexpected partial reply")
+            }
+        }
+    }
+
+    @MainActor
+    func testVersionCompletionIsScopedToTheRequestedSection() async throws {
+        let session = await makeIsolatedAgent().createSession()
+        let tool = DeviceInfoTool()
+        let confirm = try XCTUnwrap(tool.directCompletion)
+        let args = ["section": JSONValue.string("system_version")]
+        let output = try await tool.execute(arguments: args, session: session)
+        guard case .confirmed(let reply) = confirm(args, output),
+              case .json(let receipt) = output, let os = receipt["os"]?.objectValue else {
+            return XCTFail("missing version reply")
+        }
+        XCTAssertEqual(Set(os.keys), ["name", "version"])
+        XCTAssertEqual(reply, try XCTUnwrap(os["name"]?.stringValue) + " " + XCTUnwrap(os["version"]?.stringValue))
+        guard case .continueWithModel = confirm(["section": .string("os")], output),
+              case .continueWithModel = confirm(args, .error("offline")) else {
+            return XCTFail("unverified completion")
+        }
+    }
+
     func testCompactReadParameters() {
         let fields = SessionTool().modelParameters.properties
         XCTAssertNil(fields["max_messages"])

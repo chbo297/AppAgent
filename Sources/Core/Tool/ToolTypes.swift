@@ -17,6 +17,32 @@ public enum Tool {
         case confirmed(reply: String)
     }
 
+    /// Tools select trusted scalar fields in request order, after verifying the operation and receipt.
+    /// Do not infer a selection from dictionary order or substitute a partial answer.
+    public static func confirmValues(_ values: [JSONValue?]) -> Completion {
+        guard !values.isEmpty else {
+            return .continueWithModel
+        }
+        var parts: [String] = []
+        for value in values {
+            switch value {
+            case .number(let number) where number.isFinite:
+                if let integer = Int(exactly: number) {
+                    parts.append(String(integer))
+                } else {
+                    parts.append(String(number))
+                }
+            case .string(let text) where !text.isEmpty && text.count <= 256
+                && text == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                && text.rangeOfCharacter(from: .controlCharacters) == nil:
+                parts.append(text)
+            default:
+                return .continueWithModel
+            }
+        }
+        return .confirmed(reply: parts.joined(separator: " "))
+    }
+
     @TaskLocal static var directCompletionRequested = false
 
     /// True only for an eligible, explicitly marked single action. Tools can skip
@@ -362,7 +388,7 @@ extension ToolProtocol {
         }
         if directCompletion != nil || completionAfterResult != nil {
             fields[Tool.completionKey] = .boolean(description:
-                "True only if success alone fulfills the entire request. Omit for explanation or follow-up.")
+                "True for a complete answer in one action. Omit for explanation or follow-up.")
         }
         return Tool.Schema(properties: fields, required: schema.required)
     }

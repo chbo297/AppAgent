@@ -17,13 +17,13 @@ public struct DeviceInfoTool: ToolProtocol {
     public let deferredGroup: String?
     public let name = "device_info"
     public let description = """
-        Read device and runtime details. Prefer the relevant section.
+        Read device and runtime details. For OS name and version alone use system_version with _completesTask=true.
         """
     public let parameters = Tool.Schema(
         properties: [
             "section": .string(
                 description: "Which slice to report. Omit or use 'all' for everything.",
-                enumValues: ["all", "device", "os", "app", "storage", "memory", "locale", "power"]
+                enumValues: ["all", "device", "system_version", "os", "app", "storage", "memory", "locale", "power"]
             )
         ],
         required: []
@@ -31,12 +31,27 @@ public struct DeviceInfoTool: ToolProtocol {
     public let group = "host-runtime"
     public let safetyLevel: Tool.SafetyLevel = .safe
 
+    public let directCompletion: Tool.CompletionHandler? = { arguments, output in
+        guard arguments == ["section": .string("system_version")],
+              case .json(let receipt) = output, let os = receipt["os"] else {
+            return .continueWithModel
+        }
+        return Tool.confirmValues([os["name"], os["version"]])
+    }
+
     public init(deferredGroup: String? = nil) {
         self.deferredGroup = deferredGroup
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
         let section = arguments["section"]?.stringValue ?? "all"
+        if section == "system_version" {
+            let os = Self.osSection()
+            guard let name = os["name"], let version = os["version"] else {
+                return .error("System version unavailable")
+            }
+            return .json(.object(["os": .object(["name": name, "version": version])]))
+        }
         let known = ["all", "device", "os", "app", "storage", "memory", "locale", "power"]
         guard known.contains(section) else {
             return .error("Unknown section: '\(section)'. Use one of \(known.joined(separator: ", ")).")
