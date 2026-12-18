@@ -41,13 +41,12 @@ final class ReasoningStreamTests: XCTestCase {
     }
 
     func testAnthropicThinkingDeltaBecomesReasoningDelta() throws {
-        var active: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
-        var inputTokens: Int?
+        var state = AnthropicMapper.StreamState()
         let event = SSEEvent(
             event: "content_block_delta",
             data: #"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"我在推理"}}"#
         )
-        let events = try AnthropicMapper.parseSSEEvent(event, activeToolCalls: &active, inputTokens: &inputTokens)
+        let events = try AnthropicMapper.parseSSEEvent(event, state: &state)
         guard case .reasoningDelta(let text)? = events.first else {
             return XCTFail("expected reasoningDelta, got \(events)")
         }

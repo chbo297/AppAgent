@@ -11,11 +11,8 @@ import Foundation
 /// a leading `developer` message and optional request `instructions`, flat `function` tools, and a
 /// typed streaming event protocol (`response.output_text.delta`, `response.function_call_arguments.delta`,
 /// `response.completed`, …) instead of chat-completions choices/deltas.
-///
-/// Tool-call accumulation reuses `OpenAIChatCompletionsMapper.ActiveToolCall`
-/// (`(id, name, arguments)`) keyed by `output_index`, so the provider can thread the same
-/// accumulator dictionary through `parseProviderSSEEvent`.
 enum OpenAIResponsesMapper {
+    typealias ActiveToolCall = (id: String, name: String, arguments: String)
 
     // MARK: - Request
 
@@ -188,12 +185,10 @@ enum OpenAIResponsesMapper {
 
     // MARK: - Response
 
-    /// Parse one Responses-API SSE event. Tool-call state is keyed by `output_index` and
-    /// reuses the Chat Completions `ActiveToolCall` tuple so the provider can share one
-    /// accumulator across protocols.
+    /// Tool-call state is keyed by output_index.
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
-        activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall],
+        activeToolCalls: inout [Int: ActiveToolCall],
         usageOnly: Bool = false
     ) throws -> [ProviderStreamEvent] {
         let payload = sseEvent.data.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -321,7 +316,7 @@ enum OpenAIResponsesMapper {
 
     private static func store(
         _ item: ResponsesOutputItem, at index: Int,
-        in calls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
+        in calls: inout [Int: ActiveToolCall]
     ) throws {
         let previous = calls[index]
         if let previous, !previous.id.isEmpty, let id = item.callId, previous.id != id {
@@ -333,7 +328,7 @@ enum OpenAIResponsesMapper {
     }
 
     private static func flushToolCalls(
-        _ activeToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall]
+        _ activeToolCalls: inout [Int: ActiveToolCall]
     ) throws -> [ProviderStreamEvent] {
         defer {
             activeToolCalls.removeAll()

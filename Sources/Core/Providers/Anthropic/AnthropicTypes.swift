@@ -210,6 +210,7 @@ struct SSEContentBlock: Decodable {
     let text: String?
     let id: String?
     let name: String?
+    let input: [String: JSONValue]?
 }
 
 struct SSEContentBlockDelta: Decodable {

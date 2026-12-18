@@ -434,6 +434,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 兼容网关把完整工具调用标为普通结束的情况。Chat Completions 和 Anthropic 分别处理结束原因，参数残缺或调用身份冲突时整轮报错，保留原有重试机制。（Codex）
+
 - 反射调用先检查整批 KVC 键，拦截绕过键名检查的选择子转发。Hook 修改参数时沿用相同限制。（Codex）
 
 - 运行时属性读取失败时，指出对象类型和失败字段，区分中间值为空与数组越界。真机对话中，错误信息准确指出了误读属性的宿主容器。（Codex）

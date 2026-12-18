@@ -689,7 +689,7 @@ final class AppAgentCoreTests: XCTestCase {
     // MARK: - OpenAI Responses protocol
 
     func testOpenAIResponsesParserTextDelta() throws {
-        var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+        var activeToolCalls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
         let event = SSEEvent(
             event: "response.output_text.delta",
             data: #"{"type":"response.output_text.delta","output_index":0,"delta":"Hello"}"#
@@ -706,7 +706,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testOpenAIResponsesParserToolCall() throws {
-        var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+        var activeToolCalls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
 
         let added = SSEEvent(
             event: "response.output_item.added",
@@ -748,7 +748,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testOpenAIResponsesParserCompletedEndTurn() throws {
-        var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+        var activeToolCalls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
         let completed = SSEEvent(
             event: "response.completed",
             data: #"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":4}}}"#
@@ -764,7 +764,7 @@ final class AppAgentCoreTests: XCTestCase {
     }
 
     func testOpenAIResponsesParserIncompleteMaxTokens() throws {
-        var activeToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+        var activeToolCalls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
         let incomplete = SSEEvent(
             event: "response.incomplete",
             data: #"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#

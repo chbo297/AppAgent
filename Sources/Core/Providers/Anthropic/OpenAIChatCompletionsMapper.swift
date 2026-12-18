@@ -7,7 +7,8 @@ import Foundation
 
 /// Maps provider-agnostic types to and from the OpenAI Chat Completions wire format.
 enum OpenAIChatCompletionsMapper {
-    typealias ActiveToolCall = (id: String, name: String, arguments: String)
+    // nil 表示从未收到参数字段，空串是网关对无参调用的显式表示。
+    typealias ActiveToolCall = (id: String, name: String, arguments: String?)
 
     // MARK: - Request
 
@@ -171,6 +172,11 @@ enum OpenAIChatCompletionsMapper {
 
         guard let data = payload.data(using: .utf8),
               let chunk = try? JSONDecoder().decode(OpenAIStreamChunk.self, from: data) else {
+            if !usageOnly, sseEvent.event != "ping", sseEvent.event != "heartbeat",
+               !activeToolCalls.isEmpty || payload.contains("tool_calls") || payload.contains("function_call") {
+                activeToolCalls.removeAll()
+                throw ModelError.malformedToolCall("Chat Completions 工具分片解码失败")
+            }
             return []
         }
 
@@ -187,85 +193,104 @@ enum OpenAIChatCompletionsMapper {
             ))
         }
 
-        guard !usageOnly else { return events }
-        for choice in chunk.choices {
-            let delta = choice.payload
-            if let reasoning = delta?.reasoningContent ?? delta?.reasoning, !reasoning.isEmpty {
-                events.append(.reasoningDelta(reasoning))
-            }
-            if let content = delta?.content, !content.isEmpty {
-                events.append(.textDelta(content))
-            }
-
-            for toolCall in delta?.toolCalls ?? [] {
-                let index = toolCall.index ?? 0
-                var active = activeToolCalls[index] ?? (
-                    id: nonEmpty(toolCall.id) ?? "call_\(index)",
-                    name: "",
-                    arguments: ""
-                )
-                // 续传分片里 `id` / `name` 常是**空字符串**而不是缺键（实测 GLM 系的 OpenAI 兼容网关
-                // 端点就这样：首片给全名，后续每片都带 `"id":"","name":""`）。`if let` 挡不住
-                // 空串，直接覆盖会把首片的名字擦掉，收尾时 `flushToolCalls` 又按「名字为空」
-                // 整条丢掉 —— 于是 `finish_reason=tool_calls` 却解析出 0 个调用，界面上就是
-                // loading 转一圈什么都没有。空串一律当「这一片没给」。
-                if let id = nonEmpty(toolCall.id) {
-                    active.id = id
-                }
-                if let name = nonEmpty(toolCall.function?.name) {
-                    active.name = name
-                }
-                if let arguments = toolCall.function?.arguments {
-                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
-                    active.arguments += arguments
-                }
-                activeToolCalls[index] = active
-            }
-
-            // 老式 `function_call`：并到 0 号槽，和 `tool_calls` 走同一套收尾。
-            if let legacy = delta?.functionCall {
-                var active = activeToolCalls[0] ?? (id: "call_0", name: "", arguments: "")
-                if let name = nonEmpty(legacy.name) { active.name = name }
-                if let arguments = legacy.arguments {
-                    StreamIdleGuard.Activity.current?.receivedArguments(arguments)
-                    active.arguments += arguments
-                }
-                activeToolCalls[0] = active
-            }
-
-            if let finishReason = choice.finishReason {
-                switch finishReason {
-                case "tool_calls", "function_call":
-                    let flushed = try flushToolCalls(&activeToolCalls)
-                    if flushed.isEmpty {
-                        // 端点说这一轮是工具调用、却没给出可用的调用。留一条日志，
-                        // 否则上层只看到「空回复」，根因在诊断包里无迹可寻。
-                        Logger.warning(
-                            "OpenAIChatCompletions",
-                            "finish_reason=\(finishReason) 但没有解析到任何工具调用，chunk=\(payload.prefix(500))"
-                        )
-                    }
-                    events.append(contentsOf: flushed)
-                    events.append(.done(stopReason: .toolUse))
-                case "stop":
-                    activeToolCalls.removeAll()
-                    events.append(.done(stopReason: .endTurn))
-                case "length":
-                    // 撞输出上限：写到一半的调用不执行，但要告诉上层，续写时好让模型拆小重发。
-                    let names = activeToolCalls.keys.sorted().compactMap { activeToolCalls[$0]?.name }
-                    activeToolCalls.removeAll()
-                    events.append(contentsOf: names.map { ProviderStreamEvent.discardedToolCall(name: $0) })
-                    events.append(.done(stopReason: .maxTokens))
-                default:
-                    activeToolCalls.removeAll()
-                    events.append(.done(stopReason: .unknown))
-                }
-                // A later choice in the same chunk is also past the first stop.
-                break
+        // 请求只取一个候选，不能把不同候选的同号工具分片拼在一起。
+        guard !usageOnly, let choice = chunk.choices.first(where: {
+            ($0.index ?? 0) == 0
+        }) else {
+            return events
+        }
+        let delta = choice.payload
+        if let reasoning = delta?.reasoningContent ?? delta?.reasoning, !reasoning.isEmpty {
+            events.append(.reasoningDelta(reasoning))
+        }
+        if let content = delta?.content, !content.isEmpty {
+            events.append(.textDelta(content))
+        }
+        defer {
+            if choice.finishReason != nil {
+                activeToolCalls.removeAll()
             }
         }
-
+        try accumulate(choice, into: &activeToolCalls)
+        guard let finish = choice.finishReason?.lowercased() else {
+            return events
+        }
+        switch finish {
+        case "stop", "end_turn", "tool_calls", "function_call", "tool_use":
+            let normalStop = finish == "stop" || finish == "end_turn"
+            if normalStop && activeToolCalls.isEmpty {
+                events.append(.done(stopReason: .endTurn))
+                break
+            }
+            let calls = try flushToolCalls(activeToolCalls, allowGeneratedID: !normalStop)
+            if calls.isEmpty {
+                Logger.warning("OpenAIChatCompletions", "finish_reason=\(finish) 但没有解析到任何工具调用，chunk=\(payload.prefix(500))")
+            } else if normalStop {
+                Logger.warning("OpenAIChatCompletions", "finish_reason=\(finish)，按 \(calls.count) 个完整工具调用处理")
+            }
+            events.append(contentsOf: calls)
+            events.append(.done(stopReason: .toolUse))
+        case "length", "max_tokens":
+            for index in activeToolCalls.keys.sorted() {
+                if let call = activeToolCalls[index] {
+                    events.append(.discardedToolCall(name: call.name))
+                }
+            }
+            events.append(.done(stopReason: .maxTokens))
+        case "stop_sequence":
+            events.append(.done(stopReason: .stopSequence))
+        default:
+            events.append(.done(stopReason: .unknown))
+        }
         return events
+    }
+
+    private static func accumulate(_ choice: OpenAIChoice, into calls: inout [Int: ActiveToolCall]) throws {
+        var fragments = choice.payload?.toolCalls ?? []
+        if let legacy = choice.payload?.functionCall {
+            guard fragments.isEmpty else {
+                throw ModelError.malformedToolCall("Chat Completions 混用了两种工具调用格式")
+            }
+            fragments = [OpenAIToolCallDelta(index: 0, id: "call_0", function: legacy)]
+        }
+
+        guard !fragments.isEmpty else {
+            return
+        }
+
+        // 完整 message 可按数组位置编号。流式 delta 无索引时只接受单个 0 号调用。
+        let positional = choice.delta == nil && calls.isEmpty && fragments.allSatisfy {
+            $0.index == nil
+        }
+        let single = fragments.count == 1 && (calls.isEmpty || (calls.count == 1 && calls[0] != nil))
+        var seen = Set<Int>()
+        for (offset, fragment) in fragments.enumerated() {
+            guard fragment.index != nil || positional || single else {
+                throw ModelError.malformedToolCall("Chat Completions 并行工具分片缺少索引")
+            }
+            let index = fragment.index ?? offset
+            guard index >= 0, seen.insert(index).inserted else {
+                throw ModelError.malformedToolCall("Chat Completions 工具索引无效或重复")
+            }
+
+            // GLM 续传的空 id/name 不覆盖首片，非空字段必须一致。
+            var active = calls.removeValue(forKey: index) ?? (id: "", name: "", arguments: nil)
+            let id = nonEmpty(fragment.id) ?? active.id
+            let name = nonEmpty(fragment.function?.name) ?? active.name
+            guard active.id.isEmpty || active.id == id, active.name.isEmpty || active.name == name else {
+                throw ModelError.malformedToolCall("Chat Completions 同一索引的工具 ID 或名称冲突")
+            }
+            active.id = id
+            active.name = name
+            if let arguments = fragment.function?.arguments {
+                StreamIdleGuard.Activity.current?.receivedArguments(arguments)
+                if active.arguments == nil {
+                    active.arguments = ""
+                }
+                active.arguments?.append(arguments)
+            }
+            calls[index] = active
+        }
     }
 
     /// 空字符串按「这一片没给这个字段」处理：流式续传分片里 `id` / `name` 经常是 `""`。
@@ -274,20 +299,26 @@ enum OpenAIChatCompletionsMapper {
         return value
     }
 
-    private static func flushToolCalls(_ activeToolCalls: inout [Int: ActiveToolCall]) throws -> [ProviderStreamEvent] {
-        defer { activeToolCalls.removeAll() }
-        return try activeToolCalls
-            .sorted { $0.key < $1.key }
-            .map { _, toolCall -> ProviderStreamEvent in
-                guard !toolCall.name.isEmpty else {
-                    throw ModelError.malformedToolCall("Chat Completions 工具调用缺少名称")
-                }
-                return .toolCall(AIAgentMessage.ToolCall(
-                    id: toolCall.id,
-                    name: toolCall.name,
-                    arguments: try decodeArguments(toolCall.arguments)
-                ))
+    private static func flushToolCalls(
+        _ calls: [Int: ActiveToolCall], allowGeneratedID: Bool
+    ) throws -> [ProviderStreamEvent] {
+        var ids = Set<String>()
+        var events: [ProviderStreamEvent] = []
+        for (index, call) in calls.sorted(by: { lhs, rhs in
+            lhs.key < rhs.key
+        }) {
+            let id = call.id.isEmpty && allowGeneratedID ? "call_\(index)" : call.id
+            guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ids.insert(id).inserted,
+                  !call.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let arguments = call.arguments else {
+                throw ModelError.malformedToolCall("Chat Completions 工具调用缺少 ID、名称、参数或 ID 重复")
             }
+            events.append(.toolCall(AIAgentMessage.ToolCall(
+                id: id, name: call.name, arguments: try decodeArguments(arguments)
+            )))
+        }
+        return events
     }
 
     /// 无参工具（如 `screenshot`）经网关转成 Chat Completions 时 `arguments` 是 `""`，按空对象处理。
@@ -312,6 +343,7 @@ private struct OpenAIStreamChunk: Decodable {
 }
 
 private struct OpenAIChoice: Decodable {
+    let index: Int?
     let delta: OpenAIDelta?
     /// 有些 OpenAI 兼容端点在**流式**分片里用 `message` 而不是 `delta`（非标准，但确实存在）。
     /// `delta` 以前是非 Optional，这类分片会整块解码失败被静默丢掉 —— 模型带着
@@ -323,7 +355,7 @@ private struct OpenAIChoice: Decodable {
     var payload: OpenAIDelta? { delta ?? message }
 
     enum CodingKeys: String, CodingKey {
-        case delta, message
+        case index, delta, message
         case finishReason = "finish_reason"
     }
 }

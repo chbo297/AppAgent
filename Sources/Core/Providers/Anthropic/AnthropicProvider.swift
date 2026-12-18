@@ -208,7 +208,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                         // 原来的 iOS 13/14 delegate 降级路径已随最低版本上调删除。
                         try await self.streamWithBytes(
                             request: request,
-                            apiProtocol: configuration.apiProtocol,
+                            tools: tools,
                             trace: trace,
                             continuation: continuation
                         )
@@ -227,14 +227,14 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 
     private func streamWithBytes(
         request: URLRequest,
-        apiProtocol: APIProtocol,
+        tools: [ContentOrCacheControl<any ToolProtocol>],
         trace: ProviderWireTrace,
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
         do {
             try await receiveResponse(
                 request: request,
-                apiProtocol: apiProtocol,
+                tools: tools,
                 trace: trace,
                 continuation: continuation
             )
@@ -290,7 +290,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
 
     private func receiveResponse(
         request: URLRequest,
-        apiProtocol: APIProtocol,
+        tools: [ContentOrCacheControl<any ToolProtocol>],
         trace: ProviderWireTrace,
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
@@ -333,9 +333,9 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
             return
         }
 
-        var decoder = ProviderSSEStreamDecoder(apiProtocol: apiProtocol, trace: trace)
+        var decoder = ProviderSSEStreamDecoder(apiProtocol: trace.apiProtocol, trace: trace, tools: tools)
         defer {
-            if apiProtocol == .openaiResponses {
+            if trace.apiProtocol == .openaiResponses {
                 Logger.debug("ModelHTTP", "streamMetrics request=\(trace.requestID) \(decoder.responseMetrics.summary)")
             }
         }
@@ -608,15 +608,16 @@ struct ProviderSSEStreamDecoder {
     let trace: ProviderWireTrace
     private var parser = SSEParser()
     private var sawSSE = false
-    private var anthropicToolCalls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
-    /// Anthropic 协议的 input_tokens 只在 message_start 上报，留到 message_delta 凑成一次 .usage。
-    private var anthropicInputTokens: Int?
-    private var openAIToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+    private let tools: [ContentOrCacheControl<any ToolProtocol>]
+    private var anthropic = AnthropicMapper.StreamState()
+    private var chatToolCalls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+    private var responsesToolCalls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
     private(set) var lineCount = 0
     private(set) var responseMetrics = ResponsesStreamMetrics()
     private var receivedTerminal = false
 
-    init(apiProtocol: APIProtocol, trace: ProviderWireTrace) {
+    init(apiProtocol: APIProtocol, trace: ProviderWireTrace, tools: [ContentOrCacheControl<any ToolProtocol>] = []) {
+        self.tools = tools
         self.apiProtocol = apiProtocol
         self.trace = trace
     }
@@ -711,19 +712,16 @@ struct ProviderSSEStreamDecoder {
             responseMetrics.record(event)
         }
         if let error = parseProviderErrorPayload(event.data, eventType: event.event) {
-            anthropicToolCalls.removeAll()
-            openAIToolCalls.removeAll()
             trace.record(phase: "sse_error", sequence: lineCount, payload: error.localizedDescription)
             throw error
         }
-        let events = try parseProviderSSEEvent(
-            apiProtocol: apiProtocol,
-            sseEvent: event,
-            anthropicToolCalls: &anthropicToolCalls,
-            anthropicInputTokens: &anthropicInputTokens,
-            openAIToolCalls: &openAIToolCalls,
-            usageOnly: receivedTerminal
-        )
+        let events: [ProviderStreamEvent]
+        do {
+            events = try parse(event)
+        } catch ModelError.malformedToolCall(let detail) where apiProtocol != .openaiResponses {
+            Logger.warning("ModelHTTP", "\(detail)，chunk=\(event.data.prefix(500))")
+            throw ModelError.malformedToolCall(detail)
+        }
         return events.filter { event in
             if case .usage = event { return true }
             guard !receivedTerminal else { return false }
@@ -733,27 +731,38 @@ struct ProviderSSEStreamDecoder {
             return true
         }
     }
-}
 
-private func parseProviderSSEEvent(
-    apiProtocol: APIProtocol,
-    sseEvent: SSEEvent,
-    anthropicToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
-    anthropicInputTokens: inout Int?,
-    openAIToolCalls: inout [Int: OpenAIChatCompletionsMapper.ActiveToolCall],
-    usageOnly: Bool
-) throws -> [ProviderStreamEvent] {
-    switch apiProtocol {
-    case .anthropicMessages:
-        return try AnthropicMapper.parseSSEEvent(
-            sseEvent, activeToolCalls: &anthropicToolCalls, inputTokens: &anthropicInputTokens, usageOnly: usageOnly
-        )
-    case .openaiCompletions:
-        return try OpenAIChatCompletionsMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls, usageOnly: usageOnly)
-    case .openaiResponses:
-        return try OpenAIResponsesMapper.parseSSEEvent(sseEvent, activeToolCalls: &openAIToolCalls, usageOnly: usageOnly)
-    default:
-        return []
+    private mutating func parse(_ event: SSEEvent) throws -> [ProviderStreamEvent] {
+        let events: [ProviderStreamEvent]
+        switch apiProtocol {
+        case .anthropicMessages:
+            events = try AnthropicMapper.parseSSEEvent(event, state: &anthropic, usageOnly: receivedTerminal)
+        case .openaiCompletions:
+            events = try OpenAIChatCompletionsMapper.parseSSEEvent(
+                event, activeToolCalls: &chatToolCalls, usageOnly: receivedTerminal
+            )
+        case .openaiResponses:
+            return try OpenAIResponsesMapper.parseSSEEvent(
+                event, activeToolCalls: &responsesToolCalls, usageOnly: receivedTerminal
+            )
+        default:
+            return []
+        }
+
+        // 网关可以用空串表示无参调用，但不能因此漏掉工具声明的必填参数。
+        for case .toolCall(let call) in events {
+            try validateRequiredArguments(call)
+        }
+        return events
+    }
+
+    private func validateRequiredArguments(_ call: AIAgentMessage.ToolCall) throws {
+        for case .content(let tool) in tools where tool.name == call.name {
+            for key in tool.parameters.required where call.arguments[key] == nil {
+                throw ModelError.malformedToolCall("\(call.name) 缺少必填参数 \(key)")
+            }
+            return
+        }
     }
 }
 

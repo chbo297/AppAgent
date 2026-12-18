@@ -159,16 +159,15 @@ enum AnthropicMapper {
 
     // MARK: - SSE Events → Provider Events
 
-    /// Parse an SSE event and return zero or more `ProviderStreamEvent`s.
-    ///
-    /// Returns an array because some SSE events (e.g. `message_delta`) can
-    /// carry both a usage report and a stop reason in a single payload.
-    /// `inputTokens` carries the value reported by `message_start` (Anthropic
-    /// reports input tokens only there, output tokens only in `message_delta`).
+    struct StreamState {
+        var inputTokens: Int?
+        var activeToolCalls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
+        var completedIDs: [Int: String] = [:]
+    }
+
     static func parseSSEEvent(
         _ sseEvent: SSEEvent,
-        activeToolCalls: inout [Int: (id: String, name: String, jsonAccumulator: String)],
-        inputTokens: inout Int?,
+        state: inout StreamState,
         usageOnly: Bool = false
     ) throws -> [ProviderStreamEvent] {
         guard !usageOnly || sseEvent.event == "message_delta" else { return [] }
@@ -182,22 +181,40 @@ enum AnthropicMapper {
                 return []
             }
             if let input = parsed.message.usage?.inputTokens {
-                inputTokens = input
+                state.inputTokens = input
             }
             return []
 
         case "content_block_start":
-            guard let parsed = try? decoder.decode(SSEContentBlockStart.self, from: data) else { return [] }
-            if parsed.contentBlock.type == "tool_use",
-               let id = parsed.contentBlock.id,
-               let name = parsed.contentBlock.name {
-                activeToolCalls[parsed.index] = (id: id, name: name, jsonAccumulator: "")
+            guard let parsed = try? decoder.decode(SSEContentBlockStart.self, from: data) else {
+                if !state.activeToolCalls.isEmpty || sseEvent.data.contains("tool_use") {
+                    throw ModelError.malformedToolCall("Anthropic 内容块起始分片解码失败")
+                }
+                return []
+            }
+            if parsed.contentBlock.type == "tool_use" {
+                guard let id = parsed.contentBlock.id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let name = parsed.contentBlock.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      parsed.index >= 0, state.activeToolCalls[parsed.index] == nil,
+                      state.completedIDs[parsed.index] == nil else {
+                    throw ModelError.malformedToolCall("Anthropic 工具 ID、名称或索引无效")
+                }
+
+                // 网关可能把完整参数直接放在起始块，标准流式响应只给空对象占位。
+                let input = parsed.contentBlock.input ?? [:]
+                let initial = input.isEmpty ? "" : ToolSchemaMapper.argumentsJSONString(input)
+                state.activeToolCalls[parsed.index] = (id: id, name: name, jsonAccumulator: initial)
                 Logger.debug("AnthropicMapper", "SSE content_block_start: tool_use index=\(parsed.index), id=\(id), name=\(name)")
             }
             return []
 
         case "content_block_delta":
-            guard let parsed = try? decoder.decode(SSEContentBlockDelta.self, from: data) else { return [] }
+            guard let parsed = try? decoder.decode(SSEContentBlockDelta.self, from: data) else {
+                if !state.activeToolCalls.isEmpty || sseEvent.data.contains("input_json_delta") {
+                    throw ModelError.malformedToolCall("Anthropic 内容增量解码失败")
+                }
+                return []
+            }
 
             if parsed.delta.type == "text_delta", let text = parsed.delta.text {
                 return [.textDelta(text)]
@@ -206,11 +223,12 @@ enum AnthropicMapper {
             if parsed.delta.type == "thinking_delta", let thinking = parsed.delta.thinking {
                 return [.reasoningDelta(thinking)]
             }
-            if parsed.delta.type == "input_json_delta", let json = parsed.delta.partialJson {
-                if activeToolCalls[parsed.index] != nil {
-                    StreamIdleGuard.Activity.current?.receivedArguments(json)
-                    activeToolCalls[parsed.index]?.jsonAccumulator += json
+            if parsed.delta.type == "input_json_delta" {
+                guard let json = parsed.delta.partialJson, state.activeToolCalls[parsed.index] != nil else {
+                    throw ModelError.malformedToolCall("Anthropic 工具参数分片缺少参数或对应的工具")
                 }
+                StreamIdleGuard.Activity.current?.receivedArguments(json)
+                state.activeToolCalls[parsed.index]?.jsonAccumulator += json
             }
             return []
 
@@ -219,7 +237,7 @@ enum AnthropicMapper {
             struct BlockStop: Decodable { let index: Int }
             guard let parsed = try? decoder.decode(BlockStop.self, from: data) else { return [] }
 
-            if let toolInfo = activeToolCalls.removeValue(forKey: parsed.index) {
+            if let toolInfo = state.activeToolCalls.removeValue(forKey: parsed.index) {
                 let arguments: [String: JSONValue]
                 // A tool with no parameters may have no input_json_delta at all.
                 let raw = toolInfo.jsonAccumulator.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -231,10 +249,14 @@ enum AnthropicMapper {
                 } else {
                     // 参数 JSON 不完整：多半是撞到 max_tokens 被截断。先放回去，等 message_delta
                     // 的 stop_reason 再定性——是 max_tokens 就丢掉这个调用让上层续写，否则才算协议错误。
-                    activeToolCalls[parsed.index] = toolInfo
+                    state.activeToolCalls[parsed.index] = toolInfo
                     Logger.debug("AnthropicMapper", "SSE content_block_stop: incomplete tool arguments, name=\(toolInfo.name), deferred until stop_reason")
                     return []
                 }
+                guard !state.completedIDs.values.contains(toolInfo.id) else {
+                    throw ModelError.malformedToolCall("Anthropic 工具 ID 重复")
+                }
+                state.completedIDs[parsed.index] = toolInfo.id
                 Logger.debug("AnthropicMapper", "SSE content_block_stop: tool completed, name=\(toolInfo.name), id=\(toolInfo.id), argKeys=[\(arguments.keys.sorted().joined(separator: ", "))]")
                 return [.toolCall(AIAgentMessage.ToolCall(id: toolInfo.id, name: toolInfo.name, arguments: arguments))]
             }
@@ -246,7 +268,7 @@ enum AnthropicMapper {
 
             // input_tokens 只在 message_start 上报，output_tokens 只在 message_delta 上报；
             // 两半都拿到才发一次 .usage（此前要求同帧双非空，usage 永远发不出去）。
-            let input = parsed.usage?.inputTokens ?? inputTokens
+            let input = parsed.usage?.inputTokens ?? state.inputTokens
             let output = parsed.usage?.outputTokens
             StreamIdleGuard.Activity.current?.recordUsage(input: input, output: output)
             if let input, let output {
@@ -255,16 +277,24 @@ enum AnthropicMapper {
             }
 
             if !usageOnly, let stop = parsed.delta.stopReason {
-                let reason = ProviderStreamEvent.StopReason(rawValue: stop) ?? .unknown
+                var reason = ProviderStreamEvent.StopReason(rawValue: stop) ?? .unknown
                 Logger.debug("AnthropicMapper", "SSE message_delta: stopReason=\(stop), reason=\(reason)")
                 // 还留着的都是参数不完整的调用（见 content_block_stop），一律不执行。
-                if !activeToolCalls.isEmpty {
-                    let names = activeToolCalls.keys.sorted().compactMap { activeToolCalls[$0]?.name }
-                    activeToolCalls.removeAll()
+                if !state.activeToolCalls.isEmpty {
+                    let names = state.activeToolCalls.keys.sorted().compactMap {
+                        state.activeToolCalls[$0]?.name
+                    }
+                    state.activeToolCalls.removeAll()
                     guard reason == .maxTokens else {
                         throw ModelError.malformedToolCall("Anthropic 工具参数不是完整的 JSON 对象（\(names.joined(separator: ", "))）")
                     }
                     events.append(contentsOf: names.map { ProviderStreamEvent.discardedToolCall(name: $0) })
+                }
+
+                // 部分网关将工具轮改写为普通结束。仅在所有工具块均已完整关闭时恢复。
+                if reason == .endTurn && !state.completedIDs.isEmpty {
+                    Logger.warning("AnthropicMapper", "stop_reason=end_turn，按完整工具调用处理")
+                    reason = .toolUse
                 }
                 events.append(.done(stopReason: reason))
             }

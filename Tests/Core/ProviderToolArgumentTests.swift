@@ -73,7 +73,9 @@ final class ProviderToolArgumentTests: XCTestCase {
         for payload in [
             "[DONE]",
             #"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
-            #"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#
+            #"{"choices":[{"delta":{},"finish_reason":"max_tokens"}]}"#,
+            #"{"choices":[{"delta":{},"finish_reason":"stop_sequence"}]}"#,
+            #"{"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#
         ] {
             var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
                 0: (id: "pending", name: "write", arguments: "{}")
@@ -86,29 +88,99 @@ final class ProviderToolArgumentTests: XCTestCase {
         }
     }
 
+    func testChatCompletionsKeepsSeparateUnindexedMessageCalls() throws {
+        for finish in ["stop", "STOP", "end_turn", "tool_use", "tool_calls"] {
+            var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+            let payload = #"{"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"search","arguments":"{\"q\":\"abc\"}"}},{"id":"b","function":{"name":"screenshot","arguments":""}}]},"finish_reason":"\#(finish)"}]}"#
+            let events = try OpenAIChatCompletionsMapper.parseSSEEvent(
+                SSEEvent(event: "", data: payload), activeToolCalls: &calls
+            )
+            guard events.count == 3, case .toolCall(let first) = events[0], case .toolCall(let second) = events[1],
+                  case .done(.toolUse) = events[2] else {
+                return XCTFail("Expected two complete calls for \(finish)")
+            }
+            XCTAssertEqual(first.id, "a")
+            XCTAssertEqual(first.arguments["q"]?.stringValue, "abc")
+            XCTAssertEqual(second.id, "b")
+            XCTAssertTrue(second.arguments.isEmpty)
+        }
+    }
+
+    func testChatCompletionsRejectsAmbiguousOrIncompleteBatch() throws {
+        let fragments = [
+            #"{"index":1,"function":{"name":"write","arguments":"{}"}}"#,
+            #"{"index":1,"id":"b","function":{"name":"write"}}"#,
+            #"{"index":1,"id":"b","function":{"name":"write","arguments":"{"}}"#,
+            #"{"index":1,"id":"b","function":{"name":"write","arguments":{}}}"#,
+            #"{"index":1,"id":"a","function":{"name":"write","arguments":"{}"}}"#,
+            #"{"index":0,"id":"b"}"#,
+            #"{"index":0,"function":{"name":"write"}}"#,
+            #"{"id":"b"},{"id":"c"}"#
+        ]
+        for fragment in fragments {
+            var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
+                0: (id: "a", name: "search", arguments: "{}")
+            ]
+            let payload = #"{"choices":[{"delta":{"tool_calls":[\#(fragment)]},"finish_reason":"stop"}]}"#
+            XCTAssertThrowsError(try OpenAIChatCompletionsMapper.parseSSEEvent(
+                SSEEvent(event: "", data: payload), activeToolCalls: &calls
+            )) { error in
+                guard case ModelError.malformedToolCall = error else {
+                    return XCTFail("Unexpected error \(error)")
+                }
+            }
+        }
+    }
+
+    func testProxyStopRejectsEmptyArgumentsForRequiredParameter() throws {
+        let trace = ProviderWireTrace(requestID: "required", apiProtocol: .openaiCompletions, secrets: [])
+        var decoder = ProviderSSEStreamDecoder(
+            apiProtocol: .openaiCompletions, trace: trace, tools: [.content(ToolWithOptionalArgument())]
+        )
+        let payload = #"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"test_optional_argument","arguments":""}}]},"finish_reason":"stop"}]}"#
+        _ = try decoder.processLine("data:" + payload)
+        XCTAssertThrowsError(try decoder.processLine("")) { error in
+            guard case ModelError.malformedToolCall = error else {
+                return XCTFail("Expected a missing required argument")
+            }
+        }
+    }
+
+    func testAnthropicPreservesInlineArgumentsAndRejectsReusedIndex() throws {
+        var state = AnthropicMapper.StreamState()
+        let start = SSEEvent(
+            event: "content_block_start",
+            data: #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"read","input":{"path":"file"}}}"#
+        )
+        _ = try AnthropicMapper.parseSSEEvent(start, state: &state)
+        let stop = SSEEvent(event: "content_block_stop", data: #"{"index":0}"#)
+        let events = try AnthropicMapper.parseSSEEvent(stop, state: &state)
+        guard case .toolCall(let call)? = events.first else {
+            return XCTFail("Expected inline arguments")
+        }
+        XCTAssertEqual(call.arguments["path"]?.stringValue, "file")
+        XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(start, state: &state))
+    }
+
     func testAnthropicRejectsMalformedArgumentsAndKeepsNoArgumentTools() throws {
-        var inputTokens: Int?
         for raw in ["{", "[]", "null"] {
-            var calls = [0: (id: "broken", name: "write", jsonAccumulator: raw)]
+            var state = AnthropicMapper.StreamState(activeToolCalls: [0: (id: "broken", name: "write", jsonAccumulator: raw)])
             // 参数不完整先挂起（可能是 max_tokens 截断），stop_reason 不是 max_tokens 才报错。
             XCTAssertTrue(try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "content_block_stop", data: #"{"index":0}"#),
-                activeToolCalls: &calls,
-                inputTokens: &inputTokens
+                state: &state
             ).isEmpty)
             XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "message_delta", data: #"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#),
-                activeToolCalls: &calls,
-                inputTokens: &inputTokens
+                state: &state
             ))
-            XCTAssertTrue(calls.isEmpty)
+            XCTAssertTrue(state.activeToolCalls.isEmpty)
         }
         for raw in ["", "{}"] {
-            var calls = [0: (id: "valid", name: "read", jsonAccumulator: raw)]
+            var state = AnthropicMapper.StreamState(activeToolCalls: [0: (id: "valid", name: "read", jsonAccumulator: raw)])
             let events = try AnthropicMapper.parseSSEEvent(
                 SSEEvent(event: "content_block_stop", data: #"{"index":0}"#),
-                activeToolCalls: &calls,
-                inputTokens: &inputTokens
+                state: &state
             )
             guard case .toolCall(let call)? = events.first else { return XCTFail("Missing no-argument call") }
             XCTAssertTrue(call.arguments.isEmpty)

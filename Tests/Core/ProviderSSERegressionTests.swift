@@ -104,8 +104,42 @@ final class ProviderSSERegressionTests: XCTestCase {
         }
     }
 
+    func testAnthropicOnlyRecoversOrdinaryStopAfterCompleteTool() async {
+        let tool = [
+            "event:content_block_start", #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":"search"}}"#,
+            "event:content_block_delta", #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            "event:content_block_stop", #"{"type":"content_block_stop","index":0}"#
+        ]
+        let reasons: [ProviderStreamEvent.StopReason] = [.endTurn, .toolUse, .stopSequence, .pauseTurn, .refusal, .maxTokens]
+        for reason in reasons {
+            let end = #"{"type":"message_delta","delta":{"stop_reason":"\#(reason.rawValue)"}}"#
+            let frames = tool + ["event:message_delta", end]
+            let wire = frames.map { line in
+                line.hasPrefix("event:") ? line + "\n" : "data:" + line + "\n\n"
+            }.joined()
+            let result = await decode(.anthropicMessages, [Array(wire.utf8)[...]])
+            XCTAssertEqual(result.events, [.tool("search"), .done(reason == .endTurn ? .toolUse : reason)])
+            XCTAssertNil(result.error)
+        }
+    }
+
+    func testChatCompletionsProxyStopKeepsOnlyCompleteCallsAndTrailingUsage() async {
+        let frames = [
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"search","arguments":"{}"}}]}}]}"#,
+            #"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            #"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+            #"{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}"#,
+            "[DONE]"
+        ]
+        let wire = "data:" + frames.joined(separator: "\n\ndata:") + "\n\n"
+        let result = await decode(.openaiCompletions, [Array(wire.utf8)[...]])
+        XCTAssertEqual(result.events, [.tool("search"), .done(.toolUse), .usage(5, 3)])
+        XCTAssertNil(result.error)
+    }
+
     private enum Event: Equatable {
         case text(String)
+        case tool(String)
         case done(ProviderStreamEvent.StopReason)
         case usage(Int, Int)
         case other
@@ -113,6 +147,7 @@ final class ProviderSSERegressionTests: XCTestCase {
         init(_ event: ProviderStreamEvent) {
             switch event {
             case .textDelta(let text): self = .text(text)
+            case .toolCall(let call): self = .tool(call.name)
             case .done(let reason): self = .done(reason)
             case .usage(let input, let output): self = .usage(input, output)
             default: self = .other

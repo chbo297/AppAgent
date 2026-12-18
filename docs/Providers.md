@@ -302,13 +302,21 @@ Responses releases tool calls only on `response.completed`, with complete JSON o
 Failed/incomplete responses and proxy `[DONE]` markers cannot release pending calls.
 `max_output_tokens` maps to `.maxTokens` and discards pending calls (they may be half-written).
 
-Anthropic and Chat Completions also reject malformed or non-object tool arguments instead of
-substituting `{}`. Anthropic permits tools with no argument deltas. An Anthropic tool block whose
-arguments are not complete JSON is held until `message_delta`: with `stop_reason=max_tokens` it is
-discarded and the stream ends with `.maxTokens`; any other stop reason throws `malformedToolCall`.
-Chat Completions releases calls only on `finish_reason=tool_calls/function_call`; `[DONE]` and
-other finish reasons (including `length` → `.maxTokens`) discard pending calls. See
-`ProviderToolArgumentTests`.
+Chat Completions accepts `tool_calls`, `function_call` and `tool_use` case-insensitively.
+Some gateways return `stop` or `end_turn` with complete calls. In that case the mapper returns
+`.toolUse`. Without calls it returns `.endTurn`. Modern calls recovered this way need an ID,
+a name and an explicit arguments field. A complete `message` can number calls by position.
+Parallel streaming deltas need indices. `length` and `max_tokens` discard pending calls.
+
+Anthropic emits each tool call at block close. Only `end_turn` after complete tool blocks
+is treated as `.toolUse`. On `max_tokens` the mapper discards unfinished blocks. Other
+endings with unfinished blocks raise `malformedToolCall`. Neither protocol promotes
+`stop_sequence` to a tool request.
+
+Both protocols reject conflicting identities, malformed JSON and missing required arguments.
+No-argument calls can use an explicit empty string in Chat Completions or omit argument
+deltas in Anthropic. Invalid calls fail the attempt before execution. See
+`ProviderToolArgumentTests` and `ProviderSSERegressionTests`.
 
 ### Retry and turn limits
 

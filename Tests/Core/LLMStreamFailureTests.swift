@@ -595,7 +595,7 @@ final class LLMStreamFailureTests: XCTestCase {
         for frames in [[delta, arguments, item], [arguments, item], [item]] {
             let activity = StreamIdleGuard.Activity()
             try StreamIdleGuard.Activity.$current.withValue(activity) {
-                var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+                var calls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
 
                 func parse(_ data: String) throws -> [ProviderStreamEvent] {
                     try OpenAIResponsesMapper.parseSSEEvent(.init(event: "", data: data), activeToolCalls: &calls)
@@ -619,7 +619,7 @@ final class LLMStreamFailureTests: XCTestCase {
     }
 
     func testResponsesFinalArgumentsAndItemsAreAuthoritative() throws {
-        var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
+        var calls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [
             0: (id: "a", name: "first", arguments: "{")
         ]
         let frames = [
@@ -708,7 +708,7 @@ final class LLMStreamFailureTests: XCTestCase {
             "[DONE]"
         ]
         for terminal in terminals {
-            var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
+            var calls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [
                 0: (id: "pending", name: "never_execute", arguments: #"{"unfinished":"#)
             ]
             let event = SSEEvent(event: "", data: terminal)
@@ -728,28 +728,27 @@ final class LLMStreamFailureTests: XCTestCase {
 
     /// Anthropic 在 max_tokens 截断时仍会发 content_block_stop：半截参数先挂起，按 stop_reason 定性。
     func testAnthropicTruncatedToolCallIsDiscardedOnlyWhenOutputLimitHit() throws {
-        for (stop, shouldThrow) in [("max_tokens", false), ("tool_use", true)] {
-            var calls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
-            var inputTokens: Int?
+        for (stop, shouldThrow) in [("max_tokens", false), ("tool_use", true), ("end_turn", true)] {
+            var state = AnthropicMapper.StreamState()
             let lines: [(String, String)] = [
                 ("content_block_start", #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"file"}}"#),
                 ("content_block_delta", #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a"}}"#),
                 ("content_block_stop", #"{"type":"content_block_stop","index":0}"#)
             ]
             for (name, data) in lines {
-                XCTAssertTrue(try AnthropicMapper.parseSSEEvent(SSEEvent(event: name, data: data), activeToolCalls: &calls, inputTokens: &inputTokens).isEmpty)
+                XCTAssertTrue(try AnthropicMapper.parseSSEEvent(SSEEvent(event: name, data: data), state: &state).isEmpty)
             }
             let delta = SSEEvent(event: "message_delta", data: #"{"type":"message_delta","delta":{"stop_reason":""# + stop + #""}}"#)
             if shouldThrow {
-                XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls, inputTokens: &inputTokens))
+                XCTAssertThrowsError(try AnthropicMapper.parseSSEEvent(delta, state: &state))
             } else {
-                let events = try AnthropicMapper.parseSSEEvent(delta, activeToolCalls: &calls, inputTokens: &inputTokens)
+                let events = try AnthropicMapper.parseSSEEvent(delta, state: &state)
                 XCTAssertEqual(events.count, 2)
                 guard case .discardedToolCall("file") = events.first, case .done(.maxTokens) = events.last else {
                     return XCTFail("应报被丢弃的调用名 + maxTokens，交给执行器续写")
                 }
             }
-            XCTAssertTrue(calls.isEmpty)
+            XCTAssertTrue(state.activeToolCalls.isEmpty)
         }
     }
 

@@ -38,7 +38,7 @@ final class RequestMetricsTests: XCTestCase {
 
     func testResponsesObservationsAreScopedToOneRequest() throws {
         let activity = StreamIdleGuard.Activity()
-        var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [
+        var calls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [
             0: (id: "example", name: "read", arguments: "")
         ]
         try StreamIdleGuard.Activity.$current.withValue(activity) {
@@ -66,7 +66,7 @@ final class RequestMetricsTests: XCTestCase {
 
     func testMalformedOptionalDetailsDoNotBreakCompletionOrInventZeroUsage() throws {
         let activity = StreamIdleGuard.Activity()
-        var calls: [Int: OpenAIChatCompletionsMapper.ActiveToolCall] = [:]
+        var calls: [Int: OpenAIResponsesMapper.ActiveToolCall] = [:]
         let done = SSEEvent(event: "", data: #"{"type":"response.completed","response":{"usage":{"output_tokens":0,"input_tokens_details":"unsupported","output_tokens_details":{"reasoning_tokens":"?"}}}}"#)
         let events = try StreamIdleGuard.Activity.$current.withValue(activity) {
             try OpenAIResponsesMapper.parseSSEEvent(done, activeToolCalls: &calls)
