@@ -1417,6 +1417,32 @@ final class AppAgentCoreTests: XCTestCase {
         XCTAssertFalse(json.contains("\"type\":\"image\""), json)
     }
 
+    func testChatCompletionsKeepsToolResultsTogetherBeforeImages() throws {
+        let image = AIAgentMessage.ImageAttachment(data: Data([1, 2]), mediaType: "image/png")
+        let calls = AIAgentMessage(role: .assistant, content: [
+            .toolUse(.init(id: "a", name: "capture", arguments: [:])),
+            .toolUse(.init(id: "b", name: "lookup", arguments: [:])),
+            .toolUse(.init(id: "c", name: "read", arguments: [:]))
+        ])
+        let results = AIAgentMessage(role: .user, content: [
+            .toolResult(.init(toolCallId: "a", content: "preview", images: [image])),
+            .toolResult(.init(toolCallId: "b", content: "found")),
+            .toolResult(.init(toolCallId: "c", content: "unavailable", isError: true))
+        ])
+        let messages = OpenAIChatCompletionsMapper.toMessages([calls, results], system: [])
+        let roles = messages.compactMap {
+            $0["role"] as? String
+        }
+        XCTAssertEqual(roles, ["assistant", "tool", "tool", "tool", "user"])
+        let ids = messages.dropFirst().prefix(3).compactMap {
+            $0["tool_call_id"] as? String
+        }
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        let parts = try XCTUnwrap(messages.last?["content"] as? [[String: Any]])
+        XCTAssertEqual(parts.first?["text"] as? String, "Image(s) returned by tool call a.")
+        XCTAssertEqual(parts.last?["type"] as? String, "image_url")
+    }
+
     func testOpenAIChatCompletionsAttachesImageAsFollowUpUserMessage() throws {
         let messages = OpenAIChatCompletionsMapper.toMessages([imageToolResultMessage()], system: [])
 

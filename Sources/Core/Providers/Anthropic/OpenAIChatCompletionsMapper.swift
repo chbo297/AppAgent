@@ -57,6 +57,7 @@ enum OpenAIChatCompletionsMapper {
         var textBuffer = ""
         // 用户附图时 content 必须是 parts 数组（text + image_url）；没有图就保持字符串形式。
         var imageParts: [[String: Any]] = []
+        var toolImageParts: [[String: Any]] = []
 
         func appendText(_ text: String) {
             if !textBuffer.isEmpty {
@@ -65,34 +66,15 @@ enum OpenAIChatCompletionsMapper {
             textBuffer += text
         }
 
-        func flushText() {
-            if imageParts.isEmpty {
-                guard !textBuffer.isEmpty else {
-                    return
-                }
-                result.append(["role": "user", "content": textBuffer])
-            } else {
-                var parts = imageParts
-                if !textBuffer.isEmpty {
-                    parts.append(["type": "text", "text": textBuffer])
-                }
-                result.append(["role": "user", "content": parts])
-                imageParts = []
-            }
-            textBuffer = ""
-        }
-
         for part in message.content {
             switch part {
             case .text(let text):
                 textBuffer += text
             case .toolResult(let resultPart):
-                flushText()
-                // Chat Completions 的 `role:"tool"` 只接受字符串 content，图片放不进去。
-                // 官方做法是紧跟一条 user 消息，用 image_url + data URL 带图。
+                // 同批 tool 消息必须连续，附图等全部结果写完再发送。
                 var toolContent = resultPart.content
                 if !resultPart.images.isEmpty {
-                    toolContent += "\n[\(resultPart.images.count) image(s) attached in the next message]"
+                    toolContent += "\n[\(resultPart.images.count) image(s) attached after tool results]"
                 }
                 result.append([
                     "role": "tool",
@@ -100,17 +82,16 @@ enum OpenAIChatCompletionsMapper {
                     "content": toolContent
                 ])
                 if !resultPart.images.isEmpty {
-                    var parts: [[String: Any]] = [[
+                    toolImageParts.append([
                         "type": "text",
                         "text": "Image(s) returned by tool call \(resultPart.toolCallId)."
-                    ]]
+                    ])
                     for image in resultPart.images {
-                        parts.append([
+                        toolImageParts.append([
                             "type": "image_url",
                             "image_url": ["url": "data:\(image.mediaType);base64,\(image.base64)"]
                         ])
                     }
-                    result.append(["role": "user", "content": parts])
                 }
             case .toolUse:
                 break
@@ -133,7 +114,17 @@ enum OpenAIChatCompletionsMapper {
             }
         }
 
-        flushText()
+        if !toolImageParts.isEmpty {
+            result.append(["role": "user", "content": toolImageParts])
+        }
+        if !imageParts.isEmpty {
+            if !textBuffer.isEmpty {
+                imageParts.append(["type": "text", "text": textBuffer])
+            }
+            result.append(["role": "user", "content": imageParts])
+        } else if !textBuffer.isEmpty {
+            result.append(["role": "user", "content": textBuffer])
+        }
     }
 
     private static func appendAssistantMessage(_ message: AIAgentMessage, to result: inout [[String: Any]]) {
