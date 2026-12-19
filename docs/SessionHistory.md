@@ -119,15 +119,21 @@ replacing a file between validation and I/O.
 ## Snapshot recovery
 
 Only the stored `ownerAgentID` identifies a session's owner.
-Only `formatVersion` 2 is writable. Turns store `workspaceSnapshot` and
-`chatAction.content`. Tool results store `images` and `isError` explicitly.
-Missing, malformed or unsupported versions allow read-only recovery of
-recognizable data without migration. Before writing or archiving, file storage
+Snapshot format 2 spans compatible SDK releases. Keep the same version for
+optional fields with safe defaults, such as the workspace toggle position.
+An older file missing the field must still open, accept edits and save.
+An older writer may drop unknown fields when saving. If that would lose
+essential data, or a key, type or meaning changes incompatibly, bump
+`SessionSnapshot.currentFormatVersion`. Keep the identity and date fields readable.
+
+`RecoveryState` is derived on load and never stored. A `complete` session is
+writable. A `partialWorkspace` session can preview readable workspace data.
+A `chatOnly` session can show recognizable messages when its version is missing,
+invalid or unsupported, or its conversation was only partly decoded.
+Both recovery modes protect the original file. Before writing or archiving, file storage
 also checks the destination on disk, covering saves from a stale writable session.
 Restoring from Trash moves the original bytes unchanged.
 
-Readable messages and turn records survive damage to neighboring records. If
-only workspace data is damaged, its readable pages and slots remain browsable.
 The sidebar and `session` tool report read-only history and automatic saves
 leave the original file intact. Open a new session to resume model interaction.
 

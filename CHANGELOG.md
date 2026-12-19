@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 输入栏抬高时，长按语音的发送区改为跟随输入栏的通栏双弧。下弧外松手取消，贴底样式和手势保持原样。（Codex）
 
+- 兼容的会话字段扩展沿用原格式版本。快照版本缺失或无效时为 nil，AISession 初始化时用 recoveryState 代替 isHistoryReadOnly，原只读查询仍可用。（Codex）
+
 - 会话归档、清单增量更新和工作区清理改为显式操作。界面读取统一由 `app_ui` 提供，调试时可用 `includeClasses` 查看类名。补丁开关要求明确目标状态。（Codex）
 
 - Use `AgentUI.canShowSuggestion` and `showSuggestion(_:symbol:action:onOpen:onClose:)` for suggestion bubbles. The notification callback is now `receive(_:opened:showReminder:)`.
