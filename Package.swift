@@ -22,11 +22,11 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/chbo297/BODragScroll.git",
-            from: "2.2.1"
+            from: "2.2.2"
         ),
         .package(
             url: "https://github.com/chbo297/BOUIKit.git",
-            from: "0.3.0"
+            from: "0.3.1"
         )
     ],
     targets: [
