@@ -111,7 +111,7 @@ H5 和原生插槽铺满视口。CSS `env(safe-area-inset-*)`、布局快照的 
 - 其他组件只列名称和索引。底栏读 `h5.tabbar`，选中背景读 `h5.selection`，短提示、加载、空状态、骨架屏和异步按钮共用 `h5.feedback`。例如 `workspace read guide=h5.tabbar` 一次返回底栏用法、切换事件和定制选项。
 - 定制或准备自行实现时，按方括号中的键查阅相关说明，先尝试配置与组合，只实现缺失部分。
 
-`AppAgentWorkspaceTool+Guides.swift` 的条目同时生成索引和可读键。页面说明按文件与视图、验证、布局与触摸、状态、原生动作和演示拆分。宿主通用补充只随首层返回。详情键不参与图层选择。
+`AppAgentWorkspaceTool+Guides.swift` 的条目同时生成索引和可读键。页面说明按文件与视图、验证、布局与触摸、状态、原生动作和演示拆分。宿主通用补充只随首层返回。插槽用 `AppAgentWorkspaceSlot.Topic` 按主题提供详细命令、事件和用法，读取 `guide=<插槽名>.<主题名>` 时展开。详情键不参与图层选择，主题里的命令和事件仍注册到原插槽。
 
 仅当宿主有同时声明命令与事件的插槽时，工具手册会补充双向联动原则。当列表和宿主视图呈现同一批可选择的对象时，两边按稳定标识关联。宿主负责可用操作和当前选择，页面通过回执或状态更新显示结果，切换后让选中项保持可见。选中、修改对象和打开详情应有各自的触发区，操作某一控件不能连带触发另一控件。已有宿主控件能处理的切换无需模型再次参与。
 
@@ -131,7 +131,7 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 
 悬浮按钮用 `<button data-aa-floating>…</button>`。多个按钮共用一块背景时只标记外层 `<div data-aa-floating>`。默认纵排、按钮最小 44 px，无额外描边和分隔线。位置和内容由页面决定，尺寸、圆角、排列及自定义材质见 `workspace read guide=h5.floating`。
 
-在原生插槽上叠加玻璃时，给面板或单个 `button` 加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。保持背景透明，按设计指定圆角。未标记的页面保持原样。
+原生插槽上的主滑动面板默认使用系统玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
 
 iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按钮组支持系统按压反馈，面板保留网页手势。早期系统使用模糊材质，无原生插槽时使用 CSS 模糊。离屏截图以半透明底色近似原生材质。
 
@@ -151,7 +151,7 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 多档面板上滑先展开到最高档，剩余位移滚动内容。下滑先让内容回到顶部，再收起面板。同一次拖动可连续换向，松手的惯性可跨过交界，再次触摸可打断。嵌套的独立滚动区、表单控件和横向滑动保留自身交互。固定高度和自定义布局保留原有滚动行为。
 
 - 可选 `data-appagent-snaps="collapsed 35% 70% 100%"`。写一个 `180px` 即固定高度。扣除顶部安全区与底部占用后计算可用内容高度，至少露出收起区。无效项忽略，按实际高度排序去重，全部无效时恢复三档。
-- `data-appagent-initial="70%"` 指定初始档。省略时默认第二档，只有一档时使用该档。显式指定的 `data-appagent-sheet-size` 和 `open` 仍生效。尺寸变化时优先保留原档。
+- 单独写 `data-appagent-initial="40%"` 或 `"300px"` 即可替换中档，保留收起和全屏。指定 `data-appagent-snaps` 时以列表为准，初始值应匹配其中一档。省略时默认第二档，只有一档时使用该档。显式指定的 `data-appagent-sheet-size` 和 `open` 仍生效。尺寸变化时优先保留原档。
 - `appAgent.workspace.setSheetSnap(sheet, "70%")` 切换已有档位，无效时返回 false。`appagent:sheetchange` 的 detail 包含 snap、index、detent、height、top、collapsedTop 和 changedByUser。原生插槽通过 `AppAgentWorkspaceSheetSlot` 接收稳定位置，非标准高度使用 custom 和实际 top。
 - 指定 `data-appagent-sheet-layout="viewport"` 选择主面板，或用 `data-appagent-sheet-layout="custom"` 保留原有 CSS 高度、open 与 medium/large 行为。宿主可用 `prefersViewportSheet` 选择首个标准面板。自定义 details 也可单独调用 `appAgent.workspace.enableSheetSwipe(element)`。
 
@@ -284,6 +284,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 首次展示可用 `write` 同时指定 `target` 为已注册插槽、`trigger=preview` 以及可选的 `steps`，一次写入、挂载并检查。只选插槽不抢前台，未知插槽整批拒绝。
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
+- 离屏验证复用组件的布局与吸附计算，在微任务中完成排版，按合成触摸的时间间隔计算滑动速度，直接检查吸附终点。原生回执、真实惯性和触感需另行验收。
 - `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
 - `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
 - 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。layoutWarnings 只提示可疑图标、裁切、选中偏移与重叠。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。

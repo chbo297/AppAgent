@@ -130,6 +130,26 @@ final class SessionWorkspaceTests: XCTestCase {
         }
     }
 
+    func testSlotTopicsKeepBindingsAndLoadDetailsOnlyOnDemand() throws {
+        let slot = AppAgentWorkspaceSlot(name: "canvas", summary: "Canvas", commands: ["pick": "id"], topics: [
+            "layers": .init("Layers", detail: "Layer details", commands: ["hide": "ids"], events: ["hidden": "id"]),
+            "invalid.key": .init("Ignore", detail: "Invalid", commands: ["invalid": ""])
+        ])
+        let tool = AppAgentWorkspaceTool(slots: [slot])
+        XCTAssertEqual(slot.commands, ["pick": "id", "hide": "ids"])
+        XCTAssertEqual(slot.events, ["hidden": "id"])
+        let overview = try XCTUnwrap(tool.guides["canvas"])
+        XCTAssertTrue(overview.contains("Layers [guide=canvas.layers]"))
+        XCTAssertTrue(overview.contains("Command pick"))
+        XCTAssertFalse(overview.contains("Command hide"))
+        let detail = try XCTUnwrap(tool.guides["canvas.layers"])
+        XCTAssertTrue(detail.contains("Layer details"))
+        XCTAssertTrue(detail.contains("Command hide"))
+        XCTAssertTrue(detail.contains("Event hidden"))
+        XCTAssertEqual(tool.guides["h5"], AppAgentWorkspaceTool().guides["h5"])
+        XCTAssertEqual(tool.slots.map(\.name), ["canvas"])
+    }
+
     func testSlotWithEmptyContentSurvivesFileRestoreAndSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

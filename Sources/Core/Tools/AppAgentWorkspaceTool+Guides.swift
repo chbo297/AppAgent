@@ -24,9 +24,12 @@ extension AppAgentWorkspaceTool {
                 The first sheet uses viewport layout without a slot or when the slot prefers it. To choose the
                 main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
                 scrolling and scrolls to the top before collapsing. Inertia continues across the boundary.
-                Viewport defaults: data-appagent-snaps="collapsed 50% 100%". Separate stops with spaces
-                (collapsed, % of available height or px). One stop fixes height. data-appagent-initial must
-                match a stop (default second or only stop). appAgent.workspace.setSheetSnap(sheet, snap)
+                To match a starting height set only data-appagent-initial="40%" or "300px". This replaces
+                the 50% stop and keeps collapsed and full (top safe edge). Over a native slot the panel
+                uses glass. Keep it transparent, or use data-appagent-sheet-material="plain" for custom CSS.
+                Only for custom stops set data-appagent-snaps="collapsed 50% 100%" (% of available height
+                or px). One fixes height. Initial must then match a stop (default second or only).
+                appAgent.workspace.setSheetSnap(sheet, snap)
                 selects a stop. appagent:sheetchange reports detail.snap and detail.top on commit.
                 For CSS-managed height instead use data-appagent-sheet-layout="custom", open and
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
@@ -38,14 +41,14 @@ extension AppAgentWorkspaceTool {
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
                 Add no separate glass marker. iOS 26 provides Liquid Glass with press feedback on compact
                 controls. Older versions blur. Use data-aa-floating="plain" for your own material.
-                Keep ordinary button actions. For independent surfaces mark individual buttons only.
+                The material owns fill, blur, border and shadow. Keep ordinary button actions.
                 """),
             Topic("glass", "Glass", """
                 Transparent panels: data-appagent-glass. Groups: data-appagent-glass="interactive".
                 """, detail: """
                 Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
                 group alone, with ordinary button or aa-tab children and their own click handlers.
-                Add borders, dividers or shadows only where the design explicitly shows them.
+                Native glass owns fill, blur and edges. For custom material omit the glass marker.
                 iOS 26 Liquid Glass supports press feedback on compact controls (short side up to 100 pt,
                 up to 8 buttons). Panels keep web gestures. Older systems use blur. Without a native slot
                 use CSS backdrop-filter. Offline captures approximate the material.
@@ -113,8 +116,8 @@ extension AppAgentWorkspaceTool {
                 Observe target or set observe to another selector. property is text, value, valid, checked,
                 open, visible, height, aria-current, aria-selected or aria-expanded. Set equals to the final
                 value (array in DOM order for multiple matches) or change to increase, decrease or different.
-                assert requires equals and can supply the preceding action's check. requiresDevice indicates
-                an untested native effect. A failed check does not roll back saved content.
+                Use assert with equals for unchanged conditions. Exercise the final action, not just its menu.
+                requiresDevice means the native result needs a receipt. Failed checks do not roll back content.
                 """),
             Topic("layout", "Layout & touch", """
                 Use a scrollable full page without a slot. Over a slot, transparent areas

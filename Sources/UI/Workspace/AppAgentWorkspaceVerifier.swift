@@ -39,7 +39,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         configuration.setURLSchemeHandler(images, forURLScheme: AppAgentWorkspaceImageSchemeHandler.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
-            source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state),
+            source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state, isolated: true),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         for source in scripts {
             configuration.userContentController.addUserScript(WKUserScript(
@@ -296,9 +296,15 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 return;
             case "dragUp": case "dragDown":
                 const end = Math.max(1, Math.min(innerHeight - 1, y + (step.action === "dragUp" ? -80 : 80)));
+                // 合成触摸在同一任务内派发，按均匀滑动提供时间戳，避免速度取决于机器负载。
+                let time = performance.now();
                 for (const [type, pos] of [["touchstart", y], ["touchmove", (y + end) / 2], ["touchmove", end], ["touchend", end]]) {
                     pointer(type === "touchstart" ? "pointerdown" : type === "touchend" ? "pointerup" : "pointermove", pos);
                     const event = new Event(type, {bubbles: true, cancelable: true});
+                    Object.defineProperty(event, "timeStamp", {
+                        value: time
+                    });
+                    time += 32;
                     const point = {identifier: 1, target: hit, clientX: x, clientY: pos, pageX: x + scrollX, pageY: pos + scrollY};
                     Object.assign(event, {touches: type === "touchend" ? [] : [point], changedTouches: [point]});
                     hit.dispatchEvent(event);
@@ -327,8 +333,25 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         // Layout hints never decide whether a page may be saved.
         const warnings = new Set();
+        const glassSelector = '\(AppAgentWorkspaceGlassBridge.selector)';
+        function inspectGlass(node, style, label) {
+            const surface = node.closest(glassSelector);
+            if (!surface || (surface !== node && (!node.matches("button,aa-tab") ||
+                !surface.matches('[data-aa-floating],[data-appagent-glass="interactive"]')))) {
+                return;
+            }
+            const color = style.backgroundColor;
+            const alpha = color.startsWith("rgba(") ? parseFloat(color.split(",").pop()) : 1;
+            const filter = style.backdropFilter || style.webkitBackdropFilter;
+            if (alpha * Number(style.opacity) >= 0.8 || (filter && filter !== "none")) {
+                warnings.add(label+" masks native glass. Use a transparent background without CSS blur.");
+            }
+            if (["Top","Bottom","Left","Right"].some(side => parseFloat(style["border"+side+"Width"]) > 0)) {
+                warnings.add(label+" adds a glass border. Keep only if intended.");
+            }
+        }
         function inspectLayout() {
-            const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a";
+            const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a," + glassSelector;
             let remaining = 512;
             for (const node of document.querySelectorAll(controls)) {
                 if (warnings.size >= 6 || remaining-- <= 0) {
@@ -353,6 +376,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                     warnings.add(label+' check placeholder glyph. Use aa-icon or <aa-label icon="briefcase">Work</aa-label> with a matching symbol.');
                 }
                 const style = getComputedStyle(node);
+                if (layout.hasSlot) {
+                    inspectGlass(node, style, label);
+                }
                 if (node.clientWidth && node.scrollWidth > node.clientWidth+2 && ["hidden","clip"].includes(style.overflowX)
                     && style.textOverflow !== "ellipsis") {
                     warnings.add(label+" content clipped horizontally");
@@ -386,8 +412,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
         }
 
-        // 等布局引发的初始化读取结束，再按消息顺序划分用户操作。
-        await pause(40);
+        // 完成首轮排版和初始化产生的微任务，再按消息顺序划分用户操作。
+        await document.fonts.ready;
+        await pause(0);
         inspectLayout();
         window.webkit.messageHandlers.\(AppAgentWorkspaceBridgeScript.messageHandlerName).postMessage({type:"verificationSteps"});
         for (let i = 0; i < steps.length; i++) {

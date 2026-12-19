@@ -1,5 +1,20 @@
 /// Workspace 预览与宿主保存页共用的 H5 底部面板。页面声明标记以启用样式和手势。
 public enum AppAgentWorkspaceSheet {
+    // 原生材质拥有底色和边缘。独立级联层隔离页面主题，内容、图标和布局仍由页面提供。
+    private static let nativeMaterial = """
+        @layer appagent-material {
+            \(AppAgentWorkspaceGlassBridge.selector),
+            [data-aa-floating]:not([data-aa-floating="plain"]) > button,
+            [data-appagent-glass="interactive"] button {
+                background-color: transparent !important;
+                -webkit-backdrop-filter: none !important;
+                backdrop-filter: none !important;
+                border: none !important;
+                box-shadow: none !important;
+            }
+        }
+        """
+
     /// 放在页面自有样式之前，以便业务页面覆盖。
     public static func styleSheet(reservingTopControl: Bool, hasSlot: Bool = true) -> String {
         """
@@ -42,6 +57,7 @@ public enum AppAgentWorkspaceSheet {
             box-shadow: 0 2px 10px rgba(0,0,0,.16);
             font: 15px/1.45 -apple-system, sans-serif;
         }
+        \(hasSlot ? nativeMaterial : "")
         details[data-appagent-sheet="attached"] {
             --sheet-inner-bottom: max(var(--appagent-safe-bottom), var(--appagent-input-clearance, 0px));
             --sheet-bottom: 0px;
@@ -173,7 +189,12 @@ public enum AppAgentWorkspaceSheet {
 
     /// 渲染器将此脚本嵌入页面闭包，传入布局并向自定义页面提供 enableSheetSwipe。
     /// 标记为 data-appagent-sheet 的面板自动绑定，触摸处理只更新 DOM。
-    public static let script = """
+    public static let script = script(isolated: false)
+
+    // 离屏 WebKit 不保证动画帧。验证时在微任务中完成相同测量，直接提交吸附终点。
+    static func script(isolated: Bool) -> String {
+        """
+            const isolatedSheet = \(isolated);
             const boundSheets = new WeakSet();
             const reportSheetDrag = typeof setSheetTouchDragging === "function"
                 ? setSheetTouchDragging : () => {};
@@ -183,29 +204,47 @@ public enum AppAgentWorkspaceSheet {
             const viewportSelector = 'details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]';
             const viewportAnimations = new WeakMap();
             let sheetLayout = null;
-            let pendingSheetFrame = 0;
+            let sheetLayoutPending = false;
+            const scheduleSheetLayout = isolatedSheet ? queueMicrotask : requestAnimationFrame;
             let lastSheetPosition = null;
             const reportSheetPosition = typeof reportWorkspaceSheet === "function"
                 ? reportWorkspaceSheet : () => {};
 
             const sheetStops = new WeakMap();
             let stopSheetMotion = null;
-            const defaults = ["collapsed", "50%", "100%"];
+
+            function validStop(value) {
+                return value === "collapsed" || (/^\\d+(?:\\.\\d+)?(%|px)$/.test(value) &&
+                    parseFloat(value) > 0 && (!value.endsWith("%") || parseFloat(value) <= 100));
+            }
 
             function measureStops(sheet) {
                 const style = getComputedStyle(sheet);
                 const bottom = Math.max(parseFloat(style.getPropertyValue("--appagent-safe-bottom")) || 0,
                     parseFloat(style.getPropertyValue("--appagent-input-clearance")) || 0);
                 const available = Math.max(0, sheetLayout.height - (sheetLayout.insets?.top || 0) - bottom);
-                const summary = Math.min(available, sheet.firstElementChild.offsetHeight);
-                const requested = (sheet.dataset.appagentSnaps || "").split(/\\s+/).filter(value =>
-                    value === "collapsed" || (/^\\d+(?:\\.\\d+)?(%|px)$/.test(value) &&
-                        parseFloat(value) > 0 && (!value.endsWith("%") || parseFloat(value) <= 100)));
+                const header = sheet.firstElementChild.offsetHeight;
+                const summary = Math.min(available, header);
+                function stopHeight(value) {
+                    if (value === "collapsed") {
+                        return summary;
+                    }
+                    const size = value.endsWith("%") ? available * (parseFloat(value) / 100) : parseFloat(value);
+                    return Math.max(summary, Math.min(size, available));
+                }
+                sheet.style.setProperty("--appagent-measured-summary", header + "px");
+                const requested = (sheet.dataset.appagentSnaps || "").split(/\\s+/).filter(validStop);
+                let initial = sheet.dataset.appagentInitial;
+                if (!requested.length) {
+                    const height = validStop(initial) ? stopHeight(initial) : null;
+                    if (height !== null && (height === summary || height === available)) {
+                        initial = height === summary ? "collapsed" : "100%";
+                    }
+                    requested.push("collapsed", height > summary && height < available ? initial : "50%", "100%");
+                }
                 const stops = new Map();
-                for (const value of requested.length ? requested : defaults) {
-                    const size = value === "collapsed" ? summary : parseFloat(value) *
-                        (value.endsWith("%") ? available / 100 : 1);
-                    const body = Math.max(summary, Math.min(size, available));
+                for (const value of requested) {
+                    const body = stopHeight(value);
                     if (!stops.has(body)) {
                         const detent = body >= available ? "full" : body <= summary ? "collapsed"
                             : body === available / 2 ? "half" : "custom";
@@ -214,7 +253,9 @@ public enum AppAgentWorkspaceSheet {
                         });
                     }
                 }
-                return Array.from(stops.values()).sort((a, b) => a.height - b.height);
+                return {
+                    stops: Array.from(stops.values()).sort((a, b) => a.height - b.height), initial
+                };
             }
 
             function viewportDetent(sheet) {
@@ -264,17 +305,18 @@ public enum AppAgentWorkspaceSheet {
             }
 
             function refreshViewportSheet() {
-                if (!sheetLayout?.active || pendingSheetFrame) {
+                if (!sheetLayout?.active || sheetLayoutPending) {
                     return;
                 }
-                pendingSheetFrame = requestAnimationFrame(() => {
-                    pendingSheetFrame = 0;
+                sheetLayoutPending = true;
+                scheduleSheetLayout(() => {
+                    sheetLayoutPending = false;
                     if (!sheetLayout?.active) {
                         return;
                     }
                     let sheet = document.querySelector(viewportSelector);
                     if (!sheet) {
-                        sheet = document.querySelector(sheetSelector + "[data-appagent-snaps]:not([data-appagent-sheet-layout])")
+                        sheet = document.querySelector(sheetSelector + ":is([data-appagent-snaps],[data-appagent-initial]):not([data-appagent-sheet-layout])")
                             || (sheetLayout.prefersViewportSheet || !sheetLayout.hasSlot ? document.querySelector(sheetSelector) : null);
                         if (sheet?.hasAttribute("data-appagent-sheet-layout")) {
                             sheet = null;
@@ -290,10 +332,12 @@ public enum AppAgentWorkspaceSheet {
                     if (sheet.hasAttribute("data-appagent-sheet-dragging")) {
                         return;
                     }
-                    const stops = measureStops(sheet);
+                    const {
+                        stops, initial
+                    } = measureStops(sheet);
                     const previous = sheetStops.get(sheet);
-                    const initial = previous ? previous.stops[previous.index].value : sheet.dataset.appagentInitial;
-                    let index = stops.findIndex(stop => stop.value === initial);
+                    const target = previous ? previous.stops[previous.index].value : initial;
+                    let index = stops.findIndex(stop => stop.value === target);
                     if (index < 0) {
                         const size = sheetSize(sheet);
                         index = previous ? Math.min(previous.index, stops.length - 1)
@@ -326,7 +370,7 @@ public enum AppAgentWorkspaceSheet {
                 if (index !== previousIndex) {
                     publishSheetPosition(sheet, changedByUser);
                 }
-                if (!matchMedia("(prefers-reduced-motion: reduce)").matches && Math.abs(height - fromHeight) > 1) {
+                if (!isolatedSheet && !matchMedia("(prefers-reduced-motion: reduce)").matches && Math.abs(height - fromHeight) > 1) {
                     const animation = sheet.animate([{
                         height: fromHeight + "px"
                     }, {
@@ -436,7 +480,7 @@ public enum AppAgentWorkspaceSheet {
                 function release(velocity) {
                     const decay = 220;
                     const projected = start.position + velocity * decay;
-                    if (!start.body || Math.abs(velocity) < 0.08 ||
+                    if (isolatedSheet || !start.body || Math.abs(velocity) < 0.08 ||
                         Math.max(start.position, projected) <= bounds.expanded ||
                         matchMedia("(prefers-reduced-motion: reduce)").matches) {
                         settle(projected);
@@ -739,7 +783,7 @@ public enum AppAgentWorkspaceSheet {
                 refreshViewportSheet();
                 if (layout.active && !initialTopClearanceScheduled) {
                     initialTopClearanceScheduled = true;
-                    const schedule = () => requestAnimationFrame(applyInitialTopClearance);
+                    const schedule = () => scheduleSheetLayout(applyInitialTopClearance);
                     if (document.readyState === "loading") {
                         document.addEventListener("DOMContentLoaded", schedule, {
                             once: true
@@ -750,4 +794,5 @@ public enum AppAgentWorkspaceSheet {
                 }
             }
         """
+    }
 }

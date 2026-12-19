@@ -186,13 +186,17 @@ extension H5Tests {
         return try content(files: files, slot: slot)
     }
 
-    static func verify(_ html: String, steps: [[String: Any]], supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
+    static func verify(_ html: String, steps: [[String: Any]], slot: Bool = false, supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
         let values = try JSONDecoder().decode([JSONValue].self, from: JSONSerialization.data(withJSONObject: steps))
         var result: Result<JSONValue, Error>?
         Task { @MainActor in
             do {
-                let workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
-                let layout: [String: Any] = ["width": 400, "height": 800, "epoch": 1, "active": true, "hasSlot": false]
+                var workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
+                if slot {
+                    workspace.slots["canvas"] = .init(isShown: true)
+                }
+                let layout: [String: Any] = ["width": 400, "height": 800, "epoch": 1, "active": true, "hasSlot": slot,
+                                            "insets": ["top": 40, "bottom": 20]]
                 result = .success(try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: values,
                                                                            supportsAction: supportsAction))
             } catch {
@@ -386,6 +390,103 @@ extension H5Tests {
             }
             try browser.layout(active: false)
             try browser.assertJS("window.count === 1")
+        }
+
+        run("verify/initial-only sheet settles before measuring body drags") {
+            let report = try verify("""
+                <details data-appagent-sheet data-appagent-initial="40%">
+                  <summary>Header</summary><div id="body"><p style="height:1200px">Rows</p></div>
+                </details>
+                """, steps: [
+                    ["action": "assert", "target": "details", "property": "height", "equals": 316],
+                    ["action": "dragUp", "target": "#body", "observe": "details", "property": "height", "equals": 760],
+                    ["action": "dragDown", "target": "#body", "observe": "details", "property": "height", "equals": 316]
+                ], slot: true)
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
+
+        run("glass/native material resists theme overrides and preserves custom surfaces") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                .theme, .theme button, #panel {
+                    background: rgba(20,40,60,.88) !important;
+                    -webkit-backdrop-filter: blur(12px);
+                    border: 2px solid red;
+                    box-shadow: 0 0 3px blue;
+                    border-radius: 23px;
+                }
+                </style>
+                <div class="theme" data-aa-floating><button>A</button></div>
+                <div class="theme" data-appagent-glass="interactive"><button>B</button></div>
+                <button class="theme" id="custom" data-aa-floating="plain">C</button>
+                <details id="panel" data-appagent-sheet data-appagent-initial="37%">
+                    <summary>Header</summary><div>Body</div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.offsetHeight === 296")
+            try browser.assertJS("""
+                Array.from(document.querySelectorAll(".theme:not(#custom),.theme button,#panel")).every(node => {
+                    const style = getComputedStyle(node);
+                    return style.backgroundColor === "rgba(0, 0, 0, 0)" && style.borderTopWidth === "0px"
+                        && style.borderRadius === "23px" && style.boxShadow === "none"
+                        && (style.backdropFilter || style.webkitBackdropFilter) === "none";
+                }) && getComputedStyle(custom).borderTopWidth === "2px"
+                """)
+            _ = try browser.evaluate("panel.dataset.appagentSheetMaterial = 'plain'; null")
+            try browser.assertJS("getComputedStyle(panel).borderTopWidth === '2px'")
+        }
+
+        run("verify/glass flags opaque controls and duplicate decoration, respects plain surfaces") {
+            let html = """
+                <div data-aa-floating><button id="dark" style="background:rgba(10,30,60,.85)!important">Dark</button></div>
+                <div data-appagent-glass="interactive"><button id="light" style="background:white!important">Light</button></div>
+                <button id="custom" data-aa-floating="plain">Solid</button>
+                <details id="panel" data-appagent-sheet data-appagent-initial="240px"
+                  style="border:2px solid blue!important;-webkit-backdrop-filter:blur(7px)!important;backdrop-filter:blur(7px)!important">
+                  <summary>Panel</summary><div>Body</div></details>
+                """
+            let report = try verify(html, steps: [], slot: true)
+            let hints = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            try require(hints.count == 4 && !hints.joined().contains("#custom")
+                        && report.objectValue?["passed"] == .bool(true), "\(report)")
+            let standalone = try verify(html, steps: [])
+            try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
+        }
+
+        run("sheet/slot material and initial height are independent from explicit stops") {
+            let browser = try H5Browser(content: page("""
+                <details data-appagent-sheet data-appagent-initial="225px" id="panel">
+                  <summary>Title</summary><div>Body</div></details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.offsetHeight === 225")
+            try browser.wait("default sheet has native glass") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.count == 1
+            }
+            try browser.assertJS("""
+                getComputedStyle(panel).backgroundColor === "rgba(0, 0, 0, 0)" &&
+                !appAgent.workspace.setSheetSnap(panel, "50%") && appAgent.workspace.setSheetSnap(panel, "100%")
+                """)
+            try browser.waitForJS("panel.offsetHeight === 800")
+            _ = try browser.evaluate("""
+                panel.dataset.appagentSheetMaterial = "plain";
+                panel.dataset.appagentSnaps = "collapsed 225px 75%";
+                null
+                """)
+            try browser.waitForJS("panel.offsetHeight === 600")
+            try browser.assertJS("!appAgent.workspace.setSheetSnap(panel, '100%')")
+            try browser.wait("plain material removes native glass") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.isEmpty == true
+            }
         }
 
         run("verify/body drag preserves a usable wrapped summary and verifies content transitions") {

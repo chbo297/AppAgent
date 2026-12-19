@@ -13,7 +13,7 @@ enum AppAgentWorkspaceBridgeScript {
     /// 单条页面状态（key + value）的上限，整份状态另有 `SessionWorkspaceLimits.maximumStateBytes`。
     static let maximumStateBytes = SessionWorkspaceLimits.maximumStateBytes
 
-    static func source(documentID: String, state: [String: String]) throws -> String {
+    static func source(documentID: String, state: [String: String], isolated: Bool = false) throws -> String {
         let initialState = String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
         let document = String(decoding: try JSONEncoder().encode(documentID), as: UTF8.self)
         return """
@@ -116,7 +116,7 @@ enum AppAgentWorkspaceBridgeScript {
                 }
             }
             \(AppAgentWorkspaceControls.script)
-            \(AppAgentWorkspaceSheet.script)
+            \(AppAgentWorkspaceSheet.script(isolated: isolated))
             \(AppAgentWorkspaceFeedback.script)
             function setDisplayState(state) {
                 if (state !== "expanded" && state !== "collapsed") {

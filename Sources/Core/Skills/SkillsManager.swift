@@ -50,8 +50,8 @@ public actor SkillsManager {
             with its attachment_id. For a design link, use an available host reader to get the specified frame.
             A link title, file cover or sign-in screen cannot establish the frame layout. If the frame is unavailable,
             use any supplied screenshot or request the missing image once. Never request credentials in chat.
-            Identify the requested change and acceptance criteria. For an existing page, inspect its current
-            layout and interactions and preserve the parts outside the requested change.
+            Identify the acceptance criteria. Inspect the existing UI only for parts you need to reuse or
+            modify. Preserve behavior outside the requested change.
             Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
             and other variable content to current app data. Use a neutral empty state when data is unavailable.
             For a visual reference, compare the major regions in viewport proportions: anchored or floating

@@ -1,8 +1,11 @@
 /// Geometry only. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
+    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"])"#
+    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector
+
     static let script = #"""
         const glassLayout = (() => {
-            const selector = '[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"])';
+            const selector = '\#(selector)';
             const ids = new WeakMap();
             let nextID = 0, frame = 0, last = "", targets = new Map();
             const watched = new Set();

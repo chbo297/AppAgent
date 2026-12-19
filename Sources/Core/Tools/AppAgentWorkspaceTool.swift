@@ -25,10 +25,56 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     public let commands: [String: String]
     public let events: [String: String]
 
+    /// 详情按需读取，命令和事件仍属于同一插槽。分组不改变权限和绑定。
+    public struct Topic: Sendable, Equatable {
+        let title: String
+        let detail: String
+        let commands: [String: String]
+        let events: [String: String]
+
+        public init(_ title: String, detail: String, commands: [String: String] = [:], events: [String: String] = [:]) {
+            self.title = title
+            self.detail = detail
+            self.commands = commands
+            self.events = events
+        }
+
+        var guide: String {
+            var lines = [detail]
+            for key in commands.keys.sorted() {
+                lines.append("Command \(key): " + (commands[key] ?? ""))
+            }
+            for key in events.keys.sorted() {
+                lines.append("Event \(key): " + (events[key] ?? ""))
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    let overview: Topic
+    let topics: [String: Topic]
+
     public init(name: String, summary: String, designGuide: String? = nil,
-                commands: [String: String] = [:], events: [String: String] = [:]) {
-        self.commands = commands
-        self.events = events
+                commands: [String: String] = [:], events: [String: String] = [:], topics: [String: Topic] = [:]) {
+        overview = Topic(summary, detail: "", commands: commands, events: events)
+        self.topics = topics.filter { key, _ in
+            SessionWorkspaceLimits.isValidSlotName(key)
+        }
+        var allCommands = commands
+        var allEvents = events
+        for key in self.topics.keys.sorted() {
+            guard let topic = self.topics[key] else {
+                continue
+            }
+            allCommands.merge(topic.commands) { existing, _ in
+                existing
+            }
+            allEvents.merge(topic.events) { existing, _ in
+                existing
+            }
+        }
+        self.commands = allCommands
+        self.events = allEvents
         self.name = name
         self.summary = summary
         self.designGuide = designGuide
@@ -107,15 +153,18 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             if !slot.commands.isEmpty || !slot.events.isEmpty {
                 guide += "\nUse appAgent.workspace.slot('\(slot.name)').invoke(name, args) returning {ok,result|error}, "
                     + "and .on(name, payload => ...) returning an unsubscribe function."
-                for name in slot.commands.keys.sorted() {
-                    guide += "\nCommand \(name): \(slot.commands[name] ?? "")"
-                }
-                for name in slot.events.keys.sorted() {
-                    guide += "\nEvent \(name): \(slot.events[name] ?? "")"
-                }
+                guide += slot.overview.guide
             }
             if let design = slot.designGuide, !design.isEmpty {
-                guide += "\n\nH5 OVER SLOT \(slot.name) (follow when that slot is shown)\n" + design
+                guide += "\n" + design
+            }
+            for key in slot.topics.keys.sorted() {
+                guard let topic = slot.topics[key] else {
+                    continue
+                }
+                let name = slot.name + "." + key
+                guide += "\n" + topic.title + " [guide=\(name)]"
+                guides[name] = topic.guide
             }
             guides[slot.name] = guide
         }
