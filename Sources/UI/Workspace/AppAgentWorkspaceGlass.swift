@@ -2,7 +2,7 @@
 enum AppAgentWorkspaceGlassBridge {
     static let script = #"""
         const glassLayout = (() => {
-            const selector = "[data-appagent-glass]";
+            const selector = '[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"])';
             const ids = new WeakMap();
             let nextID = 0, frame = 0, last = "", targets = new Map();
             const watched = new Set();
@@ -58,7 +58,7 @@ enum AppAgentWorkspaceGlassBridge {
                         continue;
                     }
                     const buttons = [];
-                    if ((node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive") &&
+                    if ((node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive" || node.hasAttribute("data-aa-floating")) &&
                         Math.min(w, h) <= 100) {
                         const candidates = node.matches("button,aa-tab") ? [node] : node.querySelectorAll("button,aa-tab");
                         for (const button of candidates) {

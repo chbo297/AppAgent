@@ -91,6 +91,38 @@ public enum AppAgentWorkspaceSheet {
         details[data-appagent-sheet] > summary::-webkit-details-marker {
             display: none;
         }
+        [data-aa-floating] {
+            display:inline-flex;
+            flex-direction:column;
+            align-items:center;
+            justify-content:center;
+            border-radius:var(--aa-radius,999px);
+            --aa-icon-size:22px;
+        }
+        button[data-aa-floating], [data-aa-floating] > button {
+            display:inline-flex;
+            align-items:center;
+            justify-content:center;
+            min-width:var(--aa-button-size,44px);
+            min-height:var(--aa-button-size,44px);
+            font:inherit;
+            color:inherit;
+            touch-action:manipulation;
+        }
+        [data-aa-floating], [data-aa-floating] > button {
+            box-sizing:border-box;
+            padding:0;
+            border:0;
+            background:transparent;
+            box-shadow:none;
+        }
+        :where([data-aa-floating]) > button:disabled, button[data-aa-floating]:disabled {
+            opacity:.45;
+        }
+        [data-aa-floating="plain"] {
+            background:Canvas;
+            color:CanvasText;
+        }
         :where(button[data-appagent-glass], [data-appagent-glass="interactive"]) {
             border-radius: 999px;
         }
@@ -101,7 +133,7 @@ public enum AppAgentWorkspaceSheet {
             -webkit-backdrop-filter: none;
             backdrop-filter: none;
         }
-        [data-appagent-glass] {
+        [data-appagent-glass], [data-aa-floating]:not([data-aa-floating="plain"]) {
             \(hasSlot ? "" : "background: rgba(255,255,255,.72); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);")
         }
         details[data-appagent-sheet] > summary::before {

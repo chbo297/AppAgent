@@ -64,6 +64,7 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(overview.contains("示例"))
         let examples = [
             ("sheet", "continuous scrolling", "data-appagent-snaps"),
+            ("floating", "<button data-aa-floating>", "--aa-button-size"),
             ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
             ("icon", "<aa-icon ", "data-aa-missing"),
             ("label", "<aa-label ", "vertical"),
@@ -89,7 +90,7 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertEqual(sections.count, 2)
         let common = try XCTUnwrap(sections.first)
         let more = try XCTUnwrap(sections.last)
-        for name in ["sheet", "glass", "icon", "label"] {
+        for name in ["sheet", "floating", "glass", "icon", "label"] {
             XCTAssertTrue(common.contains("[h5.\(name)]"))
         }
         let entries = [

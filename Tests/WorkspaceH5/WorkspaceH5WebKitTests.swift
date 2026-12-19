@@ -308,6 +308,44 @@ extension H5Tests {
                 ])
             try require(report.objectValue?["passed"] == .bool(true) && report.objectValue?["layoutWarnings"] == nil, "\(report)")
         }
+        run("floating/one group surface, separate button, explicit plain and untouched ordinary buttons") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                button {
+                    background: white; border: 1px solid;
+                }
+                </style>
+                <div id="group" data-aa-floating style="position:fixed;top:32px;left:12px">
+                  <button>A</button><button>B</button>
+                </div>
+                <button id="single" data-aa-floating style="position:fixed;top:140px;left:12px;--aa-button-size:50px">C</button>
+                <button data-aa-floating="plain">D</button><button id="ordinary">E</button>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("only floating glass surfaces") {
+                guard let items = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]] else {
+                    return false
+                }
+                return items.map { item in
+                    (item["buttons"] as? [Any])?.count
+                } == [2, 1]
+            }
+            try browser.assertJS("""
+                group.offsetWidth === 44 && group.offsetHeight === 88 && single.offsetWidth === 50
+                    && getComputedStyle(group.firstElementChild).borderTopWidth === '0px'
+                    && getComputedStyle(ordinary).borderTopWidth === '1px'
+                    && getComputedStyle(single).backgroundColor === 'rgba(0, 0, 0, 0)'
+                """)
+            _ = try browser.evaluate("group.dataset.aaFloating = 'plain'; null")
+            try browser.wait("plain replaces shared glass") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.count == 1
+            }
+        }
+
         run("glass/shared controls preserve DOM actions and reject covered or stale targets") {
             let browser = try H5Browser(content: page("""
                 <nav data-appagent-glass="interactive" style="position:fixed;left:20px;top:20px;width:48px;display:grid">

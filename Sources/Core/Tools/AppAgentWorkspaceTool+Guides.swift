@@ -31,11 +31,19 @@ extension AppAgentWorkspaceTool {
                 For CSS-managed height instead use data-appagent-sheet-layout="custom", open and
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
                 """),
-            Topic("glass", "Glass", """
-                Over a native slot use data-appagent-glass on a panel or button, or
-                  data-appagent-glass="interactive" on a button group. Keep backgrounds transparent.
+            Topic("floating", "Floating Buttons · Liquid Glass", """
+                <button data-aa-floating>…</button> or wrap plain buttons in one <div data-aa-floating>.
                 """, detail: """
-                The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
+                Place over a transparent area of the native slot. Use CSS for position, --aa-button-size
+                (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
+                Add no separate glass marker. iOS 26 provides Liquid Glass with press feedback on compact
+                controls. Older versions blur. Use data-aa-floating="plain" for your own material.
+                Keep ordinary button actions. For independent surfaces mark individual buttons only.
+                """),
+            Topic("glass", "Glass", """
+                Transparent panels: data-appagent-glass. Groups: data-appagent-glass="interactive".
+                """, detail: """
+                Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
                 group alone, with ordinary button or aa-tab children and their own click handlers.
                 Add borders, dividers or shadows only where the design explicitly shows them.
                 iOS 26 Liquid Glass supports press feedback on compact controls (short side up to 100 pt,
