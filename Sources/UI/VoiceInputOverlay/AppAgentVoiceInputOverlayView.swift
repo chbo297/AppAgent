@@ -14,10 +14,10 @@ final class AppAgentVoiceInputOverlayView: UIView {
     /// 编辑态点击发送按钮：携带编辑后的最终文案，由宿主决定发送方式。
     var onEditSend: ((String) -> Void)?
 
-    /// 输入栏顶边在浮层坐标系中的位置，与底部面板两侧的弧线端点对齐。
-    var inputBarTopY: CGFloat? {
+    /// 使用浮层坐标系中的实际输入栏高度，附件条增高时也要覆盖整个输入栏。
+    var inputBarFrame: CGRect? {
         didSet {
-            guard inputBarTopY != oldValue else {
+            guard inputBarFrame != oldValue else {
                 return
             }
             cachedGeometryBounds = .null
@@ -254,7 +254,11 @@ final class AppAgentVoiceInputOverlayView: UIView {
         opacityAnimation.toValue = 1
 
         let animationGroup = CAAnimationGroup()
-        animationGroup.animations = [translationAnimation, opacityAnimation]
+
+        // 抬高时直接在按下的位置淡入，贴底时沿用从底边升起的动效。
+        animationGroup.animations = bottomPanelView.lowerArcDepth > 0
+            ? [opacityAnimation]
+            : [translationAnimation, opacityAnimation]
         animationGroup.duration = Self.bottomPanelEntranceDuration
         animationGroup.timingFunction = CAMediaTimingFunction(name: .easeOut)
         bottomPanelView.layer.add(animationGroup, forKey: "appagent.voice.bottomPanelEntrance")
@@ -298,8 +302,11 @@ final class AppAgentVoiceInputOverlayView: UIView {
             return .send
         }
 
-        // 手指未命中 bottom：移动未抬起期间，按 bottom 的 x 轴中线切分整个非 bottom 区域。
-        // 中线左边全部视为取消，右边全部视为编辑，不再要求命中按钮自身的贝塞尔绘制区域。
+        // 下弧外松手取消，仅上滑时按左右划分取消和编辑。
+        if bottomPanelView.lowerArcDepth > 0,
+           fingerLocation.y >= cachedBottomPanelFrame.minY + Self.bottomPanelTopRevealHeight {
+            return .cancel
+        }
         return fingerLocation.x < cachedBottomPanelFrame.midX ? .cancel : .edit
     }
 
@@ -615,7 +622,9 @@ final class AppAgentVoiceInputOverlayView: UIView {
 
         cachedGeometryBounds = bounds
         cachedGeometrySafeAreaInsets = safeAreaInsets
-        cachedBottomPanelFrame = makeBottomPanelFrame()
+        let panel = bottomPanelLayout()
+        cachedBottomPanelFrame = panel.frame
+        bottomPanelView.lowerArcDepth = panel.lowerArcDepth
         cachedActionZoneFrames = makeActionZoneFrames(bottomPanelFrame: cachedBottomPanelFrame)
         return true
     }
@@ -638,15 +647,24 @@ final class AppAgentVoiceInputOverlayView: UIView {
         return (cancel, edit)
     }
 
-    private func makeBottomPanelFrame() -> CGRect {
-        let barTop = inputBarTopY ?? (bounds.maxY - safeAreaInsets.bottom - AppAgentInputBarMetrics.barHeight)
+    private func bottomPanelLayout() -> (frame: CGRect, lowerArcDepth: CGFloat) {
+        let safeBottom = safeAreaInsets.bottom
+        let restingBottom = bounds.maxY - safeBottom
+        let barTop = inputBarFrame?.minY ?? (restingBottom - AppAgentInputBarMetrics.barHeight)
         let panelTop = AppAgentGeometry.clamp(barTop - Self.bottomPanelTopRevealHeight, bounds.minY, bounds.maxY)
-        return CGRect(
+        let distance = restingBottom - (inputBarFrame?.maxY ?? restingBottom)
+        let lift = distance > 0.5 ? distance : 0
+
+        // 两侧保留输入栏和安全区的完整高度。刚离底时将腾出的空间平分给下弧和弧下间隙。
+        let depth = min(AppAgentVoiceArcMetrics.lowerArcMaxDepth, lift / 2)
+        let panelBottom = bounds.maxY - lift + depth
+        let frame = CGRect(
             x: bounds.minX,
             y: panelTop,
             width: bounds.width,
-            height: bounds.maxY - panelTop
+            height: max(0, panelBottom - panelTop)
         )
+        return (frame, depth)
     }
 
     private func measuredTranscriptHeight(for width: CGFloat) -> CGFloat {

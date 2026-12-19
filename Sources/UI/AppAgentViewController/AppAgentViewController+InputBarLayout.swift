@@ -179,7 +179,7 @@ extension AppAgentViewController {
                 cancelQuickActionsPress()
             }
             inputBar.setInputBarFrame(targetFrame, animation: animation)
-            voiceInputOverlayView.inputBarTopY = voiceInputOverlayView.convert(targetFrame.origin, from: view).y
+            voiceInputOverlayView.inputBarFrame = voiceInputOverlayView.convert(targetFrame, from: view)
             if !voiceInputOverlayView.isHidden {
                 voiceInputOverlayView.layoutIfNeeded()
             }

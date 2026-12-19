@@ -28,6 +28,19 @@ final class AppAgentVoiceBottomPanelView: UIView {
     private var cachedPanelBounds: CGRect = .null
     private var cachedPanelPath: UIBezierPath?
 
+    var lowerArcDepth: CGFloat = 0 {
+        didSet {
+            guard lowerArcDepth != oldValue else {
+                return
+            }
+            invalidatePanelPathCache()
+            setNeedsLayout()
+            if !isPanelSelected {
+                updateAppearance(animated: false)
+            }
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         setup()
@@ -56,6 +69,7 @@ final class AppAgentVoiceBottomPanelView: UIView {
             height: 36
         )
         selectedBackgroundView.frame = bounds
+        selectedBackgroundView.panelPath = cachedPanelPath(for: bounds)
         normalPromptLabel.frame = promptFrame
         selectedPromptLabel.frame = promptFrame
     }
@@ -73,8 +87,10 @@ final class AppAgentVoiceBottomPanelView: UIView {
             return true
         }
 
-        // 手指判定：允许手指在底部面板弧线上方 8pt 内也算进入发送区域；
-        // 这里保留原始路径判断，再额外判断上扩区域，避免把面板底部 8pt 误排除。
+        // 贴底沿用上沿 8pt 容差，抬高时仅在可见双弧内发送。
+        guard lowerArcDepth == 0 else {
+            return false
+        }
         let topExpandedPoint = CGPoint(x: point.x, y: point.y + Self.topHitExpansion)
         return panelPath.contains(topExpandedPoint)
     }
@@ -91,8 +107,9 @@ final class AppAgentVoiceBottomPanelView: UIView {
     }
 
     private func updateAppearance(animated: Bool) {
+        // 抬高后固定双弧位置，避免滑出下沿时面板下移，手指重新落入发送区。
         let updates = {
-            self.transform = self.isPanelSelected
+            self.transform = self.isPanelSelected || self.lowerArcDepth > 0
                 ? .identity
                 : CGAffineTransform(translationX: 0, y: Self.normalVerticalOffset)
             self.selectedBackgroundView.alpha = self.isPanelSelected ? 1 : 0
@@ -132,7 +149,7 @@ final class AppAgentVoiceBottomPanelView: UIView {
 
         // draw(_:) 首次绘制或尺寸变化后生成路径并缓存；
         // point(inside:with:) 高频命中测试直接复用这条路径，避免拖拽过程中重复构造贝塞尔曲线。
-        let path = AppAgentVoiceBottomPanelPathFactory.makePanelPath(in: rect)
+        let path = AppAgentVoiceBottomPanelPathFactory.makePanelPath(in: rect, lowerArcDepth: lowerArcDepth)
         cachedPanelBounds = rect
         cachedPanelPath = path
         return path
@@ -142,8 +159,14 @@ final class AppAgentVoiceBottomPanelView: UIView {
 private final class AppAgentVoiceBottomPanelSelectionBackgroundView: UIView, AppAgentRuntimeOwned {
     private let startColor: UIColor
     private let endColor: UIColor
-    private var cachedPanelBounds: CGRect = .null
-    private var cachedPanelPath: UIBezierPath?
+
+    var panelPath: UIBezierPath? {
+        didSet {
+            if panelPath !== oldValue {
+                setNeedsDisplay()
+            }
+        }
+    }
 
     init(startColor: UIColor, endColor: UIColor) {
         self.startColor = startColor
@@ -159,13 +182,6 @@ private final class AppAgentVoiceBottomPanelSelectionBackgroundView: UIView, App
         setup()
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if cachedPanelBounds != bounds {
-            invalidatePanelPathCache()
-        }
-    }
-
     override func draw(_ rect: CGRect) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         drawSelectionGradient(in: bounds)
@@ -178,26 +194,10 @@ private final class AppAgentVoiceBottomPanelSelectionBackgroundView: UIView, App
         isUserInteractionEnabled = false
     }
 
-    private func invalidatePanelPathCache() {
-        cachedPanelBounds = .null
-        cachedPanelPath = nil
-        setNeedsDisplay()
-    }
-
-    private func cachedPanelPath(for rect: CGRect) -> UIBezierPath {
-        if cachedPanelBounds == rect, let cachedPanelPath {
-            return cachedPanelPath
-        }
-
-        let path = AppAgentVoiceBottomPanelPathFactory.makePanelPath(in: rect)
-        cachedPanelBounds = rect
-        cachedPanelPath = path
-        return path
-    }
-
     private func drawSelectionGradient(in rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        let path = cachedPanelPath(for: rect)
+        guard let context = UIGraphicsGetCurrentContext(), let path = panelPath else {
+            return
+        }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let colors = [startColor.cgColor, endColor.cgColor] as CFArray
         guard let gradient = CGGradient(
@@ -226,25 +226,14 @@ private final class AppAgentVoiceBottomPanelSelectionBackgroundView: UIView, App
 }
 
 private enum AppAgentVoiceBottomPanelPathFactory {
-    static func makePanelPath(in rect: CGRect) -> UIBezierPath {
-        // 绘制思路：底部面板是一个从屏幕底部向上露出的不透明区域。
-        // 顶部弧线用三点确定一个圆：左侧点、右侧点、中间最高点。
-        // 中间最高点贴住 bounds.minY，左右两侧点比最高点低 AppAgentVoiceArcMetrics.bottomArcSideYOffset。
-        // 未选中态不改贝塞尔曲线本身，而是用 transform 将整个面板向下移动 10pt。
+    static func makePanelPath(in rect: CGRect, lowerArcDepth: CGFloat) -> UIBezierPath {
         let arc = AppAgentVoiceArcMetrics.symmetricTopArc(
             minX: rect.minX,
             maxX: rect.maxX,
             apexY: rect.minY
         )
 
-        // 路径顺序：左下角 -> 左侧弧线起点 -> 圆弧到右侧起点 -> 右下角 -> 闭合。
-        // draw(_:) 和 point(inside:with:) 共用缓存路径，保证“显示出来的区域”和“发送判定区域”一致。
         let path = UIBezierPath()
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(
-            x: rect.minX,
-            y: rect.minY + AppAgentVoiceArcMetrics.bottomArcSideYOffset
-        ))
         path.addArc(
             withCenter: arc.center,
             radius: arc.radius,
@@ -252,7 +241,26 @@ private enum AppAgentVoiceBottomPanelPathFactory {
             endAngle: arc.endAngle,
             clockwise: true
         )
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+
+        if lowerArcDepth > 0 {
+            // 将同宽的顶弧旋转半圈，从右到左画出通栏下弧。
+            let lower = AppAgentVoiceArcMetrics.symmetricTopArc(
+                minX: rect.minX,
+                maxX: rect.maxX,
+                apexY: 0,
+                sideYOffset: lowerArcDepth
+            )
+            path.addArc(
+                withCenter: CGPoint(x: rect.midX, y: rect.maxY - lower.radius),
+                radius: lower.radius,
+                startAngle: lower.startAngle + .pi,
+                endAngle: lower.endAngle + .pi,
+                clockwise: true
+            )
+        } else {
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        }
         path.close()
         return path
     }
