@@ -443,6 +443,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 删除过时的隐藏插槽与面板指南测试。历史工作区恢复测试使用当前快照格式版本，保留损坏插槽、正常画布和只读访问的校验。（Codex）
+
 - 兼容网关把完整工具调用标为普通结束的情况。Chat Completions 和 Anthropic 分别处理结束原因，参数残缺或调用身份冲突时整轮报错，保留原有重试机制。（Codex）
 
 - 反射调用先检查整批 KVC 键，拦截绕过键名检查的选择子转发。Hook 修改参数时沿用相同限制。（Codex）
