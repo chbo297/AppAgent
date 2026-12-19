@@ -141,13 +141,11 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 
 ### Field（输入区域）
 
-`data-aa-field` 把子控件排成一行。首项可用真实的 `input` 或打开宿主搜索页的按钮，尾部操作用并列按钮。保留输入、选区和点击行为。无业务依赖，可放在独立顶栏或面板头部。默认使用玻璃，最小高度 52 px、圆角 12 px。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-tint`。完全自绘用 `data-aa-field="plain"`。多处使用半透明自绘背景时，已有的布局检查最多附一条玻璃建议，不阻止保存。
+`data-aa-field` 把子控件排成一行。首项可用真实的 `input` 或打开宿主搜索页的按钮，尾部操作用并列按钮。保留输入、选区和点击行为。无业务依赖，可放在独立顶栏或面板头部。默认使用玻璃，最小高度 52 px、圆角 12 px。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-tint`。完全自绘用 `data-aa-field="plain"`。自绘控件重复使用半透明背景或自行模糊时，现有验证最多附一条材质建议，不阻止保存。
 
 ### Bottom Sheet（底部滑动面板）
 
-面板默认在安全区内通栏，顶部圆角。头部包含 `data-aa-field`、文本输入框或 `data-appagent-glass` 时，背景从透明过渡到正文底色。普通标题、正文里的输入框和独立顶栏不触发渐隐。突出式自绘头部可指定 `data-appagent-sheet="fade"`，强制保留圆角用 `"rounded"`。渐变只作用于背景，默认长度跟随头部高度。
-
-`--aa-sheet-inset` 控制面板外距（默认 0），`--aa-header-inset` 控制头部相对面板的左右内距（默认各 8 px），均可设为 0。比如外距 16 px、内距 8 px 时，输入框距安全区边缘 24 px。头部展开时自动避让 Workspace 切换按钮。渐隐长度和底色用 `--aa-fade`、`--aa-sheet-color`，圆角用 CSS `border-radius`。
+默认在安全区内通栏，顶部圆角。直接把输入栏、文本输入框或玻璃标题放入 `summary` 时，背景沿头部高度渐隐，面板上方两角归零，控件圆角不变。明确写在元素行内的 `!important` 仍可覆盖主题和组件。普通标题、独立顶栏和正文表单不触发渐隐。自绘头部用 `data-appagent-sheet="fade"` 指定渐隐，`"rounded"` 把头部放在通栏圆角面板内。
 
 ```html
 <details data-appagent-sheet>
@@ -156,7 +154,23 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 </details>
 ```
 
-`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。面板背景延伸至底边，内容为同级的全页导航预留空间。自动布局时按安全区、底栏和展开输入栏的最大占位避让。没有常驻底栏时，正文可以滑过底部安全区，末尾默认留出安全距离。用 `--aa-footer-inset` 调整两侧缩进。
+悬浮面板只需指定 `"floating"`。四角圆角，左右和底部各留 8 px，底距计入安全区避让。头部内收 16 px，输入栏默认是 44 px 的胶囊。输入栏后可直接放一个按钮，自动并排。任意复杂头部用自己的容器布局。
+
+```html
+<details data-appagent-sheet="floating">
+  <summary>
+    <div data-aa-field><input placeholder="搜索"></div>
+    <button data-appagent-glass aria-label="账户"><aa-icon name="person"></aa-icon></button>
+  </summary>
+  <div>…</div>
+</details>
+```
+
+原生插槽中，玻璃面板或玻璃容器内的输入栏和玻璃按钮默认共享底层材质，使用浅色填充，保留网页点击、编辑和拖动。内层用 `--aa-fill`、`--aa-inset-shadow` 调整填充和边缘，显式需要独立原生材质时可指定 `data-aa-material="glass"`。渐隐背景上方的输入栏默认独立使用玻璃。
+
+按需修改 `--aa-sheet-inset`（左右外距）、`--aa-sheet-bottom`（底距）、`--aa-header-inset`（头部内距）和 `--aa-header-gap`（相邻控件间距），均可设为 0。通栏默认外距为 0，头部内距和相邻间距为 8 px。圆角用 CSS `border-radius`，渐隐长度和底色用 `--aa-fade`、`--aa-sheet-color`。展开时头部自动避让 Workspace 切换按钮。
+
+`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。通栏面板背景默认延伸至底边，内容为同级的全页导航预留空间。自动布局时按安全区、底栏和展开输入栏的最大占位避让。没有常驻底栏时，正文可以滑过底部安全区，末尾默认留出安全距离。用 `--aa-footer-inset` 调整两侧缩进。
 
 有底栏时收起仅折叠正文，保留底栏与头部。此时 HTML 的 `details.open` 保持为真，逻辑状态见 `summary[aria-expanded]` 或面板换档事件。高度、布局和交互选项见 `workspace read guide=h5.sheet`。
 
@@ -216,7 +230,7 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 
 ### 插槽和避让
 
-预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。默认面板悬浮并避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>骑行路线</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
+预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。非视口模式的面板默认避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>骑行路线</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
 
 宿主可通过 `workspacePNG(named:)` 提供命名的运行时图片，在插槽或宿主说明里声明可用名称。页面在 `img` 上使用 `app-host-image://asset/<name>`，加载失败时显示页面的占位图。预览和已保存页面按当前账号解析，图片读取独立于页面按钮的调用通道。
 

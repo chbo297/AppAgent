@@ -523,6 +523,104 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
+        run("sheet/floating fits glass controls, safe area and reported detents with one backdrop") {
+            let browser = try H5Browser(content: page("""
+                <button id="tool" data-aa-above>Tool</button>
+                <details id="panel" data-appagent-sheet="floating">
+                  <summary><div data-aa-field id="field"><input id="query"></div><button id="user" data-appagent-glass>Me</button></summary>
+                  <div id="rows"><div style="height:1200px">Body</div></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.rect = node => node.getBoundingClientRect();
+                panel.addEventListener("appagent:sheetchange", e => window.positionInfo=e.detail);
+                window.layoutSheet = () => window.__appAgentWorkspaceLayout({
+                    epoch:7,active:true,width:400,height:800,hasSlot:true,
+                    insets:{
+                        left:0,right:0,top:40,bottom:34
+                    }
+                });
+                layoutSheet();
+                null
+                """)
+            try browser.waitForJS("rect(panel).top===403 && rect(panel).bottom===792 && rect(panel).left===8")
+            try browser.waitForJS("rect(field).left===24 && rect(user).right===376 && rect(user).left-rect(field).right===8")
+            try browser.assertJS("""
+                rect(field).height===44 && rect(user).height===44 && rect(field).top===rect(user).top &&
+                getComputedStyle(panel).borderBottomLeftRadius==="36px" && !panel.hasAttribute("data-aa-fading") &&
+                getComputedStyle(field).backgroundColor!=="rgba(0, 0, 0, 0)" && rect(rows).bottom===792
+                """)
+            try browser.wait("one shared backdrop") {
+                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 1
+            }
+            _ = try browser.evaluate("user.dataset.aaMaterial='glass';query.focus();null")
+            try browser.wait("independent glass opt-in") {
+                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 2
+            }
+            try browser.assertJS("document.activeElement===query && appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("rect(panel).top===positionInfo.collapsedTop && rect(panel).top===positionInfo.top && rect(user).bottom<=766")
+            try browser.waitForJS("rect(tool).bottom===rect(panel).top-12")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            try browser.waitForJS("rect(panel).top===40 && rect(panel).bottom===792 && !panel.getAnimations().length")
+            _ = try browser.evaluate("""
+                panel.style.setProperty("--aa-sheet-bottom","0px");
+                panel.style.setProperty("--aa-sheet-inset","16px");
+                panel.style.setProperty("--aa-header-inset","6px");
+                layoutSheet();
+                null
+                """)
+            try browser.waitForJS("rect(panel).bottom===800 && rect(panel).top===40 && rect(panel).left===16 && rect(field).left===22")
+        }
+
+        run("sheet/fading top rejects theme corners and preserves the header and bottom corners") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                #panel {
+                    border-radius:30px!important;
+                }
+                </style>
+                <details id="panel" data-appagent-sheet>
+                  <summary><div data-aa-field id="field" style="border-radius:21px">Find</div></summary>
+                  <div>Body</div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("getComputedStyle(panel).backgroundImage.includes('gradient')")
+            try browser.assertJS("""
+                getComputedStyle(panel).borderTopLeftRadius==='0px' && getComputedStyle(panel).borderTopRightRadius==='0px' &&
+                getComputedStyle(panel).borderBottomLeftRadius==='30px' && getComputedStyle(field).borderRadius==='21px'
+                """)
+            _ = try browser.evaluate("panel.style.setProperty('border-radius','18px','important');null")
+            try browser.assertJS("getComputedStyle(panel).borderTopLeftRadius==='18px'")
+            _ = try browser.evaluate("panel.style.removeProperty('border-radius');null")
+            _ = try browser.evaluate("panel.dataset.appagentSheet='rounded';null")
+            try browser.waitForJS("getComputedStyle(panel).borderTopLeftRadius==='30px' && getComputedStyle(panel).backgroundImage==='none'")
+        }
+
+        run("verify/material hint survives interaction steps and respects opaque custom panels") {
+            let html = """
+                <details data-appagent-sheet data-appagent-sheet-material="plain" style="backdrop-filter:blur(24px)">
+                  <summary>Title</summary><div>Body</div>
+                </details>
+                """
+            let steps: [[String: Any]] = [
+                ["action":"assert","target":"summary","property":"visible","equals":true]
+            ]
+            let report = try verify(html, steps: steps, slot: true, viewport: true)
+            try require(report.objectValue?["passed"] == .bool(true) &&
+                        report.objectValue?["componentHints"]?.arrayValue?.count == 1, "\(report)")
+            let solid = try verify(html.replacingOccurrences(of:"blur(24px)",with:"none"), steps:steps,slot:true,viewport:true)
+            try require(solid.objectValue?["componentHints"] == nil, "\(solid)")
+        }
+
         run("sheet/only embedded headers fade automatically and both side gaps can be zero") {
             let browser = try H5Browser(content: page("""
                 <input type="search" id="outside">

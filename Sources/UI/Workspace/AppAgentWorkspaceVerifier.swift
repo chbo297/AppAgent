@@ -427,19 +427,27 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 warnings.add("Bar above panel did not follow. Put attached controls in summary or use data-aa-above.");
             }
         }
-        function inspectControls() {
-            // One opt-in hint for repeated translucent imitations. A deliberate solid skin stays silent.
-            if (layout.hasSlot && !steps.length) {
-                let count = 0;
-                for (const surface of document.querySelectorAll('[data-aa-floating="plain"],[data-aa-field="plain"],body > aa-tabbar[material="plain"]:not([variant="inline"],[variant="full"])')) {
-                    const style = getComputedStyle(surface);
-                    const alpha = style.backgroundColor.startsWith("rgba(") ? parseFloat(style.backgroundColor.split(",").pop()) : 1;
-                    if (surface.offsetWidth && style.visibility === "visible" && alpha > 0 && alpha < 1 && ++count === 2) {
-                        componentHints.add("For glass, omit plain and CSS borders/dividers. Tint with --aa-tint. Keep plain for custom artwork.");
-                        break;
-                    }
+        // Inspect the final layout once, including verification runs with interaction steps.
+        function materialHint() {
+            if (!layout.hasSlot) {
+                return;
+            }
+            const plain = '[data-aa-floating="plain"],[data-aa-field="plain"],details[data-appagent-sheet-material="plain"],body > aa-tabbar[material="plain"]:not([variant="inline"],[variant="full"])';
+            let count = 0;
+            for (const surface of document.querySelectorAll(plain)) {
+                const style = getComputedStyle(surface);
+                if (!surface.offsetWidth || style.visibility === "hidden") {
+                    continue;
+                }
+                const blur = style.backdropFilter || style.webkitBackdropFilter;
+                const color = style.backgroundColor;
+                const alpha = color.startsWith("rgba(") ? parseFloat(color.split(",").pop()) : 1;
+                if (blur?.includes("blur(") || (alpha > 0 && alpha < 1 && ++count === 2)) {
+                    return "For native glass, omit plain and CSS blur. Use --aa-tint for color.";
                 }
             }
+        }
+        function inspectControls() {
             const sheet = document.querySelector("details[data-appagent-sheet]");
             const edge = sheet?.getBoundingClientRect().top;
             const groups = new Set();
@@ -642,8 +650,13 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         if (!steps.length) {
             inspectPanelMotion();
         }
-        if (componentHints.size && !steps.length) {
-            report.componentHints = Array.from(componentHints);
+        const hint = materialHint();
+        const tips = steps.length ? [] : Array.from(componentHints);
+        if (hint) {
+            tips.push(hint);
+        }
+        if (tips.length) {
+            report.componentHints = tips;
         }
         if (warnings.size) {
             report.layoutWarnings = Array.from(warnings).slice(0,6);

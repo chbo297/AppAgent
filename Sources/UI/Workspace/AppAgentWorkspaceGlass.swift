@@ -3,7 +3,12 @@ enum AppAgentWorkspaceGlassBridge {
     static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-aa-fading])"#
     static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
     static let field = #"[data-aa-field]:not([data-aa-field="plain"])"#
-    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector + "," + floatingTabs + "," + field
+
+    // Use one backdrop for a glass group. Inset controls stay in the DOM for editing and dragging.
+    private static let controls = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + field
+    private static let inside = ":is(" + sheetSelector + #",[data-appagent-glass]) *:not([data-aa-material="glass"])"#
+    static let inset = ":is(" + controls + "):is(" + inside + ")"
+    static let selector = ":is(" + controls + "):not(" + inside + ")," + sheetSelector + "," + floatingTabs
 
     static let script = #"""
         const glassLayout = (() => {

@@ -13,6 +13,15 @@ public enum AppAgentWorkspaceSheet {
                 box-shadow: var(--aa-glass-shadow,none) !important;
             }
         }
+        \(AppAgentWorkspaceGlassBridge.inset) {
+            background:var(--aa-fill,rgba(255,255,255,.52));
+            box-shadow:var(--aa-inset-shadow,inset 0 0 0 1px rgba(0,0,0,.10));
+        }
+        @media (prefers-color-scheme: dark) {
+            \(AppAgentWorkspaceGlassBridge.inset) {
+                background:var(--aa-fill,rgba(255,255,255,.14));
+            }
+        }
         """
 
     /// 放在页面自有样式之前，以便业务页面覆盖。
@@ -44,7 +53,8 @@ public enum AppAgentWorkspaceSheet {
             padding-left: var(--appagent-toggle-clearance-left, 0px);
         }
         details[data-appagent-sheet] {
-            --aa-edge: max(0px,var(--aa-sheet-inset,0px));
+            --aa-edge: max(0px,var(--aa-sheet-inset,var(--aa-default-edge,0px)));
+            --aa-floor: max(0px,var(--aa-sheet-bottom,var(--aa-default-edge,0px)));
             --sheet-bottom: max(var(--appagent-safe-bottom), var(--appagent-input-clearance, 0px));
             --sheet-limit: var(--appagent-sheet-max-height, 60vh);
             --sheet-height: min(var(--sheet-limit),
@@ -69,11 +79,21 @@ public enum AppAgentWorkspaceSheet {
             border-end-start-radius: 0;
             border-end-end-radius: 0;
         }
+        :where(details[data-appagent-sheet="floating"]) {
+            --aa-default-edge:8px;
+            --aa-default-header:16px;
+            border-radius:36px;
+        }
         /* Fade the backing only. The header, its material and its hit area stay intact. */
         :where(details[data-appagent-sheet][data-aa-fading]) {
             background:linear-gradient(transparent,var(--aa-sheet-color,Canvas) var(--aa-fade,var(--appagent-measured-summary,64px)));
-            border-radius:0;
             box-shadow:none;
+        }
+        @layer appagent-material {
+            details[data-appagent-sheet][data-aa-fading] {
+                border-top-left-radius:0 !important;
+                border-top-right-radius:0 !important;
+            }
         }
         details[data-appagent-sheet]:not([open]) {
             height: auto;
@@ -87,12 +107,12 @@ public enum AppAgentWorkspaceSheet {
             min-height: 0;
         }
         details[data-appagent-sheet][data-appagent-sheet-layout="viewport"] {
-            bottom: 0;
+            bottom: var(--aa-floor);
             box-sizing: border-box;
-            --sheet-obstruction: max(var(--appagent-input-clearance, 0px), var(--aa-page-bottom, 0px));
-            --sheet-inner-bottom: max(var(--appagent-safe-bottom), var(--sheet-obstruction));
+            --sheet-obstruction: max(0px, calc(max(var(--appagent-input-clearance, 0px), var(--aa-page-bottom, 0px)) - var(--aa-floor)));
+            --sheet-inner-bottom: max(calc(var(--appagent-safe-bottom) - var(--aa-floor)), var(--sheet-obstruction));
             --sheet-available: max(0px, calc(var(--appagent-sheet-viewport-height, 100vh)
-                - var(--appagent-safe-top) - var(--sheet-inner-bottom)));
+                - var(--appagent-safe-top) - var(--aa-floor) - var(--sheet-inner-bottom)));
             --sheet-summary: var(--appagent-measured-summary, var(--appagent-sheet-summary-height, 48px));
             --sheet-body: var(--sheet-available);
             --sheet-height: calc(max(var(--sheet-summary), var(--sheet-body)) + var(--sheet-inner-bottom));
@@ -106,7 +126,7 @@ public enum AppAgentWorkspaceSheet {
             box-sizing: border-box;
             display: block;
             min-height: var(--appagent-sheet-summary-height, 48px);
-            padding:var(--aa-header-inset,8px);
+            padding:var(--aa-header-inset,var(--aa-default-header,8px));
             padding-block:6px;
             user-select: none;
             -webkit-user-select: none;
@@ -115,6 +135,29 @@ public enum AppAgentWorkspaceSheet {
         }
         details[data-appagent-sheet][data-aa-fading] > summary {
             padding-block:0 12px;
+        }
+        /* A direct accessory shares the row. Arbitrary wrapped headers keep their own layout. */
+        details[data-appagent-sheet] > summary:where(:has(> [data-aa-field] + button)) {
+            display:grid;
+            grid-template-columns:minmax(0,1fr) auto;
+            align-items:center;
+            column-gap:var(--aa-header-gap,8px);
+        }
+        :where(details[data-appagent-sheet] > summary > [data-aa-field] + button[data-appagent-glass]) {
+            width:var(--aa-height,var(--aa-field-height,52px));
+            height:var(--aa-height,var(--aa-field-height,52px));
+            padding:4px;
+        }
+        :where(details[data-appagent-sheet] > summary > [data-aa-field] + button[data-appagent-glass] > img) {
+            display:block;
+            width:100%;
+            height:100%;
+            object-fit:cover;
+            border-radius:inherit;
+        }
+        :where(details[data-appagent-sheet="floating"] > summary) {
+            --aa-field-height:44px;
+            --aa-field-radius:999px;
         }
         details[data-appagent-sheet-layout="viewport"] > summary {
             margin-left:var(--aa-header-clearance,0px);
@@ -192,10 +235,10 @@ public enum AppAgentWorkspaceSheet {
             align-items:center;
             box-sizing:border-box;
             min-width:0;
-            min-height:var(--aa-height,52px);
+            min-height:var(--aa-height,var(--aa-field-height,52px));
             padding:0 6px;
             gap:var(--aa-gap,0px);
-            border-radius:var(--aa-radius,12px);
+            border-radius:var(--aa-radius,var(--aa-field-radius,12px));
             color:CanvasText;
             background:Canvas;
             --aa-default-icon-size:22px;
@@ -250,6 +293,7 @@ public enum AppAgentWorkspaceSheet {
         details[data-appagent-sheet]:where(:not([data-aa-fading])) > summary::before {
             content: "";
             display: block;
+            grid-column:1 / -1;
             width: 32px;
             height: 4px;
             margin: 0 auto 4px;
@@ -384,7 +428,9 @@ public enum AppAgentWorkspaceSheet {
             function measureStops(sheet, reserved) {
                 sheet.style.setProperty("--aa-page-bottom", reserved + "px");
                 const style = getComputedStyle(sheet);
-                const bottom = Math.max(reserved, parseFloat(style.getPropertyValue("--appagent-safe-bottom")) || 0,
+                // The gap already clears part of the safe area, input or page bar.
+                const gap = Math.max(0, parseFloat(style.bottom) || 0);
+                const bottom = Math.max(gap, reserved, parseFloat(style.getPropertyValue("--appagent-safe-bottom")) || 0,
                     parseFloat(style.getPropertyValue("--appagent-input-clearance")) || 0);
                 const available = Math.max(0, sheetLayout.height - (sheetLayout.insets?.top || 0) - bottom);
                 const header = sheet.firstElementChild.offsetHeight;
@@ -422,7 +468,7 @@ public enum AppAgentWorkspaceSheet {
                         const detent = body >= available ? "full" : body <= summary ? "collapsed"
                             : body === available / 2 ? "half" : "custom";
                         stops.set(body, {
-                            value, body, detent, height: body + bottom
+                            value, body, detent, gap, height: body + bottom - gap
                         });
                     }
                 }
@@ -467,12 +513,12 @@ public enum AppAgentWorkspaceSheet {
                         stops, index
                     } = sheetStops.get(sheet);
                     const {
-                        value, height, detent
+                        value, height, detent, gap
                     } = stops[index];
                     position = {
                         index, snap: value, height, detent,
-                        top: Math.max(0, sheetLayout.height - height),
-                        collapsedTop: Math.max(0, sheetLayout.height - stops[0].height)
+                        top: Math.max(0, sheetLayout.height - gap - height),
+                        collapsedTop: Math.max(0, sheetLayout.height - gap - stops[0].height)
                     };
                 }
                 const signature = JSON.stringify([sheetLayout.epoch, sheetLayout.binding, position]);
@@ -500,7 +546,7 @@ public enum AppAgentWorkspaceSheet {
                     const reserved = measurePageBottom();
                     let sheet = document.querySelector(viewportSelector);
                     if (!sheet) {
-                        sheet = document.querySelector(sheetSelector + ":is([data-appagent-snaps],[data-appagent-initial]):not([data-appagent-sheet-layout])")
+                        sheet = document.querySelector(sheetSelector + ':is([data-appagent-snaps],[data-appagent-initial],[data-appagent-sheet="floating"]):not([data-appagent-sheet-layout])')
                             || (sheetLayout.prefersViewportSheet || !sheetLayout.hasSlot ? document.querySelector(sheetSelector) : null);
                         if (sheet?.hasAttribute("data-appagent-sheet-layout")) {
                             sheet = null;
@@ -642,7 +688,8 @@ public enum AppAgentWorkspaceSheet {
                 const embedded = summary.querySelector(
                     "[data-aa-field],:scope > [data-appagent-glass]:not(button),input:not([type]),input[type=text],input[type=search]"
                 );
-                sheet.toggleAttribute("data-aa-fading", style === "fade" || (style !== "rounded" && !!embedded));
+                const inside = style === "floating" || style === "rounded";
+                sheet.toggleAttribute("data-aa-fading", style === "fade" || (!inside && !!embedded));
             }
             function enableSheetSwipe(sheet) {
                 const summary = sheet && sheet.firstElementChild;

@@ -15,13 +15,15 @@ extension AppAgentWorkspaceTool {
     static let h5Guides: [String: String] = {
         let components = [
             Topic("sheet", "Bottom Sheet", """
-                Drag with continuous scrolling. Fields in summary auto-fade the backing. Page tabs outside.
+                Drag with continuous scrolling. A field fades the top. Use "floating" for inset glass. Page tabs outside.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
                 Summary stays when collapsed. Put attached fields, titles or filters here.
-                Full width, rounded top. A field or glass in summary fades the backing.
-                Force data-appagent-sheet="fade" or "rounded". Set --aa-sheet-inset (0) for side gaps,
-                --aa-header-inset (8px) for inner padding, --aa-fade for length, --aa-sheet-color for fill.
+                Full width. A field or glass header fades the top. Use "fade" or "rounded" (field inside).
+                data-appagent-sheet="floating" gives an inset glass panel with controls inside:
+                <summary><div data-aa-field>…</div><button data-appagent-glass>…</button></summary>
+                Optional --aa-sheet-inset, --aa-sheet-bottom, --aa-header-inset, --aa-header-gap,
+                border-radius, --aa-fade (length), --aa-sheet-color (fade fill).
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
                 Put page navigation (h5.tabbar) beside the sheet. No manual heights or drag handlers.
                 Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
@@ -52,7 +54,7 @@ extension AppAgentWorkspaceTool {
             Topic("field", "Search / Input Bar", """
                 Glass <div data-aa-field>…</div> wraps an input or search button plus actions.
                 """, detail: """
-                Add trailing buttons as siblings. Use alone or in summary. Defaults to glass.
+                Add trailing buttons as siblings. Use alone or in summary. Glass adapts to its container.
                 Style with --aa-height (52px), --aa-radius, --aa-tint, --aa-gap or data-aa-field="plain".
                 """),
             Topic("glass", "Glass", """
@@ -60,6 +62,7 @@ extension AppAgentWorkspaceTool {
                 """, detail: """
                 Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
                 group alone, with ordinary button or aa-tab children and their own click handlers.
+                Inside glass, controls share its backdrop. Set --aa-fill or force data-aa-material="glass".
                 Native glass owns fill, blur and edges. For custom material omit the glass marker.
                 iOS 26 Liquid Glass supports press feedback on compact controls (short side up to 100 pt,
                 up to 8 buttons). Panels keep web gestures. Older systems use blur. Without a native slot
