@@ -42,15 +42,29 @@ protocol OwnedSessionArchiveStorage: SessionStorage {
 /// Uses AIAgentMessage directly (which is Codable) for full-fidelity round-trip persistence
 /// including tool calls and tool results.
 public struct SessionSnapshot: Sendable, Codable {
-    /// Increment when a new writer adds data an older reader must preserve on disk.
+    /// 兼容扩展沿用原版本。只有新旧读写无法安全往返时才递增。
     public static let currentFormatVersion = 2
 
-    /// Missing or invalid versions decode as -1 and prevent writes.
-    public let formatVersion: Int
-    /// A readable projection of an unsupported or partially decoded snapshot.
-    public internal(set) var isHistoryReadOnly = false
-    /// The saved format and conversation are understood. Only workspace data needed recovery.
-    private(set) var allowsWorkspacePreview = false
+    /// 缺失或无效的版本为 nil。
+    public let formatVersion: Int?
+
+    /// 读取时确定，不写入会话文件。
+    public enum RecoveryState: Sendable, Equatable {
+        case complete
+        case partialWorkspace
+        case chatOnly
+
+        var isReadOnly: Bool {
+            self != .complete
+        }
+    }
+
+    public let recoveryState: RecoveryState
+
+    public var isHistoryReadOnly: Bool {
+        recoveryState.isReadOnly
+    }
+
     public let id: String
     public let title: String
     public let createdAt: Date
@@ -85,8 +99,10 @@ public struct SessionSnapshot: Sendable, Codable {
                 archivedAt: Date? = nil, ownerAgentID: String? = nil,
                 permissionGrants: [String]? = nil,
                 chatPanel: SessionChatPanel? = nil,
-                workspace: SessionWorkspace? = nil, selectedWorkspaceRunID: UUID? = nil) {
+                workspace: SessionWorkspace? = nil, selectedWorkspaceRunID: UUID? = nil,
+                recoveryState: RecoveryState = .complete) {
         self.formatVersion = Self.currentFormatVersion
+        self.recoveryState = recoveryState
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -106,7 +122,11 @@ public struct SessionSnapshot: Sendable, Codable {
     /// 可选的补充数据解码失败时保留聊天。无法读取已写入的执行策略时按只读恢复。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.formatVersion = (try? container.decode(Int.self, forKey: .formatVersion)) ?? -1
+        if let version = try? container.decode(Int.self, forKey: .formatVersion), version >= 0 {
+            self.formatVersion = version
+        } else {
+            self.formatVersion = nil
+        }
         self.id = try container.decode(String.self, forKey: .id)
         self.title = try container.decode(String.self, forKey: .title)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -135,6 +155,12 @@ public struct SessionSnapshot: Sendable, Codable {
         self.selectedWorkspaceRunID = try? container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceRunID)
         let decodedWorkspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
         self.workspace = decodedWorkspace
+
+        if unreadableHistory {
+            recoveryState = .chatOnly
+            return
+        }
+
         func lostWorkspaceData(_ workspace: SessionWorkspace) -> Bool {
             workspace.recoveredSlots || SessionWorkspaceLimits.violation(in: workspace) != nil
         }
@@ -143,9 +169,7 @@ public struct SessionSnapshot: Sendable, Codable {
         let unreadableSnapshot = decodedRecords?.contains { entry in
             entry.value?.workspaceSnapshot.map(lostWorkspaceData) ?? false
         } ?? false
-        let recoveredWorkspace = unreadableWorkspace || unreadableSnapshot
-        self.isHistoryReadOnly = unreadableHistory || recoveredWorkspace
-        self.allowsWorkspacePreview = !unreadableHistory && recoveredWorkspace
+        recoveryState = unreadableWorkspace || unreadableSnapshot ? .partialWorkspace : .complete
     }
 
     func withArchivedAt(_ date: Date?) -> SessionSnapshot {
@@ -291,7 +315,7 @@ public actor FileSessionStorage: SessionStorage, DurableChatFilePurgeStorage, Ow
     }
 
     private func write(_ session: SessionSnapshot, to url: URL) throws {
-        guard !session.isHistoryReadOnly, session.formatVersion == SessionSnapshot.currentFormatVersion else {
+        guard !session.isHistoryReadOnly else {
             throw SessionLifecycleError.historyReadOnly
         }
         if exists(url) {

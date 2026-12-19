@@ -55,12 +55,42 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(HostContextPayload.self, from: payload))
     }
 
+    private static let savedPage = """
+    ,"workspace":{"isShown":true,"title":"Saved page","h5":{
+        "isShown":true,"files":{
+            "index.html":"Keep page"
+        },"state":{
+        }
+    },"slots":{
+    }}
+    """
+
+    func testCompatibleSnapshotWithoutTogglePositionRemainsWritable() async throws {
+        try await withHistoryFile(messages: "", extra: Self.savedPage) { owner, session, storage, _ in
+            XCTAssertEqual(session.recoveryState, .complete)
+            XCTAssertNil(session.workspace.togglePosition)
+            let position = SessionWorkspace.TogglePosition(edge: .right, fraction: 0.3)
+            try session.updateWorkspace {
+                $0.togglePosition = position
+            }
+            try await owner.sessionManager.saveSession(session)
+            let saved = try await storage.load(id: session.id)
+            XCTAssertEqual(saved?.formatVersion, SessionSnapshot.currentFormatVersion)
+            XCTAssertEqual(saved?.recoveryState, .complete)
+            XCTAssertEqual(saved?.workspace?.togglePosition, position)
+            XCTAssertEqual(saved?.workspace?.h5.files["index.html"], "Keep page")
+        }
+    }
+
     func testUnsupportedVersionsBlockOverwritingEvenFromFreshSnapshot() async throws {
         for version in [nil, 0, 1, SessionSnapshot.currentFormatVersion + 1] {
-            try await withHistoryFile(messages: "", extra: "", version: version) { owner, session, storage, file in
+            try await withHistoryFile(messages: "", extra: Self.savedPage, version: version) { owner, session, storage, file in
                 XCTAssertTrue(session.isHistoryReadOnly)
                 let loaded = try await storage.load(id: session.id)
-                XCTAssertEqual(loaded?.formatVersion, version ?? -1)
+                let snapshot = try XCTUnwrap(loaded)
+                XCTAssertEqual(snapshot.formatVersion, version)
+                XCTAssertEqual(session.recoveryState, .chatOnly)
+                XCTAssertFalse(session.workspace.hasContent)
                 try await owner.sessionManager.saveAll()
                 try await Self.assertOriginalProtected(storage, session: session, at: file)
             }
@@ -68,11 +98,13 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
     }
 
     func testMalformedVersionIsReadOnly() async throws {
-        try await withHistoryFile(messages: "", extra: #","formatVersion":"1""#, version: nil) { _, session, storage, file in
-            let loaded = try await storage.load(id: session.id)
-            XCTAssertEqual(loaded?.formatVersion, -1)
-            XCTAssertTrue(session.isHistoryReadOnly)
-            try await Self.assertOriginalProtected(storage, session: session, at: file)
+        for field in [#","formatVersion":"1""#, #","formatVersion":-1"#] {
+            try await withHistoryFile(messages: "", extra: field, version: nil) { _, session, storage, file in
+                let loaded = try await storage.load(id: session.id)
+                XCTAssertNil(try XCTUnwrap(loaded).formatVersion)
+                XCTAssertTrue(session.isHistoryReadOnly)
+                try await Self.assertOriginalProtected(storage, session: session, at: file)
+            }
         }
     }
 
@@ -97,6 +129,8 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         """
         try await withHistoryFile(messages: "", extra: ",\"workspace\":\(workspace)") { owner, session, storage, file in
             XCTAssertTrue(session.isHistoryReadOnly)
+            XCTAssertEqual(session.recoveryState, .partialWorkspace)
+            XCTAssertEqual(session.toSnapshot().recoveryState, .partialWorkspace)
             XCTAssertEqual(session.workspace.h5.files["index.html"], "<p>Keep H5</p>")
             XCTAssertEqual(session.workspace.h5.state["tab"], "details")
             XCTAssertEqual(session.workspace.shownSlot, "good")
@@ -201,7 +235,9 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         try await agent.restoreAll()
         let session = try XCTUnwrap(agent.session(id: "history"))
         try await verify(agent, session, storage, path)
-        XCTAssertEqual(try Data(contentsOf: path), data)
+        if session.isHistoryReadOnly {
+            XCTAssertEqual(try Data(contentsOf: path), data)
+        }
     }
 
     private static func assertOriginalProtected(

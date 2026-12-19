@@ -501,27 +501,20 @@ public final class AISessionManager: @unchecked Sendable {
             )
         }
         #endif
-        let showWorkspace = !snapshot.isHistoryReadOnly || snapshot.allowsWorkspacePreview
-        var workspace = showWorkspace ? (snapshot.workspace ?? SessionWorkspace()) : SessionWorkspace()
+        var workspace = snapshot.workspace ?? SessionWorkspace()
         if let violation = SessionWorkspaceLimits.violation(in: workspace) {
             Logger.warning("AISessionManager", "Rejected restored workspace: session=\(snapshot.id), reason=\(violation); chat retained")
             workspace = SessionWorkspace()
-        }
-        var records = snapshot.turnRecords ?? []
-        if !showWorkspace {
-            for index in records.indices {
-                records[index].workspaceSnapshot = nil
-            }
         }
         let session = AISession(
             id: snapshot.id, title: snapshot.title, agentMask: mask, installedTools: installedTools,
             messages: snapshot.messages, model: resolved,
             createdAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
-            turnRecords: records, metadata: snapshot.metadata,
+            turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),
             chatPanel: snapshot.chatPanel ?? .half,
-            workspace: workspace, selectedWorkspaceRunID: showWorkspace ? snapshot.selectedWorkspaceRunID : nil,
-            isHistoryReadOnly: snapshot.isHistoryReadOnly
+            workspace: workspace, selectedWorkspaceRunID: snapshot.selectedWorkspaceRunID,
+            recoveryState: snapshot.recoveryState
         )
         // 进程死过一次：标「上次中断」，不自动重放有副作用的工具。
         session.markUnfinishedTurnsAsInterrupted()

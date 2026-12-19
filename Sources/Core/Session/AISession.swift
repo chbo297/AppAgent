@@ -27,8 +27,11 @@ public final class AISession: @unchecked Sendable {
     public let createdAt: Date
     let lifecycle = SessionLifecycleState()
     public let metadata: [String: String]?
-    /// This session exposes readable history from an unsupported or damaged snapshot.
-    public let isHistoryReadOnly: Bool
+    public let recoveryState: SessionSnapshot.RecoveryState
+
+    public var isHistoryReadOnly: Bool {
+        recoveryState.isReadOnly
+    }
 
     // MARK: - Thread-Safe Properties (backed by property wrappers)
 
@@ -310,11 +313,11 @@ public final class AISession: @unchecked Sendable {
          permissionGrants: Set<String> = [],
          chatPanel: SessionChatPanel = .half,
          workspace: SessionWorkspace = SessionWorkspace(), selectedWorkspaceRunID: UUID? = nil,
-         isHistoryReadOnly: Bool = false) {
+         recoveryState: SessionSnapshot.RecoveryState = .complete) {
         self.id = id
         self.createdAt = createdAt
         self.metadata = metadata
-        self.isHistoryReadOnly = isHistoryReadOnly
+        self.recoveryState = recoveryState
         self._updatedAt = TrackedLocked(wrappedValue: updatedAt ?? createdAt, isEqual: ==)
         self._title = TrackedLocked(wrappedValue: title, isEqual: ==)
         self._messages = TrackedLocked(wrappedValue: messages)
@@ -328,11 +331,11 @@ public final class AISession: @unchecked Sendable {
                                                        turnRecords.map(\.turnID).max() ?? 0))
         var records: [Int: AIAgentTurnRecord] = [:]
         for var record in turnRecords {
-            if isHistoryReadOnly {
+            if recoveryState.isReadOnly {
                 record.chatAction = nil
             }
             if let snapshot = record.workspaceSnapshot,
-               record.outcome != .answered || record.runID == nil || !snapshot.hasContent
+               recoveryState == .chatOnly || record.outcome != .answered || record.runID == nil || !snapshot.hasContent
                 || SessionWorkspaceLimits.violation(in: snapshot) != nil {
                 record.workspaceSnapshot = nil
             }
@@ -346,7 +349,7 @@ public final class AISession: @unchecked Sendable {
                 record.runID == runID
             }
         }
-        var restoredWorkspace = workspace
+        var restoredWorkspace = recoveryState == .chatOnly ? SessionWorkspace() : workspace
         if let selectedRecord, !selectedRecord.isFinished {
             restoredWorkspace.isShown = false
         }
@@ -1052,7 +1055,7 @@ public final class AISession: @unchecked Sendable {
         }
         // On interruption restore the last valid selection, never publish a partial preview.
         let previous = selectedWorkspaceRunID == workspaceDraft?.runID ? workspaceDraft?.previous : nil
-        var snapshot = SessionSnapshot(
+        return SessionSnapshot(
             id: id,
             title: title,
             createdAt: createdAt,
@@ -1065,9 +1068,8 @@ public final class AISession: @unchecked Sendable {
             permissionGrants: permissionGrants.isEmpty ? nil : permissionGrants.sorted(),
             chatPanel: chatPanel,
             workspace: previous?.content ?? displayedWorkspace,
-            selectedWorkspaceRunID: previous == nil ? selectedWorkspaceRunID : previous?.runID
+            selectedWorkspaceRunID: previous == nil ? selectedWorkspaceRunID : previous?.runID,
+            recoveryState: recoveryState
         )
-        snapshot.isHistoryReadOnly = isHistoryReadOnly
-        return snapshot
     }
 }
