@@ -1,6 +1,6 @@
 /// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
-    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-appagent-sheet="fade"])"#
+    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-aa-fading])"#
     static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
     static let field = #"[data-aa-field]:not([data-aa-field="plain"])"#
     static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector + "," + floatingTabs + "," + field

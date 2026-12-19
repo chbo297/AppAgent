@@ -145,10 +145,12 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 
 ### Bottom Sheet（底部滑动面板）
 
-常规面板左右各留 8 px。`data-appagent-sheet="fade"` 让面板在安全区内通栏，顶边从透明过渡到正文底色，头部左右各留 8 px。渐变只作用于背景，长度默认跟随头部实际高度。面板外距用 `--aa-sheet-inset`，可设为 0。渐隐款还可用 `--aa-header-inset`、`--aa-fade`、`--aa-sheet-color`。头部可任意组合标题、筛选项和输入区域。展开时自动避让 Workspace 切换按钮。
+面板默认在安全区内通栏，顶部圆角。头部包含 `data-aa-field`、文本输入框或 `data-appagent-glass` 时，背景从透明过渡到正文底色。普通标题、正文里的输入框和独立顶栏不触发渐隐。突出式自绘头部可指定 `data-appagent-sheet="fade"`，强制保留圆角用 `"rounded"`。渐变只作用于背景，默认长度跟随头部高度。
+
+`--aa-sheet-inset` 控制面板外距（默认 0），`--aa-header-inset` 控制头部相对面板的左右内距（默认各 8 px），均可设为 0。比如外距 16 px、内距 8 px 时，输入框距安全区边缘 24 px。头部展开时自动避让 Workspace 切换按钮。渐隐长度和底色用 `--aa-fade`、`--aa-sheet-color`，圆角用 CSS `border-radius`。
 
 ```html
-<details data-appagent-sheet="fade">
+<details data-appagent-sheet>
   <summary><div data-aa-field><input placeholder="搜索"><button>查找</button></div></summary>
   <div>…</div>
 </details>

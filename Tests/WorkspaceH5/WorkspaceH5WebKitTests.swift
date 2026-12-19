@@ -523,6 +523,47 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
+        run("sheet/only embedded headers fade automatically and both side gaps can be zero") {
+            let browser = try H5Browser(content: page("""
+                <input type="search" id="outside">
+                <details id="panel" data-appagent-sheet data-appagent-initial="40%">
+                  <summary id="head"><span id="title">Nearby</span></summary>
+                  <div><input type="search"></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            _ = try browser.evaluate("""
+                window.rect = node => node.getBoundingClientRect();
+                window.fades = () => getComputedStyle(panel).backgroundImage.includes("linear-gradient");
+                window.heading = panel.firstElementChild;
+                null
+                """)
+            try browser.waitForJS("!fades() && getComputedStyle(panel).borderTopLeftRadius==='14px' && getComputedStyle(panel).borderBottomLeftRadius==='0px'")
+            _ = try browser.evaluate("heading.firstElementChild.dataset.aaField='';null")
+            try browser.waitForJS("fades() && rect(heading.firstElementChild).left===rect(panel).left+8")
+            _ = try browser.evaluate("""
+                panel.style.setProperty("--aa-sheet-inset","16px");
+                panel.style.setProperty("--aa-header-inset","0px");
+                null
+                """)
+            try browser.waitForJS("rect(heading.firstElementChild).left===rect(panel).left && rect(heading.firstElementChild).right===rect(panel).right")
+            _ = try browser.evaluate("panel.dataset.appagentSheet='rounded';null")
+            try browser.waitForJS("!fades() && getComputedStyle(heading).paddingLeft==='0px'")
+            _ = try browser.evaluate("panel.dataset.appagentSheet='';heading.replaceChildren('Places');null")
+            try browser.waitForJS("!fades()")
+            _ = try browser.evaluate("heading.append(outside);null")
+            try browser.waitForJS("fades()")
+            _ = try browser.evaluate("outside.remove();null")
+            try browser.waitForJS("!fades()")
+            _ = try browser.evaluate("heading.innerHTML='<div data-appagent-glass>Title</div>';null")
+            try browser.waitForJS("fades()")
+            _ = try browser.evaluate("heading.replaceChildren('Custom');panel.dataset.appagentSheet='fade';null")
+            try browser.waitForJS("fades()")
+        }
         run("sheet/fade header is independent of fill, inset, toggle and input avoidance") {
             let browser = try H5Browser(content: page("""
                 <details id="panel" data-appagent-sheet="fade" data-appagent-initial="40%">
@@ -580,7 +621,9 @@ extension H5Tests {
                 panel.style.removeProperty("--aa-sheet-inset");
                 null
                 """)
-            try browser.waitForJS("rect(panel).left===18 && rect(panel).right===386")
+            try browser.waitForJS("rect(panel).left===10 && rect(panel).right===394 && rect(field).left===18")
+            _ = try browser.evaluate("panel.style.setProperty('--aa-sheet-inset','8px');null")
+            try browser.waitForJS("rect(panel).left===18 && rect(panel).right===386 && rect(field).left===26")
             _ = try browser.evaluate("panel.style.setProperty('--aa-sheet-inset','0px');null")
             try browser.waitForJS("rect(panel).left===10 && rect(panel).right===394")
         }

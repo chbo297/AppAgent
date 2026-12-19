@@ -15,13 +15,13 @@ extension AppAgentWorkspaceTool {
     static let h5Guides: [String: String] = {
         let components = [
             Topic("sheet", "Bottom Sheet", """
-                Drag with continuous scrolling. Header in summary, page tabs outside. data-appagent-sheet="fade" fades the top.
+                Drag with continuous scrolling. Fields in summary auto-fade the backing. Page tabs outside.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
                 Summary stays when collapsed. Put attached fields, titles or filters here.
-                fade spans the safe width and fades behind the header. Set --aa-fade for length,
-                --aa-sheet-color for fill, --aa-header-inset for side padding. --aa-sheet-inset
-                sets side gaps (8px, fade 0).
+                Full width, rounded top. A field or glass in summary fades the backing.
+                Force data-appagent-sheet="fade" or "rounded". Set --aa-sheet-inset (0) for side gaps,
+                --aa-header-inset (8px) for inner padding, --aa-fade for length, --aa-sheet-color for fill.
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
                 Put page navigation (h5.tabbar) beside the sheet. No manual heights or drag handlers.
                 Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
