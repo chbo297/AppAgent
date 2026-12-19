@@ -61,10 +61,10 @@ public enum AppAgentWorkspaceControls {
         }
         :where(body > aa-tabbar:not([variant="inline"]),body > [data-aa-dock]) {
             position:fixed;
-            z-index:1;
+            z-index:3;
             left:calc(var(--appagent-safe-left,0px) + var(--aa-dock-inset,16px));
             right:calc(var(--appagent-safe-right,0px) + var(--aa-dock-inset,16px));
-            bottom:max(var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px)),var(--appagent-input-clearance,0px));
+            bottom:var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px));
             pointer-events:auto;
         }
         :where(body > aa-tabbar:not([variant="inline"],[variant="full"]),aa-tabbar[variant="floating"]) {
@@ -74,8 +74,8 @@ public enum AppAgentWorkspaceControls {
             border-radius:var(--aa-radius,16px) var(--aa-radius,16px) 0 0;
         }
         :where(body > aa-tabbar[variant="full"]) {
-            --aa-fill:max(0px,calc(var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px)) - var(--appagent-input-clearance,0px)));
-            left:0; right:0; bottom:var(--appagent-input-clearance,0px);
+            --aa-fill:var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px));
+            left:0; right:0; bottom:0;
             height:calc(var(--aa-height,56px) + var(--aa-fill));
             padding:3px calc(3px + var(--appagent-safe-right,0px)) calc(3px + var(--aa-fill)) calc(3px + var(--appagent-safe-left,0px));
         }

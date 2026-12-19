@@ -115,7 +115,20 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     private var activationRevision = 0
     private var isWorkspaceActive = false
     private var hasPainted = false
-    private(set) var isPageReady = false
+    private(set) var isPageReady = false {
+        didSet {
+            if !isPageReady {
+                inputBarLift = 0
+            }
+        }
+    }
+    private(set) var inputBarLift: CGFloat = 0 {
+        didSet {
+            if oldValue != inputBarLift {
+                workspace?.inputBarLiftDidChange()
+            }
+        }
+    }
 
     /// 正在执行的页面动作；同一时间只跑一个。token 区分新旧动作，超时或宿主返回时只认当前这个。
     private var actionInFlight = false
@@ -632,6 +645,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         cancelConfirmation?()
         captureRevision &+= 1
         isWorkspaceActive = active
+        if !active {
+            inputBarLift = 0
+        }
         slotView?.workspaceActivityDidChange(isActive: active)
         refreshProgress()
         webView?.isUserInteractionEnabled = active
@@ -739,7 +755,12 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         // 首帧可能在画布变为可见之前到达。材质只参与本页布局，不执行宿主动作。
-        if type == "glass", isWorkspaceActive, isPageReady, webView.hasSlot {
+        if type == "pageBottom", isWorkspaceActive, isPageReady,
+           let lift = webView.inputBarLift(from: body, epoch: webView.touchPolicy.epoch) {
+            inputBarLift = lift
+            return
+        }
+        if type == "glass", isWorkspaceActive, isPageReady {
             webView.updateGlass(body, epoch: webView.touchPolicy.epoch)
             return
         }

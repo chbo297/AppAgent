@@ -86,10 +86,12 @@ extension AppAgentViewController {
         return context
     }
 
-    /// 布局实际使用的预留高度。配套页面展开时盖住了宿主底部控件，输入栏回到安全区位置；
-    /// 非有限或负值按 0 处理，避免宿主传错值把输入栏推出可用区。
+    /// 只使用当前可见页面的底部占位。键盘和附件面板仍由输入栏布局策略优先处理。
     var effectiveHostReservedBottomHeight: CGFloat {
-        guard navigationAccessory?.isActive != true, workspaceAccessory?.isActive != true else {
+        if workspaceAccessory?.isActive == true {
+            return workspace?.inputBarLift ?? 0
+        }
+        if navigationAccessory?.isActive == true {
             return 0
         }
         return hostReservedBottomHeight.isFinite ? max(0, hostReservedBottomHeight) : 0

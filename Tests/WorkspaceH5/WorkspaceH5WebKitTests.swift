@@ -523,7 +523,74 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
-        run("controls/standalone bar avoids the larger of safe inset and input while inline bars stay in flow") {
+        run("controls/default floating bar supplies native buttons and page lift without a sheet") {
+            let browser = try H5Browser(content: page("""
+                <aa-tabbar id=dock><aa-tab selected>Home</aa-tab><aa-tab>Other</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            @MainActor func lift() -> Int? {
+                browser.messages(ofType: "pageBottom").last?["lift"] as? Int
+            }
+            @MainActor func glass() -> [[String: Any]] {
+                browser.messages(ofType: "glass").last?["items"] as? [[String: Any]] ?? []
+            }
+            try browser.wait("automatic lift and glass") {
+                lift() == 60 && (glass().first?["buttons"] as? [Any])?.count == 2
+            }
+            _ = try browser.evaluate("dock.style.setProperty('--aa-height','63px');dock.dataset.aaPress='none';null")
+            try browser.wait("custom size and press opt out") {
+                lift() == 67 && (glass().first?["buttons"] as? [Any])?.isEmpty == true
+            }
+            _ = try browser.evaluate("document.body.dataset.aaInputLift='84';dock.setAttribute('material','plain');null")
+            try browser.wait("custom lift and plain override") {
+                lift() == 84 && glass().isEmpty
+            }
+            _ = try browser.evaluate("document.body.dataset.aaInputLift='0';null")
+            try browser.wait("explicit zero") {
+                lift() == 0
+            }
+            _ = try browser.evaluate("delete document.body.dataset.aaInputLift;null")
+            try browser.wait("reset to measured lift") {
+                lift() == 67
+            }
+            _ = try browser.evaluate("dock.remove(); null")
+            try browser.wait("page releases lift") {
+                lift() == 0
+            }
+        }
+        run("sheet/map glass, icons and hit targets are covered while page tools stay above") {
+            let browser = try H5Browser(content: page("""
+                <div id=tools data-aa-floating style="position:fixed;right:24px;top:90px;z-index:99">
+                  <button id=upper>A</button><button>B</button>
+                </div>
+                <button id=global data-aa-floating data-aa-layer=page style="position:fixed;left:24px;top:90px">P</button>
+                <details id=panel data-appagent-sheet="attached" data-appagent-initial="40%" data-appagent-sheet-material="plain">
+                  <summary>Search</summary><div style="height:900px">Rows</div>
+                </details>
+                <aa-tabbar><aa-tab selected>Home</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.hasAttribute('data-aa-page-glass') && getComputedStyle(panel).maskImage.includes('url')")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            try browser.waitForJS("!panel.getAnimations().length && tools.hasAttribute('data-aa-clipped')")
+            try browser.assertJS("panel.contains(document.elementFromPoint(350,110))")
+            try browser.assertJS("document.elementFromPoint(40,110)===global && !global.hasAttribute('data-aa-clipped')")
+            try browser.wait("occluded surface removed") {
+                let items = browser.messages(ofType:"glass").last?["items"] as? [[String:Any]]
+                return items?.count == 2
+            }
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("!panel.getAnimations().length && !tools.hasAttribute('data-aa-clipped') && document.elementFromPoint(350,110)===upper")
+        }
+        run("controls/page bar stays put across overlay changes while inline bars stay in flow") {
             let browser = try H5Browser(content: page("""
                 <aa-tabbar id=dock><aa-tab>Home</aa-tab></aa-tabbar>
                 <div><aa-tabbar id=embedded><aa-tab>More</aa-tab></aa-tabbar></div>
@@ -545,7 +612,7 @@ extension H5Tests {
                 resizeBars(716);
                 null
                 """)
-            try browser.waitForJS("dock.getBoundingClientRect().bottom===716 && dock.getBoundingClientRect().left===36")
+            try browser.waitForJS("dock.getBoundingClientRect().bottom===766 && dock.getBoundingClientRect().left===36")
             try browser.assertJS("""
                 dock.offsetHeight===56 && dock.getBoundingClientRect().right===innerWidth-26 &&
                     parseFloat(getComputedStyle(dock).borderBottomLeftRadius)>=28 &&
@@ -585,7 +652,7 @@ extension H5Tests {
                 getComputedStyle(one).boxShadow.includes('inset')
                 """)
             _ = try browser.evaluate("layoutTabs(710); null")
-            try browser.waitForJS("box(dock).bottom===710 && box(dock).height===56 && box(item).bottom===707")
+            try browser.waitForJS("box(dock).bottom===800 && box(dock).height===90 && box(item).bottom===763")
             _ = try browser.evaluate("""
                 dock.setAttribute('variant','inline');
                 localBar.setAttribute('variant','floating');

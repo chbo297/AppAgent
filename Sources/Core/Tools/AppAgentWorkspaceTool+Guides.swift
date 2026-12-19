@@ -40,7 +40,7 @@ extension AppAgentWorkspaceTool {
                 """, detail: """
                 Place over a transparent area of the native slot. Use CSS for position, --aa-button-size
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
-                Place data-aa-above outside the sheet (optional target ID, --aa-gap:12px). It hides when crowded.
+                data-aa-above follows a sheet (optional ID, --aa-gap:12px). For page-wide tools above sheets use data-aa-layer="page".
                 Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
                 iOS 26 provides Liquid Glass with press feedback on compact
                 controls. Older versions blur. Use data-aa-floating="plain" for your own material.
@@ -76,7 +76,7 @@ extension AppAgentWorkspaceTool {
                 To cancel selection call preventDefault() on click. With manual on aa-tabbar the page sets
                 selected itself. Use slot="icon" for custom artwork. Style with --aa-gap, --aa-icon-size,
                 --aa-height, --aa-radius, --aa-selection (background) and --aa-active (selected text).
-                For glass use data-appagent-glass="interactive" on the transparent bar.
+                Floating tabs use glass. Set material="plain" to draw the background yourself.
                 """),
             Topic("selection", "Selection Highlight", detail: """
                 <aa-selection>…</aa-selection> highlights any content. Manage selection in the page.
@@ -131,6 +131,7 @@ extension AppAgentWorkspaceTool {
                 """, detail: """
                 Use fluid widths (center long text up to about 640px). With no reference use system type
                 and one accent. Allow wrapping and usable touch targets. Standalone number inputs enforce min/max on change.
+                Page bars lift the input automatically. Override on body with data-aa-input-lift (px above safe area).
                 Use CSS env(safe-area-inset-*) or appAgent.workspace.layout.insets. layout is null until the
                 first native update. Listen for appagent:layout. layout.overlays gives kind and rect in viewport
                 CSS px for input, ball and chat. data-appagent-top positions a floating label. Put

@@ -650,6 +650,17 @@ public final class AgentWorkspaceUI: NSObject {
         return made
     }
 
+    var inputBarLift: CGFloat {
+        page?.inputBarLift ?? 0
+    }
+
+    func inputBarLiftDidChange() {
+        guard let chatViewController, chatViewController.workspaceAccessory?.isActive == true else {
+            return
+        }
+        chatViewController.relayoutForHostReservedBottomChange()
+    }
+
     private func makePageIfNeeded() -> AppAgentWorkspacePageVC {
         if let page {
             return page

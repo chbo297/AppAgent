@@ -1,18 +1,20 @@
 /// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
     static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"])"#
-    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector
+    static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
+    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector + "," + floatingTabs
 
     static let script = #"""
         const glassLayout = (() => {
             const selector = '\#(selector)';
+            const tabs = '\#(floatingTabs)';
             const ids = new WeakMap();
             let nextID = 0, frame = 0, last = "", targets = new Map();
             const watched = new Set();
             const sizes = new ResizeObserver(schedule);
 
             function schedule() {
-                if (layout?.active && layout.hasSlot && !frame) {
+                if (layout?.active && !frame && (layout.hasSlot || last || document.querySelector(tabs))) {
                     frame = requestAnimationFrame(measure);
                 }
             }
@@ -70,15 +72,53 @@ enum AppAgentWorkspaceGlassBridge {
                 return document.elementFromPoint(x, y)?.closest("button:not(:disabled),aa-tab:not([disabled])");
             }
 
+            // The native surface lives under the document. Expose its footprint through a
+            // painted sheet without moving the page controls or duplicating their actions.
+            let maskedSheet = null;
+            let maskKey = "";
+            function exposePageGlass(items) {
+                const sheet = document.querySelector('details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]');
+                if (sheet !== maskedSheet) {
+                    maskedSheet?.style.removeProperty("--aa-page-glass");
+                    maskedSheet?.removeAttribute("data-aa-page-glass");
+                    maskedSheet = sheet;
+                    maskKey = "";
+                }
+                if (!sheet) {
+                    return;
+                }
+                const panel = sheet.getBoundingClientRect();
+                const barID = ids.get(document.querySelector("body > aa-tabbar"));
+                const layers = [];
+                for (const item of items) {
+                    const [x,y,w,h] = item.rect;
+                    if (item.level !== 2 || y+h <= panel.top || y >= panel.bottom || x+w <= panel.left || x >= panel.right) {
+                        continue;
+                    }
+                    const r = Math.min(item.radius,w/2,h/2);
+                    // Keep some of the sheet behind untinted tabs so map labels stay subdued.
+                    const opacity = item.id === barID && !item.tint ? 0.36 : 1;
+                    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><rect width="100%" height="100%" fill-opacity="'+opacity+'" rx="'+r+'"/></svg>';
+                    const offset = 'left '+(x-panel.left)+'px bottom '+(panel.bottom-y-h)+'px';
+                    layers.push('url("data:image/svg+xml,'+encodeURIComponent(svg)+'") '+offset+' no-repeat');
+                }
+                const mask = layers.length ? 'linear-gradient(black,black),'+layers.join(',') : '';
+                if (maskKey !== mask) {
+                    maskKey = mask;
+                    sheet.style.setProperty("--aa-page-glass",mask);
+                    sheet.toggleAttribute("data-aa-page-glass",!!mask);
+                }
+            }
+
             function measure() {
                 frame = 0;
-                if (!watched.size && !last && !document.querySelector(selector)) {
+                if (!layout?.active || (!watched.size && !last && !document.querySelector(selector))) {
                     return;
                 }
                 const items = [];
                 targets = new Map();
                 const visible = !touchViewportShifted();
-                const nodes = visible ? document.querySelectorAll(selector) : [];
+                const nodes = visible ? document.querySelectorAll(layout.hasSlot ? selector : tabs) : [];
                 const current = new Set(Array.from(nodes).slice(0, 8));
                 for (const node of watched) {
                     if (!current.has(node)) {
@@ -97,9 +137,14 @@ enum AppAgentWorkspaceGlassBridge {
                         w <= 0 || h <= 0 || x >= innerWidth || y >= innerHeight || x + w <= 0 || y + h <= 0) {
                         continue;
                     }
+                    const cut = node.hasAttribute("data-aa-clipped") ? parseFloat(style.getPropertyValue("--aa-tool-cut")) || 0 : 0;
+                    if (cut >= h) {
+                        continue;
+                    }
                     const buttons = [];
-                    if (node.dataset.aaPress !== "none" && (node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive" || node.hasAttribute("data-aa-floating")) &&
-                        Math.min(w, h) <= 100) {
+                    const interactive = node.matches("button,aa-tab,[data-aa-floating]") || node.matches(tabs)
+                        || node.dataset.appagentGlass === "interactive";
+                    if (node.dataset.aaPress !== "none" && interactive && Math.min(w, h) <= 100) {
                         const candidates = node.matches("button,aa-tab") ? [node] : node.querySelectorAll("button,aa-tab");
                         for (const button of candidates) {
                             const [bx, by, bw, bh] = box(button);
@@ -116,12 +161,16 @@ enum AppAgentWorkspaceGlassBridge {
                     const corner = style.borderTopLeftRadius;
                     const radius = (parseFloat(corner) || 0) * (corner.endsWith("%") ? Math.min(w, h) / 100 : 1);
                     const topOnly = radius > 0 && style.borderBottomLeftRadius === "0px" && style.borderBottomRightRadius === "0px";
+                    const level = node.matches('body > aa-tabbar,[data-aa-layer="page"]') ? 2 :
+                        node.closest("details[data-appagent-sheet]") ? 1 : 0;
                     items.push({
-                        id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, tint: tint(node,style)
+                        id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, cut, level, tint: tint(node,style)
                     });
                 }
+                exposePageGlass(items);
                 const payload = {
-                    type: "glass", epoch: layout.epoch, width: innerWidth, height: innerHeight, items
+                    type: "glass", epoch: layout.epoch, width: innerWidth, height: innerHeight,
+                    items: items.sort((a,b) => a.level - b.level)
                 };
                 const key = JSON.stringify(payload);
                 if (last !== key && (last || items.length)) {
@@ -180,6 +229,16 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
     private var glassEpoch = -1
     private var cssScale: CGFloat = 1
 
+    /// 页面只声明安全区以上的额外占位。过期文档和无效尺寸不能改变输入栏。
+    public func inputBarLift(from body: [String: Any], epoch: Int) -> CGFloat? {
+        guard body["epoch"] as? Int == epoch, let lift = body["lift"] as? CGFloat,
+              lift.isFinite, lift >= 0, let width = body["width"] as? CGFloat,
+              width.isFinite, width > 0, bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+        return min(bounds.height / 2, lift * bounds.width / width)
+    }
+
     public func resetGlass() {
         for surface in surfaces.values {
             surface.removeFromSuperview()
@@ -211,8 +270,9 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
             }
             let interactive = !buttons.isEmpty && min(rect.width, rect.height) <= 100
             let surface = previous.removeValue(forKey: key) ?? GlassSurface()
-            if surface.superview == nil {
-                insertSubview(surface, at: 0)
+            // Keep UIKit backdrops in the same back-to-front order as the document.
+            if subviews.indices.contains(surfaces.count) == false || subviews[surfaces.count] !== surface {
+                insertSubview(surface, at: surfaces.count)
             }
             surfaces[key] = surface
             var tint: UIColor?
@@ -222,6 +282,8 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
             }
             surface.configure(rect, radius: radius * cssScale, topOnly: item["topOnly"] as? Bool == true,
                               interactive: interactive, tint: tint)
+            let cut = item["cut"] as? CGFloat ?? 0
+            surface.clipBottom(cut.isFinite ? cut * cssScale : 0)
             var active = Set<Int>()
             if surface.acceptsPresses {
                 for row in buttons {
@@ -268,8 +330,12 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         guard isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point) else {
             return nil
         }
-        for surface in surfaces.values where surface.acceptsPresses {
-            if let control = surface.hitTest(surface.convert(point, from: self), with: event) as? UIControl {
+        for case let surface as GlassSurface in subviews.reversed() where surface.acceptsPresses {
+            let local = surface.convert(point, from: self)
+            if let mask = surface.mask, !mask.frame.contains(local) {
+                continue
+            }
+            if let control = surface.hitTest(local, with: event) as? UIControl {
                 return control
             }
         }
@@ -307,6 +373,17 @@ private final class GlassSurface: UIVisualEffectView {
     private(set) var topOnly = false
 
     private var materialTint: UIColor?
+
+    func clipBottom(_ height: CGFloat) {
+        guard height > 0 else {
+            mask = nil
+            return
+        }
+        let visible = mask ?? UIView()
+        visible.backgroundColor = .black
+        visible.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - height))
+        mask = visible
+    }
 
     func configure(_ rect: CGRect, radius: CGFloat, topOnly: Bool, interactive: Bool, tint: UIColor?) {
         frame = rect
