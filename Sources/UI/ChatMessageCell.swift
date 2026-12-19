@@ -128,6 +128,10 @@ public final class ChatMessageCell: UITableViewCell {
         rootStack.addArrangedSubview(browseRow)
         let hitHeight = browseButton.heightAnchor.constraint(equalToConstant: 44)
         hitHeight.priority = .defaultHigh
+
+        // 单独展示时贴近正文。同排时以链接的实际文字为准，保留按钮下方的点击区域。
+        let glyphTop = browseGlyph.topAnchor.constraint(equalTo: browseButton.topAnchor)
+        glyphTop.priority = .fittingSizeLevel
         NSLayoutConstraint.activate([
             browseButton.widthAnchor.constraint(equalToConstant: 44),
             hitHeight,
@@ -135,7 +139,7 @@ public final class ChatMessageCell: UITableViewCell {
             browseButton.bottomAnchor.constraint(equalTo: browseRow.bottomAnchor),
             browseButton.centerXAnchor.constraint(equalTo: browseGlyph.centerXAnchor),
             browseGlyph.leadingAnchor.constraint(equalTo: messageTextView.leadingAnchor),
-            browseGlyph.topAnchor.constraint(equalTo: browseButton.topAnchor)
+            glyphTop
         ])
         fileCards.axis = .vertical
         fileCards.spacing = 6
@@ -314,6 +318,9 @@ public final class ChatMessageCell: UITableViewCell {
                     button.translatesAutoresizingMaskIntoConstraints = false
                     button.configuration?.titleLineBreakMode = .byWordWrapping
                     browseRow.addSubview(button)
+                    if let title = button.titleLabel {
+                        browseGlyph.centerYAnchor.constraint(equalTo: title.centerYAnchor).isActive = true
+                    }
                     NSLayoutConstraint.activate([
                         button.leadingAnchor.constraint(equalTo: browseButton.trailingAnchor),
                         button.trailingAnchor.constraint(lessThanOrEqualTo: browseRow.trailingAnchor, constant: -14),

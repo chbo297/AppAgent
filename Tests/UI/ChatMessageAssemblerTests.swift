@@ -105,6 +105,9 @@ final class ChatMessageAssemblerTests: XCTestCase {
         var reply = ChatMessage(role: .assistant, text: "已处理")
         reply.chatAction = ChatAction(toolName: "open", arguments: [:],
                                       content: ChatActionContent(title: "查看已保存的内容", isPrimary: true))
+        let glyph = try XCTUnwrap(cell.browseButton.subviews.compactMap {
+            $0 as? AppAgentPageToggleGlyph
+        }.first)
         var oldLink: UIButton?
         for showsWorkspace in [true, false, true] {
             reply.workspaceRunID = showsWorkspace ? UUID() : nil
@@ -121,6 +124,12 @@ final class ChatMessageAssemblerTests: XCTestCase {
                 XCTAssertEqual(frame.minY, workspace.minY, accuracy: 1)
                 XCTAssertEqual(frame.minX, workspace.maxX, accuracy: 1)
                 XCTAssertGreaterThanOrEqual(workspace.height, 44)
+                let title = try XCTUnwrap(link.titleLabel)
+                let arrow = try XCTUnwrap(link.imageView)
+                let center = title.convert(title.bounds, to: cell).midY
+                XCTAssertEqual(glyph.bounds.height, glyph.intrinsicContentSize.height, accuracy: 0.5)
+                XCTAssertEqual(glyph.convert(glyph.bounds, to: cell).midY, center, accuracy: 0.5)
+                XCTAssertEqual(arrow.convert(arrow.bounds, to: cell).midY, center, accuracy: 0.5)
             } else {
                 XCTAssertEqual(frame.minX, 14, accuracy: 1)
             }
@@ -128,6 +137,8 @@ final class ChatMessageAssemblerTests: XCTestCase {
         }
         reply.chatAction = nil
         cell.configure(with: reply)
+        cell.layoutIfNeeded()
+        XCTAssertEqual(glyph.frame.minY, 0, accuracy: 0.5)
         XCTAssertNil(oldLink?.superview)
         XCTAssertNil(cell.actionButton)
     }
