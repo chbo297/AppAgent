@@ -99,6 +99,40 @@ final class ChatMessageAssemblerTests: XCTestCase {
     }
 
     @MainActor
+    func testPrimaryLinkSharesWorkspaceRowAcrossReuse() throws {
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        var reply = ChatMessage(role: .assistant, text: "已处理")
+        reply.chatAction = ChatAction(toolName: "open", arguments: [:],
+                                      content: ChatActionContent(title: "查看已保存的内容", isPrimary: true))
+        var oldLink: UIButton?
+        for showsWorkspace in [true, false, true] {
+            reply.workspaceRunID = showsWorkspace ? UUID() : nil
+            cell.configure(with: reply)
+            cell.layoutIfNeeded()
+            let link = try XCTUnwrap(cell.actionButton)
+            XCTAssertNil(oldLink?.superview)
+            let frame = link.convert(link.bounds, to: cell)
+            XCTAssertGreaterThanOrEqual(frame.height, 44)
+            XCTAssertLessThanOrEqual(frame.maxX, cell.bounds.width - 14)
+            XCTAssertEqual(cell.browseButton.isHidden, !showsWorkspace)
+            if showsWorkspace {
+                let workspace = cell.browseButton.convert(cell.browseButton.bounds, to: cell)
+                XCTAssertEqual(frame.minY, workspace.minY, accuracy: 1)
+                XCTAssertEqual(frame.minX, workspace.maxX, accuracy: 1)
+                XCTAssertGreaterThanOrEqual(workspace.height, 44)
+            } else {
+                XCTAssertEqual(frame.minX, 14, accuracy: 1)
+            }
+            oldLink = link
+        }
+        reply.chatAction = nil
+        cell.configure(with: reply)
+        XCTAssertNil(oldLink?.superview)
+        XCTAssertNil(cell.actionButton)
+    }
+
+    @MainActor
     func testReplyActionsUseWorkspaceSpacingAndKeepTapHeight() throws {
         let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
         cell.frame = CGRect(x: 0, y: 0, width: 380, height: 240)

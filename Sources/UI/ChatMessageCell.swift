@@ -215,8 +215,6 @@ public final class ChatMessageCell: UITableViewCell {
         activityDetailPosition: AppAgentActivityDetailPosition? = nil,
         markdownCache: AppAgentMarkdown.Cache?
     ) {
-        browseRow.isHidden = !message.offersWorkspace
-        browseButton.isHidden = browseRow.isHidden
         let hasReplyAction = message.offersWorkspace || message.chatAction != nil || !message.reminderIDs.isEmpty
         rootStack.setCustomSpacing(hasReplyAction ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
         let baseFont = UIFont.systemFont(ofSize: 15)
@@ -295,8 +293,14 @@ public final class ChatMessageCell: UITableViewCell {
             activityView.isHidden = true
         }
 
-        if shownAction != message.chatAction || shownFiles != message.files || shownReminders != message.reminderIDs {
+        // 主要结果的短链接和工作区共用一行。复用时即使操作相同，工作区入口也可能变化。
+        let content = message.chatAction?.content
+        let inline = message.offersWorkspace && content?.isPrimary == true
+            && content?.subtitle == nil && content?.imageAsset == nil
+        if shownAction != message.chatAction || shownFiles != message.files || shownReminders != message.reminderIDs
+            || (actionButton?.superview === browseRow) != inline {
             shownAction = message.chatAction
+            actionButton?.removeFromSuperview()
             actionButton = nil
             shownReminders = message.reminderIDs
             shownFiles = message.files
@@ -306,7 +310,19 @@ public final class ChatMessageCell: UITableViewCell {
             if let actionContent = shownAction?.content {
                 let button = makeActionButton(actionContent)
                 actionButton = button
-                fileCards.addArrangedSubview(button)
+                if inline {
+                    button.translatesAutoresizingMaskIntoConstraints = false
+                    button.configuration?.titleLineBreakMode = .byWordWrapping
+                    browseRow.addSubview(button)
+                    NSLayoutConstraint.activate([
+                        button.leadingAnchor.constraint(equalTo: browseButton.trailingAnchor),
+                        button.trailingAnchor.constraint(lessThanOrEqualTo: browseRow.trailingAnchor, constant: -14),
+                        button.topAnchor.constraint(equalTo: browseRow.topAnchor),
+                        button.bottomAnchor.constraint(equalTo: browseRow.bottomAnchor)
+                    ])
+                } else {
+                    fileCards.addArrangedSubview(button)
+                }
             }
             for file in shownFiles {
                 fileCards.addArrangedSubview(ChatFileCard(file: file))
@@ -319,8 +335,10 @@ public final class ChatMessageCell: UITableViewCell {
                 }, for: .touchUpInside)
                 fileCards.addArrangedSubview(button)
             }
-            fileCards.isHidden = shownAction == nil && shownFiles.isEmpty && shownReminders.isEmpty
+            fileCards.isHidden = fileCards.arrangedSubviews.isEmpty
         }
+        browseRow.isHidden = !message.offersWorkspace
+        browseButton.isHidden = browseRow.isHidden
 
         attachmentRow.alignsTrailing = message.role == .user
         attachmentRow.setAttachments(message.attachments)

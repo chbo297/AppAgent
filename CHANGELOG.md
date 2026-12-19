@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 回复里的主要操作短链接紧邻工作区状态图标，两处保留独立点击区域。带摘要或缩略图的卡片仍单独展示。（Codex）
+
 - 宿主可用 `ChatActionContent(isPrimary: true)` 为本轮保留主要结果入口。同级取最后一次成功操作，后续普通操作不覆盖主要入口。（Codex）
 
 - 宿主可用 `AppAgentSettingsStore.removeEndpoint(_:)` 移除单个已保存的接口。移除当前接口后暂停模型请求，保留其他服务的配置。（Codex）
