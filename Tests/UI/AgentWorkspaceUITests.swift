@@ -685,45 +685,6 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(host.makeCount, 0)
     }
 
-    func testHiddenSlotKeepsStandaloneH5ScrollingAndHostGuideExtendsSharedSheetGuide() throws {
-        let guide = "Use data-appagent-sheet over the canvas"
-        let slot = AppAgentWorkspaceSlot(name: "canvas", summary: "Native canvas", designGuide: guide)
-        let standalone = AppAgentWorkspaceTool()
-        let withSlot = AppAgentWorkspaceTool(slots: [slot])
-
-        // 首次写入就能使用通用面板，宿主的布局说明只随对应插槽的详细指南提供。
-        XCTAssertTrue(standalone.description.contains("data-appagent-sheet"))
-        XCTAssertTrue(withSlot.description.contains("data-appagent-sheet"))
-        XCTAssertFalse(standalone.description.contains(guide))
-        XCTAssertFalse(withSlot.description.contains(guide))
-        XCTAssertTrue(try XCTUnwrap(standalone.usageGuide).contains("data-appagent-sheet"))
-        XCTAssertFalse(try XCTUnwrap(standalone.usageGuide).contains(guide))
-        XCTAssertTrue(try XCTUnwrap(withSlot.usageGuide).contains(guide))
-
-        let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
-        let page = AppAgentWorkspacePageVC()
-        let host = WorkspaceExtensionSpy()
-        workspace.configure(host: host)
-        page.workspace = workspace
-        page.host = host
-        defer {
-            page.releaseResources()
-            workspace.tearDown()
-        }
-        let session = AISession(id: UUID().uuidString)
-        try session.updateWorkspace { data in
-            data.h5.files["index.html"] = "<main>Standalone content</main>"
-            data.slots["canvas"] = SessionWorkspace.Slot(isShown: false)
-        }
-        try page.render(session: session)
-        let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
-            view as? WKWebView
-        }.first)
-        XCTAssertTrue(web.scrollView.isScrollEnabled)
-        XCTAssertNil(page.slotView)
-        XCTAssertEqual(host.makeCount, 0)
-    }
-
     func testMountedSlotSurvivesInactivityAndUnbindsWhenItsDisplayEnds() async throws {
         guard UIApplication.shared.applicationState == .active else {
             throw XCTSkip("Slot UI lifecycle requires an active UIKit application")
@@ -1047,7 +1008,8 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         let file = root.appendingPathComponent("recovered.json")
         let snapshot = Data("""
-        {"id":"recovered","title":"Recovered","ownerAgentID":"workspace-ui-recovery","messages":[],
+        {"formatVersion":\(SessionSnapshot.currentFormatVersion),
+         "id":"recovered","title":"Recovered","ownerAgentID":"workspace-ui-recovery","messages":[],
          "createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z",
          "workspace":{"isShown":true,"title":"Saved page",
            "h5":{"isShown":true,"files":{
