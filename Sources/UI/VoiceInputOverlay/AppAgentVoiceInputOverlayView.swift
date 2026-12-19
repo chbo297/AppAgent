@@ -256,7 +256,7 @@ final class AppAgentVoiceInputOverlayView: UIView {
         let animationGroup = CAAnimationGroup()
 
         // 抬高时直接在按下的位置淡入，贴底时沿用从底边升起的动效。
-        animationGroup.animations = bottomPanelView.lowerArcDepth > 0
+        animationGroup.animations = bottomPanelView.isRaised
             ? [opacityAnimation]
             : [translationAnimation, opacityAnimation]
         animationGroup.duration = Self.bottomPanelEntranceDuration
@@ -302,8 +302,8 @@ final class AppAgentVoiceInputOverlayView: UIView {
             return .send
         }
 
-        // 下弧外松手取消，仅上滑时按左右划分取消和编辑。
-        if bottomPanelView.lowerArcDepth > 0,
+        // 滑出下沿松手取消，仅上滑时按左右划分取消和编辑。
+        if bottomPanelView.isRaised,
            fingerLocation.y >= cachedBottomPanelFrame.minY + Self.bottomPanelTopRevealHeight {
             return .cancel
         }
@@ -624,7 +624,7 @@ final class AppAgentVoiceInputOverlayView: UIView {
         cachedGeometrySafeAreaInsets = safeAreaInsets
         let panel = bottomPanelLayout()
         cachedBottomPanelFrame = panel.frame
-        bottomPanelView.lowerArcDepth = panel.lowerArcDepth
+        bottomPanelView.isRaised = panel.isRaised
         cachedActionZoneFrames = makeActionZoneFrames(bottomPanelFrame: cachedBottomPanelFrame)
         return true
     }
@@ -647,24 +647,22 @@ final class AppAgentVoiceInputOverlayView: UIView {
         return (cancel, edit)
     }
 
-    private func bottomPanelLayout() -> (frame: CGRect, lowerArcDepth: CGFloat) {
-        let safeBottom = safeAreaInsets.bottom
-        let restingBottom = bounds.maxY - safeBottom
+    private func bottomPanelLayout() -> (frame: CGRect, isRaised: Bool) {
+        let restingBottom = bounds.maxY - safeAreaInsets.bottom
         let barTop = inputBarFrame?.minY ?? (restingBottom - AppAgentInputBarMetrics.barHeight)
         let panelTop = AppAgentGeometry.clamp(barTop - Self.bottomPanelTopRevealHeight, bounds.minY, bounds.maxY)
-        let distance = restingBottom - (inputBarFrame?.maxY ?? restingBottom)
-        let lift = distance > 0.5 ? distance : 0
+        let barBottom = inputBarFrame?.maxY ?? restingBottom
+        let isRaised = restingBottom - barBottom > 0.5
 
-        // 两侧保留输入栏和安全区的完整高度。刚离底时将腾出的空间平分给下弧和弧下间隙。
-        let depth = min(AppAgentVoiceArcMetrics.lowerArcMaxDepth, lift / 2)
-        let panelBottom = bounds.maxY - lift + depth
+        // 仅贴底时覆盖安全区，抬高后面板和发送热区一起止于输入栏底边。
+        let panelBottom = isRaised ? barBottom : bounds.maxY
         let frame = CGRect(
             x: bounds.minX,
             y: panelTop,
             width: bounds.width,
             height: max(0, panelBottom - panelTop)
         )
-        return (frame, depth)
+        return (frame, isRaised)
     }
 
     private func measuredTranscriptHeight(for width: CGFloat) -> CGFloat {

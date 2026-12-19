@@ -28,14 +28,9 @@ final class AppAgentVoiceBottomPanelView: UIView {
     private var cachedPanelBounds: CGRect = .null
     private var cachedPanelPath: UIBezierPath?
 
-    var lowerArcDepth: CGFloat = 0 {
+    var isRaised = false {
         didSet {
-            guard lowerArcDepth != oldValue else {
-                return
-            }
-            invalidatePanelPathCache()
-            setNeedsLayout()
-            if !isPanelSelected {
+            if isRaised != oldValue && !isPanelSelected {
                 updateAppearance(animated: false)
             }
         }
@@ -87,8 +82,8 @@ final class AppAgentVoiceBottomPanelView: UIView {
             return true
         }
 
-        // 贴底沿用上沿 8pt 容差，抬高时仅在可见双弧内发送。
-        guard lowerArcDepth == 0 else {
+        // 贴底沿用上沿 8pt 容差，抬高时仅在面板内发送。
+        guard !isRaised else {
             return false
         }
         let topExpandedPoint = CGPoint(x: point.x, y: point.y + Self.topHitExpansion)
@@ -107,9 +102,9 @@ final class AppAgentVoiceBottomPanelView: UIView {
     }
 
     private func updateAppearance(animated: Bool) {
-        // 抬高后固定双弧位置，避免滑出下沿时面板下移，手指重新落入发送区。
+        // 抬高后固定面板位置，避免滑出下沿时面板下移，手指重新落入发送区。
         let updates = {
-            self.transform = self.isPanelSelected || self.lowerArcDepth > 0
+            self.transform = self.isPanelSelected || self.isRaised
                 ? .identity
                 : CGAffineTransform(translationX: 0, y: Self.normalVerticalOffset)
             self.selectedBackgroundView.alpha = self.isPanelSelected ? 1 : 0
@@ -149,7 +144,7 @@ final class AppAgentVoiceBottomPanelView: UIView {
 
         // draw(_:) 首次绘制或尺寸变化后生成路径并缓存；
         // point(inside:with:) 高频命中测试直接复用这条路径，避免拖拽过程中重复构造贝塞尔曲线。
-        let path = AppAgentVoiceBottomPanelPathFactory.makePanelPath(in: rect, lowerArcDepth: lowerArcDepth)
+        let path = AppAgentVoiceBottomPanelPathFactory.makePanelPath(in: rect)
         cachedPanelBounds = rect
         cachedPanelPath = path
         return path
@@ -226,7 +221,7 @@ private final class AppAgentVoiceBottomPanelSelectionBackgroundView: UIView, App
 }
 
 private enum AppAgentVoiceBottomPanelPathFactory {
-    static func makePanelPath(in rect: CGRect, lowerArcDepth: CGFloat) -> UIBezierPath {
+    static func makePanelPath(in rect: CGRect) -> UIBezierPath {
         let arc = AppAgentVoiceArcMetrics.symmetricTopArc(
             minX: rect.minX,
             maxX: rect.maxX,
@@ -242,25 +237,8 @@ private enum AppAgentVoiceBottomPanelPathFactory {
             clockwise: true
         )
 
-        if lowerArcDepth > 0 {
-            // 将同宽的顶弧旋转半圈，从右到左画出通栏下弧。
-            let lower = AppAgentVoiceArcMetrics.symmetricTopArc(
-                minX: rect.minX,
-                maxX: rect.maxX,
-                apexY: 0,
-                sideYOffset: lowerArcDepth
-            )
-            path.addArc(
-                withCenter: CGPoint(x: rect.midX, y: rect.maxY - lower.radius),
-                radius: lower.radius,
-                startAngle: lower.startAngle + .pi,
-                endAngle: lower.endAngle + .pi,
-                clockwise: true
-            )
-        } else {
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
         path.close()
         return path
     }

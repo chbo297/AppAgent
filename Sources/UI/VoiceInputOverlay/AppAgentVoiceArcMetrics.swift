@@ -19,9 +19,6 @@ enum AppAgentVoiceArcMetrics {
     /// bottom 顶部最高点到左右两侧圆弧端点的 Y 轴距离。
     static let bottomArcSideYOffset: CGFloat = 40
 
-    /// 输入栏抬高后，发送面板下沿中点相对两端的最大下探距离。
-    static let lowerArcMaxDepth: CGFloat = 34
-
     /// bottom 顶部参考圆弧到取消/编辑按钮底部圆弧之间的径向间距。
     static let actionLowerArcSpacingFromBottomArc: CGFloat = 20
 
@@ -41,13 +38,9 @@ enum AppAgentVoiceArcMetrics {
         actionTopExpansionFromBottomApex + bottomArcSideYOffset
     }
 
-    /// 按给定跨度和正弧深计算圆弧，左右端点比最高点低 sideYOffset。
-    static func symmetricTopArc(
-        minX: CGFloat,
-        maxX: CGFloat,
-        apexY: CGFloat,
-        sideYOffset: CGFloat = bottomArcSideYOffset
-    ) -> SymmetricTopArc {
+    /// 顶弧两端与输入栏顶边对齐。
+    static func symmetricTopArc(minX: CGFloat, maxX: CGFloat, apexY: CGFloat) -> SymmetricTopArc {
+        let sideYOffset = bottomArcSideYOffset
         let halfChord = max(0.5, (maxX - minX) / 2)
         let radius = ((halfChord * halfChord) + (sideYOffset * sideYOffset)) / (2 * sideYOffset)
         let center = CGPoint(x: (minX + maxX) / 2, y: apexY + radius)

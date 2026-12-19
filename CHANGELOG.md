@@ -76,7 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 输入栏抬高时，长按语音的发送区改为跟随输入栏的通栏双弧。下弧外松手取消，贴底样式和手势保持原样。（Codex）
+- 输入栏抬高时，语音发送区保留上弧，下沿横线与输入栏底边对齐。滑出下沿松手取消，贴底样式和手势保持原样。（Codex）
 
 - 兼容的会话字段扩展沿用原格式版本。快照版本缺失或无效时为 nil，AISession 初始化时用 recoveryState 代替 isHistoryReadOnly，原只读查询仍可用。（Codex）
 

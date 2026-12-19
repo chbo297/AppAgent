@@ -28,7 +28,7 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
         let raisedPress = CGPoint(x: raisedBar.midX, y: raisedBar.midY)
         XCTAssertEqual(initialBar.minY - raisedBar.minY, 96, accuracy: 0.5)
         XCTAssertEqual(bottomPanel.frame.minY + arcDepth, raisedBar.minY, accuracy: 0.5)
-        XCTAssertEqual(bottomPanel.frame.maxY, raisedBar.maxY + 34, accuracy: 0.5)
+        XCTAssertEqual(bottomPanel.frame.maxY, raisedBar.maxY, accuracy: 0.5)
         XCTAssertEqual(overlay.releaseAction(for: raisedPress), .send)
         XCTAssertEqual(overlay.releaseAction(for: pressPoint), .cancel)
         XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: raisedBar.minX, y: bottomPanel.frame.minY)), .cancel)
@@ -42,14 +42,14 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.releaseAction(for: raisedPress), .edit)
     }
 
-    func testSmallLiftPreservesTallBarAndKeepsLowerArcStableOnExit() {
+    func testSmallLiftPreservesTallBarAndKeepsBottomEdgeStableOnExit() {
         let overlay = AppAgentVoiceInputOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let bar = CGRect(x: 12, y: 708, width: 366, height: 116)
         overlay.inputBarFrame = bar
         let press = CGPoint(x: bar.midX, y: bar.maxY - 1)
         overlay.show(startLocation: press, animated: false)
         XCTAssertEqual(overlay.releaseAction(for: press), .send)
-        let outside = CGPoint(x: bar.midX, y: bar.maxY + 11)
+        let outside = CGPoint(x: bar.midX, y: bar.maxY + 1)
         XCTAssertEqual(overlay.releaseAction(for: outside), .cancel)
         overlay.update(
             recognitionState: .recording,
@@ -65,7 +65,7 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
     }
 
 #if !targetEnvironment(macCatalyst)
-    func testAttachmentPanelKeepsSendRegionAtPressAndClipsBothLowerCorners() throws {
+    func testAttachmentPanelAlignsSendRegionWithInputBarBottomAcrossWidth() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let controller = AppAgentViewController()
         window.rootViewController = controller
@@ -88,18 +88,14 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
         let panel = try XCTUnwrap(overlay.subviews.first { view in
             view is AppAgentVoiceBottomPanelView
         })
-        let safeBottom = controller.view.safeAreaInsets.bottom
-        let edge = bar.maxY + safeBottom
-        XCTAssertGreaterThanOrEqual(safeBottom, 34)
+        XCTAssertGreaterThanOrEqual(controller.view.safeAreaInsets.bottom, 34)
         XCTAssertEqual(panel.frame.minY + 40, bar.minY, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.maxY, edge + 34, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.maxY, bar.maxY, accuracy: 0.5)
         XCTAssertLessThan(panel.frame.maxY, overlay.bounds.maxY)
         XCTAssertEqual(overlay.releaseAction(for: press), .send)
-        XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: press.x, y: edge + 33)), .send)
-        XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: press.x, y: edge + 35)), .cancel)
-        for x in [overlay.bounds.minX + 2, overlay.bounds.maxX - 2] {
-            XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: x, y: edge - 1)), .send)
-            XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: x, y: edge + 3)), .cancel)
+        for x in [overlay.bounds.minX + 2, overlay.bounds.midX, overlay.bounds.maxX - 2] {
+            XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: x, y: bar.maxY - 1)), .send)
+            XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: x, y: bar.maxY + 1)), .cancel)
         }
     }
 #endif
