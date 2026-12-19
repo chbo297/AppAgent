@@ -1,4 +1,4 @@
-/// Geometry only. Buttons, accessibility labels and actions stay in the original document.
+/// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
     static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"])"#
     static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector
@@ -27,6 +27,43 @@ enum AppAgentWorkspaceGlassBridge {
             function box(node) {
                 const r = node.getBoundingClientRect();
                 return [r.left, r.top, r.width, r.height];
+            }
+
+            // Let WebKit parse CSS colors, including Display P3 and alpha. Cache only live surfaces.
+            const tints = new WeakMap();
+            let swatch;
+            function tint(node, style) {
+                let color = style.getPropertyValue("--aa-tint").trim();
+                if (!color) {
+                    return null;
+                }
+                if (color.toLowerCase() === "currentcolor") {
+                    color = style.color;
+                }
+                const cached = tints.get(node);
+                if (cached?.color === color) {
+                    return cached.rgba;
+                }
+                if (!CSS.supports("color",color)) {
+                    return null;
+                }
+                if (!swatch) {
+                    const canvas = document.createElement("canvas");
+                    canvas.width = canvas.height = 1;
+                    swatch = canvas.getContext("2d");
+                }
+                if (!swatch) {
+                    return null;
+                }
+                swatch.clearRect(0,0,1,1);
+                swatch.fillStyle = "transparent";
+                swatch.fillStyle = color;
+                swatch.fillRect(0,0,1,1);
+                const rgba = Array.from(swatch.getImageData(0,0,1,1).data);
+                tints.set(node,{
+                    color, rgba
+                });
+                return rgba;
             }
 
             function buttonAt(x, y) {
@@ -61,12 +98,12 @@ enum AppAgentWorkspaceGlassBridge {
                         continue;
                     }
                     const buttons = [];
-                    if ((node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive" || node.hasAttribute("data-aa-floating")) &&
+                    if (node.dataset.aaPress !== "none" && (node.matches("button,aa-tab") || node.dataset.appagentGlass === "interactive" || node.hasAttribute("data-aa-floating")) &&
                         Math.min(w, h) <= 100) {
                         const candidates = node.matches("button,aa-tab") ? [node] : node.querySelectorAll("button,aa-tab");
                         for (const button of candidates) {
                             const [bx, by, bw, bh] = box(button);
-                            if (bw > 0 && bh > 0 && buttonAt(bx + bw / 2, by + bh / 2) === button &&
+                            if (button.dataset.aaPress !== "none" && bw > 0 && bh > 0 && buttonAt(bx + bw / 2, by + bh / 2) === button &&
                                 button.closest(selector) === node) {
                                 targets.set(id(button), button);
                                 buttons.push([id(button), bx, by, bw, bh]);
@@ -79,7 +116,7 @@ enum AppAgentWorkspaceGlassBridge {
                     const corner = style.borderTopLeftRadius;
                     const radius = (parseFloat(corner) || 0) * (corner.endsWith("%") ? Math.min(w, h) / 100 : 1);
                     items.push({
-                        id: id(node), rect: [x, y, w, h], radius, buttons
+                        id: id(node), rect: [x, y, w, h], radius, buttons, tint: tint(node,style)
                     });
                 }
                 const payload = {
@@ -127,6 +164,17 @@ import WebKit
 /// Native backdrops below the transparent document. The host still decides which touches go to a slot.
 @MainActor
 open class AppAgentWorkspaceGlassWebView: WKWebView {
+    /// 插槽页只滚动网页内的面板。两种渲染器都保留 WebKit 安全区，关闭外层滚动边缘。
+    public var hasSlot = false {
+        didSet {
+            scrollView.isScrollEnabled = !hasSlot
+            scrollView.bounces = false
+            if #available(iOS 26.0, *) {
+                scrollView.topEdgeEffect.isHidden = hasSlot
+            }
+        }
+    }
+
     private var surfaces: [Int: GlassSurface] = [:]
     private var glassEpoch = -1
     private var cssScale: CGFloat = 1
@@ -166,7 +214,12 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
                 insertSubview(surface, at: 0)
             }
             surfaces[key] = surface
-            surface.configure(rect, radius: radius * cssScale, interactive: interactive)
+            var tint: UIColor?
+            if let rgba = item["tint"] as? [UInt8], rgba.count == 4 {
+                tint = UIColor(red: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255,
+                               blue: CGFloat(rgba[2]) / 255, alpha: CGFloat(rgba[3]) / 255)
+            }
+            surface.configure(rect, radius: radius * cssScale, interactive: interactive, tint: tint)
             var active = Set<Int>()
             if surface.acceptsPresses {
                 for row in buttons {
@@ -248,14 +301,18 @@ private final class GlassSurface: UIVisualEffectView {
     private(set) var acceptsPresses = false
     private(set) var radius: CGFloat = 0
 
-    func configure(_ rect: CGRect, radius: CGFloat, interactive: Bool) {
+    private var materialTint: UIColor?
+
+    func configure(_ rect: CGRect, radius: CGFloat, interactive: Bool, tint: UIColor?) {
         frame = rect
         self.radius = min(radius, min(rect.width, rect.height) / 2)
         accessibilityElementsHidden = true
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            if effect == nil || acceptsPresses != interactive {
+            if effect == nil || acceptsPresses != interactive || materialTint != tint {
                 let glass = UIGlassEffect(style: .regular)
+                materialTint = tint
+                glass.tintColor = tint
                 glass.isInteractive = interactive
                 effect = glass
                 acceptsPresses = interactive
@@ -268,6 +325,7 @@ private final class GlassSurface: UIVisualEffectView {
             effect = UIBlurEffect(style: .systemMaterial)
             clipsToBounds = true
         }
+        contentView.backgroundColor = tint
         layer.cornerRadius = self.radius
     }
 }

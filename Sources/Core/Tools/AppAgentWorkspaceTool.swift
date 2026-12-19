@@ -399,6 +399,9 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                            let verify = await Self.verifyInteractions, session.workspace.h5 == updated.h5,
                            let report = try? await verify(session, []) {
                             fields["layoutWarnings"] = report.objectValue?["layoutWarnings"]
+                            if op == "write" {
+                                fields["componentHints"] = report.objectValue?["componentHints"]
+                            }
                             fields["unsupportedActions"] = report.objectValue?["unsupportedActions"]
                             return .json(.object(fields))
                         }

@@ -12,7 +12,6 @@ import WebKit
 private final class AppAgentWorkspaceWebView: AppAgentWorkspaceGlassWebView {
     var touchPolicy = AppAgentWorkspaceUIPolicy()
     var touchPolicyActive = false
-    var hasSlot = false
     var occlusions: [CGRect] = []
 
     /// 最近一次被接受的上报来自哪种模式：auto（脚本自动测量）或 manual（页面 setTouchRegions）。
@@ -511,13 +510,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         // 保持滚动视图默认的安全区调整：WKWebView 只在这种模式下把自身 safeAreaInsets
         // 交给页面的 env(safe-area-inset-*)；页面声明了 viewport-fit=cover，视口仍是整页、不加滚动偏移。
 
-        // 插槽层显示时固定 viewport，面板需要滚动时在 H5 内使用 overflow:auto。
-        // iOS 26 的顶部滚动效果在透明网页快照中会变成黑带。插槽页的外层本来就不滚动。
-        if #available(iOS 26.0, *), next.hasSlot {
-            webView.scrollView.topEdgeEffect.isHidden = true
-        }
-        webView.scrollView.isScrollEnabled = !next.hasSlot
-        webView.scrollView.bounces = false
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.hasSlot = next.hasSlot
         webView.isUserInteractionEnabled = isWorkspaceActive

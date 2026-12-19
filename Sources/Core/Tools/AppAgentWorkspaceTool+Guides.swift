@@ -35,11 +35,13 @@ extension AppAgentWorkspaceTool {
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
                 """),
             Topic("floating", "Floating Buttons · Liquid Glass", """
-                <button data-aa-floating>…</button> or wrap plain buttons in one <div data-aa-floating>.
+                <button data-aa-floating>…</button> or group in <div data-aa-floating>. Add data-aa-above to follow a sheet.
                 """, detail: """
                 Place over a transparent area of the native slot. Use CSS for position, --aa-button-size
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
-                Add no separate glass marker. iOS 26 provides Liquid Glass with press feedback on compact
+                Place data-aa-above outside the sheet (optional target ID, --aa-gap:12px). It hides when crowded.
+                Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
+                iOS 26 provides Liquid Glass with press feedback on compact
                 controls. Older versions blur. Use data-aa-floating="plain" for your own material.
                 The material owns fill, blur, border and shadow. Keep ordinary button actions.
                 """),
@@ -166,16 +168,15 @@ extension AppAgentWorkspaceTool {
             For design references or requirements documents load design-to-page.
 
             COMPONENTS
-            Prefer built-ins. No lookup for the defaults shown below or your own content.
-            For MORE COMPONENTS, customization or unknown APIs, read only the relevant guide with
-            workspace read guide=<key in brackets>. Configure or combine first. Implement only missing parts.
+            Use defaults, customize or combine. Build missing parts freely.
+            For MORE COMPONENTS or options use workspace read guide=<key in brackets>.
             \(components.map(\.summary).joined(separator: "\n"))
 
             MORE COMPONENTS
             \(moreComponents.map(\.summary).joined(separator: "\n"))
 
             PAGE
-            Use responsive layouts, clear hierarchy, compact row actions and native HTML buttons or details.
+            Use responsive layouts, clear hierarchy and native controls.
             \(topics.map(\.summary).joined(separator: "\n"))
             """
         return guides

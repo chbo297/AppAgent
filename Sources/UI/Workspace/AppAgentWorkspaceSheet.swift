@@ -107,6 +107,16 @@ public enum AppAgentWorkspaceSheet {
         details[data-appagent-sheet] > summary::-webkit-details-marker {
             display: none;
         }
+        :where([data-aa-above]) {
+            position:fixed;
+            right:calc(var(--appagent-safe-right,0px) + 16px);
+            bottom:calc(var(--aa-sheet-edge,var(--appagent-safe-bottom,0px)) + var(--aa-gap,12px));
+            pointer-events:auto;
+        }
+        [data-aa-above][data-aa-crowded] {
+            visibility:hidden;
+            pointer-events:none;
+        }
         [data-aa-floating] {
             display:inline-flex;
             flex-direction:column;
@@ -125,7 +135,7 @@ public enum AppAgentWorkspaceSheet {
             color:inherit;
             touch-action:manipulation;
         }
-        [data-aa-floating], [data-aa-floating] > button {
+        :where([data-aa-floating]), :where([data-aa-floating]) > button {
             box-sizing:border-box;
             padding:0;
             border:0;
@@ -135,7 +145,7 @@ public enum AppAgentWorkspaceSheet {
         :where([data-aa-floating]) > button:disabled, button[data-aa-floating]:disabled {
             opacity:.45;
         }
-        [data-aa-floating="plain"] {
+        :where([data-aa-floating="plain"]) {
             background:Canvas;
             color:CanvasText;
         }
@@ -150,7 +160,7 @@ public enum AppAgentWorkspaceSheet {
             backdrop-filter: none;
         }
         [data-appagent-glass], [data-aa-floating]:not([data-aa-floating="plain"]) {
-            \(hasSlot ? "" : "background: rgba(255,255,255,.72); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);")
+            \(hasSlot ? "" : "background: var(--aa-tint,rgba(255,255,255,.72)); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);")
         }
         details[data-appagent-sheet] > summary::before {
             content: "";
@@ -278,6 +288,7 @@ public enum AppAgentWorkspaceSheet {
             }
 
             function publishSheetPosition(sheet, changedByUser) {
+                positionAnchors();
                 let position = null;
                 if (sheet) {
                     const {
@@ -367,9 +378,6 @@ public enum AppAgentWorkspaceSheet {
                 const height = stops[index].height;
                 applyStop(sheet, stops, index);
                 viewportAnimations.get(sheet)?.cancel();
-                if (index !== previousIndex) {
-                    publishSheetPosition(sheet, changedByUser);
-                }
                 if (!isolatedSheet && !matchMedia("(prefers-reduced-motion: reduce)").matches && Math.abs(height - fromHeight) > 1) {
                     const animation = sheet.animate([{
                         height: fromHeight + "px"
@@ -381,6 +389,9 @@ public enum AppAgentWorkspaceSheet {
                         });
                     viewportAnimations.set(sheet, animation);
                     reportSheetAnimation(animation);
+                }
+                if (index !== previousIndex) {
+                    publishSheetPosition(sheet, changedByUser);
                 }
             }
             const summarySizeObserver = new ResizeObserver(entries => {
@@ -457,6 +468,7 @@ public enum AppAgentWorkspaceSheet {
                     const height = Math.min(bounds.expanded, next);
                     if (height !== Math.min(bounds.expanded, previous) || !start.moved) {
                         sheet.style.setProperty("--appagent-sheet-drag-height", height + "px");
+                        positionAnchors();
                         start.moved = true;
                     }
                     let offset = 0;
@@ -665,6 +677,75 @@ public enum AppAgentWorkspaceSheet {
                 }
                 node.querySelectorAll?.(sheetSelector).forEach(enableSheetSwipe);
             }
+            // Independent controls track the actual panel edge, including drag, inertia and animation.
+            const anchors = new Set();
+            const anchorSizes = new ResizeObserver(positionAnchors);
+            function positionAnchors() {
+                if (!sheetLayout?.active || !anchors.size) {
+                    return;
+                }
+                const safe = sheetLayout.insets || {};
+                const top = safe.top || 0;
+                const height = sheetLayout.height;
+                const fixed = Array.from(document.querySelectorAll("[data-aa-floating]:not([data-aa-above])"))
+                    .filter(node => !node.closest(sheetSelector) && getComputedStyle(node).visibility === "visible")
+                    .map(node => node.getBoundingClientRect());
+                for (const node of anchors) {
+                    const target = node.dataset.aaAbove;
+                    const sheet = target ? document.getElementById(target) :
+                        document.querySelector(viewportSelector) || document.querySelector(sheetSelector);
+                    const rect = sheet?.getBoundingClientRect();
+                    const panel = rect?.height ? getComputedStyle(sheet) : null;
+                    // Fixed panels and viewport controls share a bottom edge. During presentation WebKit
+                    // can temporarily report a different viewport origin before the safe area settles.
+                    const attached = panel?.position === "fixed" && panel.bottom === "0px" && panel.transform === "none";
+                    const distance = attached ? rect.height : panel ? height - rect.top : 0;
+                    const parent = node.offsetParent;
+                    let offset = 0;
+                    if (parent && parent !== document.body && getComputedStyle(node).position === "absolute") {
+                        offset = parent.getBoundingClientRect().top + parent.clientTop + parent.clientHeight - parent.scrollTop - height;
+                    }
+                    const bottom = Math.round(Math.max(safe.bottom || 0, distance) + offset) + "px";
+                    if (node.style.getPropertyValue("--aa-sheet-edge") !== bottom) {
+                        node.style.setProperty("--aa-sheet-edge",bottom);
+                    }
+                    const r = node.getBoundingClientRect();
+                    const crowded = r.top < top || fixed.some(other => other.width > 0 && other.height > 0 &&
+                        other.left < r.right && other.right > r.left && other.bottom > r.top && other.top < r.bottom);
+                    if (node.hasAttribute("data-aa-crowded") !== crowded) {
+                        node.toggleAttribute("data-aa-crowded",crowded);
+                    }
+                }
+            }
+
+            function bindAnchors() {
+                anchorSizes.disconnect();
+                for (const node of anchors) {
+                    if (!node.hasAttribute("data-aa-above") || node.closest(sheetSelector)) {
+                        node.style.removeProperty("--aa-sheet-edge");
+                        node.removeAttribute("data-aa-crowded");
+                    }
+                }
+                anchors.clear();
+                for (const node of document.querySelectorAll("[data-aa-above]")) {
+                    if (node.closest(sheetSelector)) {
+                        continue;
+                    }
+                    anchors.add(node);
+                    anchorSizes.observe(node);
+                    const target = node.dataset.aaAbove && document.getElementById(node.dataset.aaAbove);
+                    if (target) {
+                        anchorSizes.observe(target);
+                    }
+                }
+                if (anchors.size) {
+                    document.querySelectorAll("details[data-appagent-sheet],[data-aa-floating]").forEach(node => {
+                        anchorSizes.observe(node);
+                    });
+                    positionAnchors();
+                }
+            }
+
             let initialTopClearanceScheduled = false;
             function applyInitialTopClearance() {
                 const rootStyle = getComputedStyle(document.documentElement);
@@ -713,20 +794,29 @@ public enum AppAgentWorkspaceSheet {
                 }
             }
             bindSheetsIn(document);
+            bindAnchors();
             new MutationObserver(records => {
+                let rebind = false;
                 for (const record of records) {
                     if (record.target.matches?.(sheetSelector)) {
                         enableSheetSwipe(record.target);
                     }
                     record.addedNodes.forEach(bindSheetsIn);
+                    const candidates = "[data-aa-above],[data-appagent-sheet],[data-aa-floating]";
+                    rebind ||= record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(node =>
+                        node.matches?.(candidates) || node.querySelector?.(candidates));
                     const includesSheet = node => node.matches?.(sheetSelector) || node.querySelector?.(sheetSelector);
-                    if (record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(includesSheet)) {
+                    if ((record.type === "attributes" && record.target.matches?.("details")) ||
+                        [...record.addedNodes, ...record.removedNodes].some(includesSheet)) {
                         refreshViewportSheet();
                     }
                 }
+                if (rebind) {
+                    bindAnchors();
+                }
             }).observe(document, {
                 subtree: true, childList: true, attributes: true,
-                attributeFilter: ["data-appagent-sheet", "data-appagent-snaps"]
+                attributeFilter: ["data-appagent-sheet", "data-appagent-snaps", "data-aa-above", "data-aa-floating"]
             });
             document.addEventListener("keydown", event => {
                 const summary = event.target;
@@ -781,6 +871,7 @@ public enum AppAgentWorkspaceSheet {
                 setPixels("--appagent-input-clearance", clearance);
                 setPixels("--appagent-sheet-viewport-height", layout.height);
                 refreshViewportSheet();
+                positionAnchors();
                 if (layout.active && !initialTopClearanceScheduled) {
                     initialTopClearanceScheduled = true;
                     const schedule = () => scheduleSheetLayout(applyInitialTopClearance);

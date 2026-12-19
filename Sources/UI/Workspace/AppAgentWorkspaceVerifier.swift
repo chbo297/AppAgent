@@ -350,7 +350,72 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 warnings.add(label+" adds a glass border. Keep only if intended.");
             }
         }
+        // Component suggestions are optional. Only occupied, overlapping controls produce warnings.
+        const componentHints = new Set();
+        const initialGaps = new WeakMap();
+        function inspectControls() {
+            const sheet = document.querySelector("details[data-appagent-sheet]");
+            const edge = sheet?.getBoundingClientRect().top;
+            const groups = new Set();
+            const buttons = document.querySelectorAll("button,[role=tab],nav a");
+            for (const button of Array.from(buttons).slice(0,256)) {
+                const parent = button.parentElement;
+                const r = button.getBoundingClientRect();
+                if (!parent || !r.width || !r.height || r.top >= innerHeight || r.bottom <= 0 ||
+                    getComputedStyle(button).visibility !== "visible") {
+                    continue;
+                }
+                if (parent.matches("nav,.nav,.tabbar,[role=tablist]") &&
+                    parent.children.length >= 3 && r.top > innerHeight * .65 &&
+                    parent.querySelector('[aria-current],[aria-selected],.active') && !parent.closest("aa-tabbar")) {
+                    componentHints.add("Bottom tabs: <aa-tabbar><aa-tab selected>…</aa-tab>…</aa-tabbar> [h5.tabbar]");
+                }
+                if (!layout.hasSlot || sheet?.contains(button) || r.width > 96 || r.height > 96) {
+                    continue;
+                }
+                const anchor = button.closest("[data-aa-above]");
+                let group = anchor || button;
+                if (!anchor) {
+                    for (let depth = 0; depth < 3 && group; depth++) {
+                        if (["absolute","fixed"].includes(getComputedStyle(group).position)) {
+                            break;
+                        }
+                        group = group.parentElement;
+                    }
+                    if (!group || !["absolute","fixed"].includes(getComputedStyle(group).position)) {
+                        continue;
+                    }
+                    const bounds = group.getBoundingClientRect();
+                    if (bounds.width > 120 || bounds.height > 260) {
+                        continue;
+                    }
+                }
+                const bounds = group.getBoundingClientRect();
+                if (!groups.has(group) && !button.closest(glassSelector + ",[data-aa-floating]") &&
+                    group.querySelectorAll("button").length > 1 && group.querySelector("aa-icon,svg,img")) {
+                    componentHints.add("Shared glass: <div data-aa-floating>…</div> [h5.floating]");
+                }
+                groups.add(group);
+                const x = r.left + r.width / 2;
+                const hit = document.elementFromPoint(x,r.bottom - 2);
+                const cover = hit?.closest('details[data-appagent-sheet],section,aside,[role=dialog]');
+                if (cover && !button.contains(hit) && !cover.contains(button) && visiblePoint(button)) {
+                    warnings.add((button.getAttribute("aria-label") || button.id || "Button").slice(0,40) +
+                        " partially covered by panel. Place its group above the sheet with data-aa-above.");
+                }
+                if (sheet && !anchor) {
+                    const gap = edge - bounds.bottom;
+                    if (!initialGaps.has(group) && gap >= 0 && gap <= 28) {
+                        initialGaps.set(group,gap);
+                    }
+                    if (initialGaps.has(group) && gap < -2 && Math.abs(gap-initialGaps.get(group)) > 8) {
+                        warnings.add("Controls no longer follow the sheet after dragging. Use data-aa-above.");
+                    }
+                }
+            }
+        }
         function inspectLayout() {
+            inspectControls();
             const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a," + glassSelector;
             let remaining = 512;
             for (const node of document.querySelectorAll(controls)) {
@@ -485,6 +550,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         };
         if (steps.length) {
             inspectLayout();
+        }
+        if (componentHints.size) {
+            report.componentHints = Array.from(componentHints);
         }
         if (warnings.size) {
             report.layoutWarnings = Array.from(warnings).slice(0,6);

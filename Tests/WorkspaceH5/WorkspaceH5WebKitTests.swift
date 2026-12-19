@@ -312,6 +312,71 @@ extension H5Tests {
                 ])
             try require(report.objectValue?["passed"] == .bool(true) && report.objectValue?["layoutWarnings"] == nil, "\(report)")
         }
+        run("floating/follows sheet, recovers after full height and supports custom material") {
+            let browser = try H5Browser(content: page("""
+                <div data-aa-floating data-aa-above id="dock" style="--aa-gap:9px;--aa-tint:#2050d0">
+                  <button>A</button><button data-aa-press="none">B</button>
+                </div>
+                <div style="position:fixed;inset:0 0 93px;pointer-events:none">
+                  <button data-aa-above="panel" id="absoluteControl" style="position:absolute;left:12px;right:auto">Action</button>
+                </div>
+                <details data-appagent-sheet data-appagent-initial="240px" id="panel">
+                  <summary>Title</summary><div>Body</div></details>
+                <script>
+                window.gap = () => panel.getBoundingClientRect().top - dock.getBoundingClientRect().bottom;
+                </script>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.offsetHeight === 240 && Math.abs(gap()-9)<1")
+            try browser.assertJS("Math.abs(panel.getBoundingClientRect().top - absoluteControl.getBoundingClientRect().bottom - 12) < 1")
+            try browser.wait("tint and opt-out") {
+                let items = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]]
+                return items?.contains(where: { item in
+                    (item["tint"] as? [Int]) == [32,80,208,255] &&
+                        (item["buttons"] as? [Any])?.count == 1
+                }) == true
+            }
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            try browser.waitForJS("!panel.getAnimations().length && getComputedStyle(dock).visibility === 'hidden'")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("!panel.getAnimations().length && getComputedStyle(dock).visibility === 'visible' && Math.abs(gap()-9)<1")
+            try browser.assertJS("Math.abs(panel.getBoundingClientRect().top - absoluteControl.getBoundingClientRect().bottom - 12) < 1")
+            _ = try browser.evaluate("""
+                dock.dataset.aaFloating = 'plain';
+                dock.style.background = 'linear-gradient(red,blue)';
+                dock.style.border = '2px solid red';
+                null
+                """)
+            try browser.assertJS("""
+                getComputedStyle(dock).borderTopWidth === '2px' &&
+                getComputedStyle(dock).backgroundImage.includes('gradient')
+                """)
+            _ = try browser.evaluate("delete dock.dataset.aaAbove; null")
+            try browser.waitForJS("!dock.style.getPropertyValue('--aa-sheet-edge')")
+        }
+
+        run("verify/advises on custom controls and detects partial panel occlusion without blocking") {
+            let report = try verify("""
+                <div style="position:fixed;bottom:192px;right:15px;display:grid">
+                  <button style="height:44px"><aa-icon name="plus"></aa-icon></button>
+                  <button style="height:44px" id="lower"><aa-icon name="house"></aa-icon></button>
+                </div>
+                <section style="position:fixed;bottom:0;left:0;right:0;height:200px;background:white">
+                  <nav style="position:absolute;bottom:10px">
+                    <button aria-current="page">A</button><button>B</button><button>C</button>
+                  </nav>
+                </section>
+                """, steps: [], slot: true)
+            let hints = report.objectValue?["componentHints"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let warnings = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            try require(hints.count == 2 && warnings.joined().contains("partially covered")
+                        && report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
+
         run("floating/one group surface, separate button, explicit plain and untouched ordinary buttons") {
             let browser = try H5Browser(content: page("""
                 <style>
