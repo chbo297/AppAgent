@@ -32,7 +32,7 @@ The repository keeps implementation files under `Sources/Core` and `Sources/UI` 
 
 - Swift tools version: 6.0 (Swift 6 language mode)
 - Core has no third-party package dependencies
-- The iOS/Catalyst ChatPanel depends on `BODragScroll` 2.2.1 or later; `BOUIKit` 0.3.0 or later
+- The iOS/Catalyst ChatPanel depends on `BODragScroll` 2.2.2 or later; `BOUIKit` 0.3.1 or later
   provides the hit-testing helpers on both platforms
 
 ## Installation
