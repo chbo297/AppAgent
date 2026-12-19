@@ -135,13 +135,26 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致。列表�
 
 用 CSS 调整位置、尺寸、圆角、排列和前景色。`--aa-tint` 设置玻璃颜色，`data-aa-press="none"` 关闭原生按压反馈，保留普通点击。`data-aa-floating="plain"` 可自绘材质。完整选项见 `workspace read guide=h5.floating`。
 
-原生插槽上的主滑动面板默认使用系统玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
+原生插槽上的常规主滑动面板默认使用系统玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
 
 iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按钮组支持系统按压反馈，面板保留网页手势。早期系统使用模糊材质，无原生插槽时使用 CSS 模糊，悬浮底栏仍可接收原生按压。离屏截图以半透明底色近似原生材质。
 
+### Field（输入区域）
+
+`data-aa-field` 把子控件排成一行。首项可用真实的 `input` 或打开宿主搜索页的按钮，尾部操作用并列按钮。保留输入、选区和点击行为。无业务依赖，可放在独立顶栏或面板头部。默认使用玻璃，最小高度 52 px、圆角 12 px。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-tint`。完全自绘用 `data-aa-field="plain"`。多处使用半透明自绘背景时，已有的布局检查最多附一条玻璃建议，不阻止保存。
+
 ### Bottom Sheet（底部滑动面板）
 
-`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。面板背景延伸至底边，内容为同级的全页导航预留空间。没有页面占位时，按安全区和输入栏的较大值避让。没有常驻底栏时，正文可以滑过底部安全区，末尾默认留出安全距离。用 `--aa-footer-inset` 调整两侧缩进。
+常规面板左右各留 8 px。`data-appagent-sheet="fade"` 让面板在安全区内通栏，顶边从透明过渡到正文底色，头部左右各留 8 px。渐变只作用于背景，长度默认跟随头部实际高度。面板外距用 `--aa-sheet-inset`，可设为 0。渐隐款还可用 `--aa-header-inset`、`--aa-fade`、`--aa-sheet-color`。头部可任意组合标题、筛选项和输入区域。展开时自动避让 Workspace 切换按钮。
+
+```html
+<details data-appagent-sheet="fade">
+  <summary><div data-aa-field><input placeholder="搜索"><button>查找</button></div></summary>
+  <div>…</div>
+</details>
+```
+
+`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。面板背景延伸至底边，内容为同级的全页导航预留空间。自动布局时按安全区、底栏和展开输入栏的最大占位避让。没有常驻底栏时，正文可以滑过底部安全区，末尾默认留出安全距离。用 `--aa-footer-inset` 调整两侧缩进。
 
 有底栏时收起仅折叠正文，保留底栏与头部。此时 HTML 的 `details.open` 保持为真，逻辑状态见 `summary[aria-expanded]` 或面板换档事件。高度、布局和交互选项见 `workspace read guide=h5.sheet`。
 

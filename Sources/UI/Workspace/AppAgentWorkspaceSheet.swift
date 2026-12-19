@@ -28,8 +28,8 @@ public enum AppAgentWorkspaceSheet {
         [data-appagent-top], details[data-appagent-sheet] {
             position: fixed;
             box-sizing: border-box;
-            left: calc(var(--appagent-safe-left) + 8px);
-            right: calc(var(--appagent-safe-right) + 8px);
+            left: calc(var(--appagent-safe-left) + var(--aa-edge,8px));
+            right: calc(var(--appagent-safe-right) + var(--aa-edge,8px));
             max-width: 640px;
             margin-inline: auto;
             pointer-events: auto;
@@ -44,6 +44,7 @@ public enum AppAgentWorkspaceSheet {
             padding-left: var(--appagent-toggle-clearance-left, 0px);
         }
         details[data-appagent-sheet] {
+            --aa-edge: max(0px,var(--aa-sheet-inset,8px));
             --sheet-bottom: max(var(--appagent-safe-bottom), var(--appagent-input-clearance, 0px));
             --sheet-limit: var(--appagent-sheet-max-height, 60vh);
             --sheet-height: min(var(--sheet-limit),
@@ -58,7 +59,7 @@ public enum AppAgentWorkspaceSheet {
             font: 15px/1.45 -apple-system, sans-serif;
         }
         \(hasSlot ? nativeMaterial : "")
-        details[data-appagent-sheet="attached"] {
+        details:is([data-appagent-sheet="attached"],[data-appagent-sheet="fade"]) {
             --sheet-inner-bottom: max(var(--appagent-safe-bottom), var(--appagent-input-clearance, 0px));
             --sheet-bottom: 0px;
             bottom: 0;
@@ -67,6 +68,16 @@ public enum AppAgentWorkspaceSheet {
         :where(details[data-appagent-sheet="attached"]) {
             border-end-start-radius: 0;
             border-end-end-radius: 0;
+        }
+        /* Fade the backing only. The header, its material and its hit area stay intact. */
+        details[data-appagent-sheet="fade"] {
+            --aa-edge: max(0px,var(--aa-sheet-inset,0px));
+            max-width:none;
+        }
+        :where(details[data-appagent-sheet="fade"]) {
+            background:linear-gradient(transparent,var(--aa-sheet-color,Canvas) var(--aa-fade,var(--appagent-measured-summary,64px)));
+            border-radius:0;
+            box-shadow:none;
         }
         details[data-appagent-sheet]:not([open]) {
             height: auto;
@@ -104,6 +115,13 @@ public enum AppAgentWorkspaceSheet {
             -webkit-user-select: none;
             cursor: pointer;
             touch-action: none;
+        }
+        details[data-appagent-sheet="fade"] > summary {
+            padding:var(--aa-header-inset,8px);
+            padding-block:0 12px;
+        }
+        details[data-appagent-sheet-layout="viewport"] > summary {
+            margin-left:var(--aa-header-clearance,0px);
         }
         details[data-appagent-sheet] > summary::-webkit-details-marker {
             display: none;
@@ -173,6 +191,48 @@ public enum AppAgentWorkspaceSheet {
             background:Canvas;
             color:CanvasText;
         }
+        :where([data-aa-field]) {
+            display:flex;
+            align-items:center;
+            box-sizing:border-box;
+            min-width:0;
+            min-height:var(--aa-height,52px);
+            padding:0 6px;
+            gap:var(--aa-gap,0px);
+            border-radius:var(--aa-radius,12px);
+            color:CanvasText;
+            background:Canvas;
+            --aa-default-icon-size:22px;
+            --aa-glass-shadow:0 3px 14px rgba(0,0,0,.09);
+            box-shadow:var(--aa-glass-shadow);
+        }
+        :where([data-aa-field] > :is(input,button)) {
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            font:inherit;
+            color:inherit;
+            min-width:44px;
+            min-height:44px;
+            background:transparent;
+            border:none;
+            padding:0 6px;
+            gap:8px;
+        }
+        :where([data-aa-field] > input,[data-aa-field] > button:first-child:not(:has(~ input))) {
+            flex:1;
+            min-width:0;
+            justify-content:flex-start;
+            text-align:start;
+        }
+        :where([data-aa-field] > input) {
+            user-select:text;
+            -webkit-user-select:text;
+            touch-action:auto;
+        }
+        \(AppAgentWorkspaceGlassBridge.field) {
+            \(hasSlot ? "" : "background:var(--aa-tint,rgba(255,255,255,.72)); -webkit-backdrop-filter:blur(18px); backdrop-filter:blur(18px);")
+        }
         :where(button[data-appagent-glass], [data-appagent-glass="interactive"]) {
             border-radius: 999px;
         }
@@ -191,7 +251,7 @@ public enum AppAgentWorkspaceSheet {
         [data-appagent-glass], [data-aa-floating]:not([data-aa-floating="plain"]) {
             \(hasSlot ? "" : "background: var(--aa-tint,rgba(255,255,255,.72)); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);")
         }
-        details[data-appagent-sheet] > summary::before {
+        details[data-appagent-sheet]:where(:not([data-appagent-sheet="fade"])) > summary::before {
             content: "";
             display: block;
             width: 32px;
@@ -321,7 +381,8 @@ public enum AppAgentWorkspaceSheet {
                 if (!sheetLayout.hasSlot && typeof glassLayout !== "undefined") {
                     glassLayout.schedule();
                 }
-                return reserved;
+                // Keep the page bar anchored. Only the sheet body needs room for the expanded input.
+                return reserved && !custom ? Math.max(reserved,inputClearance) : reserved;
             }
 
             function measureStops(sheet, reserved) {
@@ -838,6 +899,16 @@ public enum AppAgentWorkspaceSheet {
                 if (!sheetLayout?.active) {
                     return;
                 }
+                const panel = document.querySelector(viewportSelector);
+                const toggle = sheetLayout.overlays?.find(area => area.kind === "workspaceToggle")?.rect;
+                if (panel && (toggle || panel.style.getPropertyValue("--aa-header-clearance"))) {
+                    const rect = panel.getBoundingClientRect();
+                    const inset = toggle && rect.top < toggle.y + toggle.height && rect.right > toggle.x
+                        ? Math.max(0, Math.ceil(toggle.x + toggle.width - rect.left)) : 0;
+                    if (inset !== (parseFloat(panel.style.getPropertyValue("--aa-header-clearance")) || 0)) {
+                        panel.style.setProperty("--aa-header-clearance",inset + "px");
+                    }
+                }
                 if (mapTools.size) {
                     clipMapTools();
                 }
@@ -907,7 +978,7 @@ public enum AppAgentWorkspaceSheet {
                 }
                 mapTools.clear();
                 document.querySelectorAll(tools).forEach(node => mapTools.add(node));
-                if (anchors.size || mapTools.size) {
+                if (anchors.size || mapTools.size || document.querySelector(sheetSelector)) {
                     document.querySelectorAll("details[data-appagent-sheet],[data-aa-floating]").forEach(node => {
                         anchorSizes.observe(node);
                     });
@@ -984,13 +1055,16 @@ public enum AppAgentWorkspaceSheet {
                         refreshViewportSheet();
                     }
                 }
+                if (!sheetLayout?.hasSlot && typeof glassLayout !== "undefined") {
+                    glassLayout.schedule();
+                }
                 if (rebind) {
                     bindAnchors();
                 }
             }).observe(document, {
                 subtree: true, childList: true, attributes: true,
                 attributeFilter: ["data-appagent-sheet", "data-appagent-initial", "data-appagent-snaps", "data-aa-above",
-                    "data-aa-floating", "data-aa-dock", "data-aa-layer", "variant", "material", "data-aa-input-lift"]
+                    "data-aa-field", "data-aa-floating", "data-aa-dock", "data-aa-layer", "variant", "material", "data-aa-input-lift"]
             });
             document.addEventListener("keydown", event => {
                 const summary = event.target;

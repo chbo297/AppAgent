@@ -15,10 +15,13 @@ extension AppAgentWorkspaceTool {
     static let h5Guides: [String: String] = {
         let components = [
             Topic("sheet", "Bottom Sheet", """
-                Drag with continuous scrolling. Attached search in summary. Page tabs after the sheet.
+                Drag with continuous scrolling. Header in summary, page tabs outside. data-appagent-sheet="fade" fades the top.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
-                Summary moves with the sheet and stays when collapsed. Put attached search here.
+                Summary stays when collapsed. Put attached fields, titles or filters here.
+                fade spans the safe width and fades behind the header. Set --aa-fade for length,
+                --aa-sheet-color for fill, --aa-header-inset for side padding. --aa-sheet-inset
+                sets side gaps (8px, fade 0).
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
                 Put page navigation (h5.tabbar) beside the sheet. No manual heights or drag handlers.
                 Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
@@ -26,7 +29,7 @@ extension AppAgentWorkspaceTool {
                 main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
                 scrolling and scrolls to the top before collapsing. Inertia continues across the boundary.
                 To match a starting height set only data-appagent-initial="40%" or "300px". This replaces
-                the 50% stop and keeps collapsed and full (top safe edge). Over a native slot the panel
+                the 50% stop and keeps collapsed and full (top safe edge). Over a native slot the non-fading panel
                 uses glass. Keep it transparent, or use data-appagent-sheet-material="plain" for custom CSS.
                 Only for custom stops set data-appagent-snaps="collapsed 50% 100%" (% of available height
                 or px). One fixes height. Initial must then match a stop (default second or only).
@@ -42,12 +45,18 @@ extension AppAgentWorkspaceTool {
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
                 data-aa-above follows a sheet (optional ID, --aa-gap:12px). For page-wide tools above sheets use data-aa-layer="page".
                 Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
-                iOS 26 provides Liquid Glass with press feedback on compact
-                controls. Older versions blur. Use data-aa-floating="plain" for your own material.
+                Shared glass has no divider. iOS 26 adds press feedback, older systems blur.
+                Customize shape, size or tint directly. Only data-aa-floating="plain" replaces glass.
                 The material owns fill, blur, border and shadow. Keep ordinary button actions.
                 """),
+            Topic("field", "Search / Input Bar", """
+                Glass <div data-aa-field>…</div> wraps an input or search button plus actions.
+                """, detail: """
+                Add trailing buttons as siblings. Use alone or in summary. Defaults to glass.
+                Style with --aa-height (52px), --aa-radius, --aa-tint, --aa-gap or data-aa-field="plain".
+                """),
             Topic("glass", "Glass", """
-                Transparent panels: data-appagent-glass. Groups: data-appagent-glass="interactive".
+                Other surfaces: data-appagent-glass. Groups: data-appagent-glass="interactive".
                 """, detail: """
                 Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
                 group alone, with ordinary button or aa-tab children and their own click handlers.
@@ -76,7 +85,7 @@ extension AppAgentWorkspaceTool {
                 To cancel selection call preventDefault() on click. With manual on aa-tabbar the page sets
                 selected itself. Use slot="icon" for custom artwork. Style with --aa-gap, --aa-icon-size,
                 --aa-height, --aa-radius, --aa-selection (background) and --aa-active (selected text).
-                Floating tabs use glass. Set material="plain" to draw the background yourself.
+                Floating tabs use glass. Tint with --aa-tint. Only material="plain" replaces glass.
                 """),
             Topic("selection", "Selection Highlight", detail: """
                 <aa-selection>…</aa-selection> highlights any content. Manage selection in the page.
@@ -172,7 +181,7 @@ extension AppAgentWorkspaceTool {
             For design references or requirements documents load design-to-page.
 
             COMPONENTS
-            Start with components. Customize or build beyond them.
+            Glass by default on floating controls, fields and tabs. Tint with --aa-tint. Build beyond components.
             Options: workspace read guide=<bracketed key>.
             \(components.map(\.summary).joined(separator: "\n"))
 

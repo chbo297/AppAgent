@@ -64,6 +64,7 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(overview.contains("示例"))
         let examples = [
             ("sheet", "continuous scrolling", "data-appagent-snaps"),
+            ("field", "<div data-aa-field>", "--aa-height"),
             ("floating", "<button data-aa-floating>", "--aa-button-size"),
             ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
             ("icon", "<aa-icon ", "data-aa-missing"),

@@ -523,6 +523,100 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
+        run("sheet/fade header is independent of fill, inset, toggle and input avoidance") {
+            let browser = try H5Browser(content: page("""
+                <details id="panel" data-appagent-sheet="fade" data-appagent-initial="40%">
+                  <summary><div data-aa-field id="field"><button>Find</button><button>Voice</button></div></summary>
+                  <div id="rows" style="height:1100px">Body</div>
+                </details>
+                <aa-tabbar id="dock"><aa-tab selected>Home</aa-tab><aa-tab>More</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.arrange = input => window.__appAgentWorkspaceLayout({
+                    epoch:7,active:true,width:400,height:800,hasSlot:true,
+                    insets:{
+                        left:10,right:6,top:40,bottom:34
+                    },
+                    overlays:[{
+                        kind:"workspaceToggle",rect:{
+                            x:16,y:46,width:44,height:44
+                        }
+                    }].concat(input ? [{
+                        kind:"inputBar",rect:{
+                            x:6,y:640,width:388,height:60
+                        }
+                    }] : [])
+                });
+                window.rect = node => node.getBoundingClientRect();
+                arrange(false);
+                null
+                """)
+            try browser.waitForJS("rect(panel).left===10 && rect(panel).right===394 && rect(field).left===18")
+            try browser.assertJS("rect(field).top===rect(panel).top")
+            _ = try browser.evaluate("panel.style.setProperty('--aa-header-inset','6px 12px 0');null")
+            try browser.assertJS("rect(field).left===22 && rect(field).top===rect(panel).top")
+            _ = try browser.evaluate("panel.style.removeProperty('--aa-header-inset');null")
+            try browser.wait("field and tab glass only") {
+                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 2
+            }
+            try browser.assertJS("""
+                getComputedStyle(panel).backgroundImage.includes('linear-gradient') && rect(field).height===52 &&
+                getComputedStyle(field).opacity==="1" && rect(rows).bottom===rect(dock).top
+                """)
+            _ = try browser.evaluate("arrange(true);null")
+            try browser.waitForJS("rect(rows).bottom===640 && rect(dock).top===710")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            try browser.waitForJS("rect(panel).top===40 && rect(field).left>=60")
+            _ = try browser.evaluate("field.replaceChildren('Title'); panel.style.setProperty('--aa-sheet-inset','18px');null")
+            try browser.waitForJS("rect(panel).left===28 && rect(panel).right===376")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("rect(field).left===36 && rect(field).bottom<=640")
+            _ = try browser.evaluate("""
+                panel.dataset.appagentSheet="attached";
+                panel.style.removeProperty("--aa-sheet-inset");
+                null
+                """)
+            try browser.waitForJS("rect(panel).left===18 && rect(panel).right===386")
+            _ = try browser.evaluate("panel.style.setProperty('--aa-sheet-inset','0px');null")
+            try browser.waitForJS("rect(panel).left===10 && rect(panel).right===394")
+        }
+        run("field/real input keeps focus, custom material releases the native surface") {
+            let browser = try H5Browser(content: page("""
+                <div data-aa-field id="field"><input id="query"><button>OK</button></div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("native field") {
+                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 1
+            }
+            _ = try browser.evaluate("query.focus();query.value='hello';field.dataset.aaField='plain';null")
+            try browser.wait("custom field") {
+                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 0
+            }
+            try browser.assertJS("document.activeElement===query && query.value==='hello' && query.offsetWidth>200")
+        }
+        run("verify/a single optional hint for repeated translucent custom material") {
+            let html = """
+                <style>
+                button {
+                    background:rgba(255,255,255,.85)
+                }
+                </style>
+                <button data-aa-floating="plain">A</button><button data-aa-floating="plain">B</button>
+                """
+            let result = try verify(html, steps: [], slot: true)
+            let tips = result.objectValue?["componentHints"]?.arrayValue
+            try require(tips?.count == 1 && tips?.first?.stringValue?.contains("--aa-tint") == true, "\(result)")
+            let solid = try verify(html.replacingOccurrences(of: ".85", with: "1"), steps: [], slot: true)
+            try require(solid.objectValue?["componentHints"] == nil, "\(solid)")
+        }
         run("controls/default floating bar supplies native buttons and page lift without a sheet") {
             let browser = try H5Browser(content: page("""
                 <aa-tabbar id=dock><aa-tab selected>Home</aa-tab><aa-tab>Other</aa-tab></aa-tabbar>

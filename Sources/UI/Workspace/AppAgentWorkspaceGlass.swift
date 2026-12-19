@@ -1,20 +1,22 @@
 /// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
-    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"])"#
+    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-appagent-sheet="fade"])"#
     static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
-    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector + "," + floatingTabs
+    static let field = #"[data-aa-field]:not([data-aa-field="plain"])"#
+    static let selector = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + sheetSelector + "," + floatingTabs + "," + field
 
     static let script = #"""
         const glassLayout = (() => {
             const selector = '\#(selector)';
             const tabs = '\#(floatingTabs)';
+            const standalone = tabs + ',\#(field)';
             const ids = new WeakMap();
             let nextID = 0, frame = 0, last = "", targets = new Map();
             const watched = new Set();
             const sizes = new ResizeObserver(schedule);
 
             function schedule() {
-                if (layout?.active && !frame && (layout.hasSlot || last || document.querySelector(tabs))) {
+                if (layout?.active && !frame && (layout.hasSlot || last || document.querySelector(standalone))) {
                     frame = requestAnimationFrame(measure);
                 }
             }
@@ -118,7 +120,7 @@ enum AppAgentWorkspaceGlassBridge {
                 const items = [];
                 targets = new Map();
                 const visible = !touchViewportShifted();
-                const nodes = visible ? document.querySelectorAll(layout.hasSlot ? selector : tabs) : [];
+                const nodes = visible ? document.querySelectorAll(layout.hasSlot ? selector : standalone) : [];
                 const current = new Set(Array.from(nodes).slice(0, 8));
                 for (const node of watched) {
                     if (!current.has(node)) {

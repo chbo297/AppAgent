@@ -428,6 +428,18 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
         }
         function inspectControls() {
+            // One opt-in hint for repeated translucent imitations. A deliberate solid skin stays silent.
+            if (layout.hasSlot && !steps.length) {
+                let count = 0;
+                for (const surface of document.querySelectorAll('[data-aa-floating="plain"],[data-aa-field="plain"],body > aa-tabbar[material="plain"]:not([variant="inline"],[variant="full"])')) {
+                    const style = getComputedStyle(surface);
+                    const alpha = style.backgroundColor.startsWith("rgba(") ? parseFloat(style.backgroundColor.split(",").pop()) : 1;
+                    if (surface.offsetWidth && style.visibility === "visible" && alpha > 0 && alpha < 1 && ++count === 2) {
+                        componentHints.add("For glass, omit plain and CSS borders/dividers. Tint with --aa-tint. Keep plain for custom artwork.");
+                        break;
+                    }
+                }
+            }
             const sheet = document.querySelector("details[data-appagent-sheet]");
             const edge = sheet?.getBoundingClientRect().top;
             const groups = new Set();
