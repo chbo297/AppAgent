@@ -150,6 +150,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 let data = try JSONSerialization.data(withJSONObject: raw)
                 var report = try JSONDecoder().decode([String: JSONValue].self, from: data)
                 // 只报告尝试过的调用类型。即使页面乐观更新成功，也不能据此判定原生交互通过。
+                if !self.nativeActions.isEmpty || !self.unsupported.isEmpty {
+                    report["domPassed"] = report["passed"]
+                }
                 if !self.unsupported.isEmpty {
                     report["unsupportedActions"] = .array(self.unsupported.sorted().map(JSONValue.string))
                     report["passed"] = .bool(false)
@@ -241,13 +244,14 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             case "text": return node.innerText?.trim().slice(0, 512) ?? null;
             case "valid": return node.validity?.valid ?? null;
             case "height": return Math.round(node.getBoundingClientRect().height);
-            case "value": case "checked": case "open": return node[step.property] ?? null;
+            case "top": return Math.round(node.getBoundingClientRect().top);
+            case "open": return node.hasAttribute("data-aa-collapsed") ? false : node.open ?? null;
+            case "value": case "checked": return node[step.property] ?? null;
             case "aria-current": case "aria-selected": case "aria-expanded": return node.getAttribute(step.property);
             default: throw Error("Unsupported observed property");
             }
         }
-        function act(step) {
-            const node = select(step.target);
+        function act(step, node = select(step.target)) {
             if (!node) {
                 throw Error("Target missing");
             }
@@ -353,6 +357,76 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         // Component suggestions are optional. Only occupied, overlapping controls produce warnings.
         const componentHints = new Set();
         const initialGaps = new WeakMap();
+        // In the existing disposable copy only. A normal sheet with header needs no probe.
+        function inspectPanelMotion() {
+            if (!layout.hasSlot || !layout.prefersViewportSheet) {
+                return;
+            }
+            const main = document.querySelector('details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]');
+            let panel = main;
+            if (!main) {
+                if (document.querySelector("details[data-appagent-sheet]")) {
+                    return;
+                }
+                // Only consider a wide bottom overlay with scrollable content. No full-page lists.
+                let node = document.elementFromPoint(innerWidth / 2, innerHeight * .84);
+                let scrolling = false;
+                while (node && node !== document.body) {
+                    const style = getComputedStyle(node);
+                    const r = node.getBoundingClientRect();
+                    scrolling ||= ["auto","scroll"].includes(style.overflowY) && r.width >= innerWidth * .6;
+                    if (scrolling && ["absolute","fixed"].includes(style.position) &&
+                        r.top >= innerHeight * .2 && r.height >= innerHeight * .18 &&
+                        r.width >= innerWidth * .72 && r.bottom >= innerHeight * .88) {
+                        panel = node;
+                        break;
+                    }
+                    node = node.parentElement;
+                }
+            }
+            if (!panel || panel.dataset.appagentSnaps?.trim().split(/\\s+/).length === 1) {
+                return;
+            }
+            const top = panel.getBoundingClientRect().top;
+            if (top < innerHeight * .25 || top > innerHeight * .9) {
+                return;
+            }
+            let bar;
+            // A separate top search bar and a bottom toolbar do not belong to this panel.
+            const candidate = document.elementFromPoint(innerWidth / 2, top - 26);
+            for (let node = candidate; node && node !== document.body; node = node.parentElement) {
+                const r = node.getBoundingClientRect();
+                if (node.closest("[data-aa-above]")) {
+                    break;
+                }
+                if (r.width >= innerWidth * .55 && r.height >= 30 && r.height <= 90 &&
+                    top - r.bottom >= -4 && top - r.bottom <= 22 &&
+                    (node.matches("input,button,[role=search],[role=searchbox]") ||
+                    node.querySelector("input,button,[role=searchbox]"))) {
+                    bar = [node,r.top];
+                    break;
+                }
+            }
+            if (main && !bar) {
+                return;
+            }
+            const target = main?.firstElementChild || panel;
+            try {
+                act({
+                    action:"dragUp"
+                },target);
+            } catch {
+                return;
+            }
+            const dy = panel.getBoundingClientRect().top - top;
+            if (!main && Math.abs(dy) < 2) {
+                warnings.add("Bottom panel stayed fixed on drag. If movable, use h5.sheet with attached search in summary.");
+            }
+            if (bar && dy < -12 && Math.abs(bar[0].getBoundingClientRect().top - bar[1] - dy) > 8 &&
+                getComputedStyle(bar[0]).visibility === "visible") {
+                warnings.add("Bar above panel did not follow. Put attached controls in summary or use data-aa-above.");
+            }
+        }
         function inspectControls() {
             const sheet = document.querySelector("details[data-appagent-sheet]");
             const edge = sheet?.getBoundingClientRect().top;
@@ -459,7 +533,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                     continue;
                 }
                 const bar = parent.getBoundingClientRect();
-                const top = Math.round(rect.top-bar.top), bottom = Math.round(bar.bottom-rect.bottom);
+                const padding = parent.matches("aa-tabbar") ? getComputedStyle(parent) : null;
+                const top = Math.round(rect.top - bar.top - (parseFloat(padding?.paddingTop) || 0));
+                const bottom = Math.round(bar.bottom - rect.bottom - (parseFloat(padding?.paddingBottom) || 0));
                 if (rect.height >= bar.height*0.65 && Math.abs(top-bottom) > 2) {
                     warnings.add(label+" selected inset top/bottom "+top+"/"+bottom+"px; check centering");
                 }
@@ -551,7 +627,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         if (steps.length) {
             inspectLayout();
         }
-        if (componentHints.size) {
+        if (!steps.length) {
+            inspectPanelMotion();
+        }
+        if (componentHints.size && !steps.length) {
             report.componentHints = Array.from(componentHints);
         }
         if (warnings.size) {

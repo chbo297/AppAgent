@@ -82,7 +82,8 @@ public enum AppAgentWorkspaceSheet {
         details[data-appagent-sheet][data-appagent-sheet-layout="viewport"] {
             bottom: 0;
             box-sizing: border-box;
-            --sheet-inner-bottom: max(var(--appagent-safe-bottom), var(--appagent-input-clearance, 0px));
+            --sheet-obstruction: max(var(--appagent-input-clearance, 0px), var(--aa-page-bottom, 0px));
+            --sheet-inner-bottom: max(var(--appagent-safe-bottom), var(--sheet-obstruction));
             --sheet-available: max(0px, calc(var(--appagent-sheet-viewport-height, 100vh)
                 - var(--appagent-safe-top) - var(--sheet-inner-bottom)));
             --sheet-summary: var(--appagent-measured-summary, var(--appagent-sheet-summary-height, 48px));
@@ -110,8 +111,12 @@ public enum AppAgentWorkspaceSheet {
         :where([data-aa-above]) {
             position:fixed;
             right:calc(var(--appagent-safe-right,0px) + 16px);
-            bottom:calc(var(--aa-sheet-edge,var(--appagent-safe-bottom,0px)) + var(--aa-gap,12px));
             pointer-events:auto;
+        }
+        /* Opting into tracking gives the anchor the vertical axis, even over a fallback bottom. */
+        [data-aa-above] {
+            top:auto !important;
+            bottom:calc(var(--aa-sheet-edge,var(--appagent-safe-bottom,0px)) + var(--aa-gap,12px)) !important;
         }
         [data-aa-above][data-aa-crowded] {
             visibility:hidden;
@@ -187,9 +192,27 @@ public enum AppAgentWorkspaceSheet {
         details[data-appagent-sheet-continuous][data-appagent-sheet-dragging] {
             --sheet-height: var(--appagent-sheet-drag-height) !important;
         }
+        details[data-appagent-sheet-layout="viewport"][data-aa-has-footer] > :nth-child(3) {
+            position:absolute;
+            bottom:var(--sheet-inner-bottom);
+            left:var(--aa-footer-inset,0px);
+            right:var(--aa-footer-inset,0px);
+            margin:0;
+        }
+        /* Move the safe inset inside scrolling content. Only a fixed footer or input blocks it. */
+        details[data-appagent-sheet][data-appagent-sheet-layout="viewport"][open]:not([data-aa-has-footer]) {
+            --sheet-body-inset: var(--sheet-obstruction);
+            padding-bottom: var(--sheet-body-inset);
+        }
+        :where(details[data-appagent-sheet-layout="viewport"]:not([data-aa-has-footer]) > :nth-child(2)) {
+            padding-bottom: max(0px, calc(var(--sheet-inner-bottom) - var(--sheet-body-inset, 0px)));
+        }
+        details[data-appagent-sheet][data-aa-collapsed]:not([data-appagent-sheet-dragging]) > :nth-child(2) {
+            visibility:hidden;
+        }
         details[data-appagent-sheet] > :nth-child(2) {
             box-sizing: border-box;
-            max-height: max(0px, calc(var(--sheet-height) - var(--appagent-measured-summary, var(--appagent-sheet-summary-height, 48px)) - var(--sheet-inner-bottom, 0px)));
+            max-height: max(0px, calc(var(--sheet-height) - var(--appagent-measured-summary, var(--appagent-sheet-summary-height, 48px)) - var(--sheet-body-inset, var(--sheet-inner-bottom, 0px)) - var(--aa-footer-height, 0px)));
             overflow-y: auto;
             overscroll-behavior: contain;
             padding-inline: 16px;
@@ -210,8 +233,10 @@ public enum AppAgentWorkspaceSheet {
                 ? setSheetTouchDragging : () => {};
             const reportSheetAnimation = typeof trackSheetTouchAnimation === "function"
                 ? trackSheetTouchAnimation : () => {};
-            const observedSummaries = new WeakSet();
+            const observedChrome = new WeakSet();
             const viewportSelector = 'details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]';
+            const pageBarSelector = 'body > aa-tabbar:not([variant="inline"]),body > [data-aa-dock]';
+            let pageBar = null;
             const viewportAnimations = new WeakMap();
             let sheetLayout = null;
             let sheetLayoutPending = false;
@@ -228,13 +253,45 @@ public enum AppAgentWorkspaceSheet {
                     parseFloat(value) > 0 && (!value.endsWith("%") || parseFloat(value) <= 100));
             }
 
+            function sheetFooter(sheet) {
+                const footer = sheet.children[2];
+                return footer && !footer.matches("script,style,template,link") ? footer : null;
+            }
+
             function measureStops(sheet) {
+                // Page navigation is a sibling. Only its occupied edge constrains sheet content.
+                const bar = document.querySelector(pageBarSelector);
+                if (bar !== pageBar) {
+                    if (pageBar) {
+                        chromeSizeObserver.unobserve(pageBar);
+                        observedChrome.delete(pageBar);
+                    }
+                    pageBar = bar;
+                    if (bar) {
+                        observeChrome(bar);
+                    }
+                }
+                // WebKit can still have its pre-resize viewport when the host reports new insets.
+                // Read the bar's own bottom edge and size together, never mix the two viewports.
+                const barStyle = bar && getComputedStyle(bar);
+                const reserved = bar?.offsetHeight && barStyle.position === "fixed"
+                    ? Math.max(0, bar.offsetHeight + (parseFloat(barStyle.bottom) || 0) + (parseFloat(barStyle.marginBottom) || 0)) : 0;
+                sheet.style.setProperty("--aa-page-bottom", reserved + "px");
                 const style = getComputedStyle(sheet);
-                const bottom = Math.max(parseFloat(style.getPropertyValue("--appagent-safe-bottom")) || 0,
+                const bottom = Math.max(reserved, parseFloat(style.getPropertyValue("--appagent-safe-bottom")) || 0,
                     parseFloat(style.getPropertyValue("--appagent-input-clearance")) || 0);
                 const available = Math.max(0, sheetLayout.height - (sheetLayout.insets?.top || 0) - bottom);
                 const header = sheet.firstElementChild.offsetHeight;
-                const summary = Math.min(available, header);
+                // Native details hides all siblings of summary when closed. Keep the footer mounted
+                // and collapse only the body for the three-part layout.
+                const footer = sheetFooter(sheet);
+                if (footer) {
+                    sheet.open = true;
+                    observeChrome(footer);
+                }
+                const footerHeight = footer?.offsetHeight || 0;
+                sheet.style.setProperty("--aa-footer-height", footerHeight + "px");
+                const summary = Math.min(available, header + footerHeight);
                 function stopHeight(value) {
                     if (value === "collapsed") {
                         return summary;
@@ -280,7 +337,16 @@ public enum AppAgentWorkspaceSheet {
                 });
                 sheet.dataset.appagentSheetSize = stop.detent === "full" ? "large" : "medium";
                 sheet.style.setProperty("--sheet-body", stop.body + "px");
-                sheet.open = stop.detent !== "collapsed";
+                const collapsed = stop.detent === "collapsed";
+                const footer = sheetFooter(sheet);
+                sheet.open = !collapsed || !!footer;
+                sheet.toggleAttribute("data-aa-collapsed", collapsed && !!footer);
+                if (footer) {
+                    sheet.firstElementChild.setAttribute("aria-expanded", String(!collapsed));
+                } else if (sheet.hasAttribute("data-aa-has-footer")) {
+                    sheet.firstElementChild.removeAttribute("aria-expanded");
+                }
+                sheet.toggleAttribute("data-aa-has-footer", !!footer);
                 sheet.toggleAttribute("data-appagent-sheet-continuous", stops.length > 1);
                 if (index < stops.length - 1 && sheet.children[1]?.scrollTop) {
                     sheet.children[1].scrollTop = 0;
@@ -394,17 +460,34 @@ public enum AppAgentWorkspaceSheet {
                     publishSheetPosition(sheet, changedByUser);
                 }
             }
-            const summarySizeObserver = new ResizeObserver(entries => {
+            // Safe-area padding can change without resizing the content box.
+            function observeChrome(element) {
+                if (!observedChrome.has(element)) {
+                    observedChrome.add(element);
+                    chromeSizeObserver.observe(element, {
+                        box: "border-box"
+                    });
+                }
+            }
+
+            const chromeSizeObserver = new ResizeObserver(entries => {
                 for (const {target} of entries) {
+                    if (target === pageBar) {
+                        refreshViewportSheet();
+                        continue;
+                    }
                     const sheet = target.parentElement;
-                    if (!target.isConnected || !sheet?.matches("details[data-appagent-sheet]") || target !== sheet.firstElementChild) {
-                        summarySizeObserver.unobserve(target);
-                        observedSummaries.delete(target);
+                    const isFooter = sheet && target === sheetFooter(sheet);
+                    if (!target.isConnected || !sheet?.matches("details[data-appagent-sheet]") ||
+                        (!isFooter && target !== sheet.firstElementChild)) {
+                        chromeSizeObserver.unobserve(target);
+                        observedChrome.delete(target);
                         continue;
                     }
                     const height = target.offsetHeight + "px";
-                    if (sheet.style.getPropertyValue("--appagent-measured-summary") !== height) {
-                        sheet.style.setProperty("--appagent-measured-summary", height);
+                    const key = isFooter ? "--aa-footer-height" : "--appagent-measured-summary";
+                    if (sheet.style.getPropertyValue(key) !== height) {
+                        sheet.style.setProperty(key, height);
                         if (sheet.matches(viewportSelector)) {
                             refreshViewportSheet();
                         }
@@ -417,6 +500,9 @@ public enum AppAgentWorkspaceSheet {
             }
 
             function sheetOwnsTouch(sheet, target) {
+                if (sheet.matches(viewportSelector) && sheetFooter(sheet)?.contains(target)) {
+                    return false;
+                }
                 for (let node = target; node && node !== sheet; node = node.parentElement) {
                     if (boundSheets.has(node) || node.matches("input,select,textarea,[contenteditable]:not([contenteditable=false])")) {
                         return false;
@@ -449,9 +535,8 @@ public enum AppAgentWorkspaceSheet {
                     return false;
                 }
                 summary.style.touchAction = "none";
-                if (sheet.hasAttribute("data-appagent-sheet") && !observedSummaries.has(summary)) {
-                    observedSummaries.add(summary);
-                    summarySizeObserver.observe(summary);
+                if (sheet.hasAttribute("data-appagent-sheet")) {
+                    observeChrome(summary);
                 }
                 if (boundSheets.has(sheet)) {
                     return true;
@@ -806,7 +891,11 @@ public enum AppAgentWorkspaceSheet {
                     rebind ||= record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(node =>
                         node.matches?.(candidates) || node.querySelector?.(candidates));
                     const includesSheet = node => node.matches?.(sheetSelector) || node.querySelector?.(sheetSelector);
-                    if ((record.type === "attributes" && record.target.matches?.("details")) ||
+                    const pageBarChanged = (record.type === "attributes" && record.target.parentElement === document.body &&
+                        (record.attributeName === "data-aa-dock" || record.target.matches("aa-tabbar"))) ||
+                        (record.target === document.body &&
+                        [...record.addedNodes, ...record.removedNodes].some(node => node === pageBar || node.matches?.(pageBarSelector)));
+                    if (pageBarChanged || record.target.matches?.(sheetSelector) ||
                         [...record.addedNodes, ...record.removedNodes].some(includesSheet)) {
                         refreshViewportSheet();
                     }
@@ -816,7 +905,7 @@ public enum AppAgentWorkspaceSheet {
                 }
             }).observe(document, {
                 subtree: true, childList: true, attributes: true,
-                attributeFilter: ["data-appagent-sheet", "data-appagent-snaps", "data-aa-above", "data-aa-floating"]
+                attributeFilter: ["data-appagent-sheet", "data-appagent-initial", "data-appagent-snaps", "data-aa-above", "data-aa-floating", "data-aa-dock", "variant"]
             });
             document.addEventListener("keydown", event => {
                 const summary = event.target;
@@ -838,7 +927,7 @@ public enum AppAgentWorkspaceSheet {
                 const summary = event.target.closest?.("summary");
                 const sheet = summary?.parentElement;
                 if (sheetStops.has(sheet) && summary === sheet.firstElementChild && sheetLayout?.active
-                    && !event.defaultPrevented && !event.target.closest("a,button,input,select,textarea")) {
+                    && !event.defaultPrevented && !event.target.closest("a,button,input,select,textarea,label,[role=button],[contenteditable=true]")) {
                     event.preventDefault();
                     const prior = viewportDetent(sheet);
                     commitViewportSheet(sheet, (prior + 1) % sheetStops.get(sheet).stops.length, sheet.getBoundingClientRect().height, prior);

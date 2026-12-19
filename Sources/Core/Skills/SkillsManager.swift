@@ -54,14 +54,13 @@ public actor SkillsManager {
             modify. Preserve behavior outside the requested change.
             Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
             and other variable content to current app data. Use a neutral empty state when data is unavailable.
-            For a visual reference, compare the major regions in viewport proportions: anchored or floating
-            edges, panel height, spacing and scroll boundaries. Match materials, colors, type and corners.
+            Plan layers and scroll boundaries first. Keep page navigation outside panels and local tabs inside.
+            Build the frame, then fill sections. Match viewport proportions, spacing, materials, colors, type and corners.
             Only reproduce visible borders, dividers, gradients and shadows. A text-only brief guides behavior and hierarchy.
             Use the built-ins in workspace guide=h5. Match visible interaction cues, including a bottom sheet's
             initial position and what stays visible when collapsed. Keep controls functional and use matching
             icons or artwork even beside text. Avoid glyph substitutes. Never use a full screenshot as the UI.
-            Show the initial layout, then fill its sections in place. Compare a rendered screenshot with the
-            reference at the same viewport proportions. For key interactions, run workspace verify and assert the intended
+            Compare a rendered screenshot with the reference. Run workspace verify and assert the intended
             state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.
             Fix and rerun failures. Identify native or host behavior that still needs a device check.
             For preview requests, leave the host unchanged. For lasting changes, use the host's save and activation

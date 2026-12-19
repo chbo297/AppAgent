@@ -15,11 +15,12 @@ extension AppAgentWorkspaceTool {
     static let h5Guides: [String: String] = {
         let components = [
             Topic("sheet", "Bottom Sheet", """
-                Drag between collapsed, half and full screen with continuous scrolling.
+                Drag with continuous scrolling. Attached search in summary. Page tabs after the sheet.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
-                Keep the built-in grip and gestures. First child summary stays visible when collapsed.
-                It can be empty or contain controls. Put scrolling content in one sibling div. No text required.
+                Summary moves with the sheet and stays when collapsed. Put attached search here.
+                Second child scrolls (may be empty). Optional third child pins sheet-local actions.
+                Put page navigation (h5.tabbar) beside the sheet. No manual heights or drag handlers.
                 Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
                 The first sheet uses viewport layout without a slot or when the slot prefers it. To choose the
                 main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
@@ -68,11 +69,13 @@ extension AppAgentWorkspaceTool {
         let moreComponents = [
             Topic("tabbar", "Tab Bar", detail: """
                 <aa-tabbar><aa-tab icon="house" selected>…</aa-tab><aa-tab>…</aa-tab></aa-tabbar>
+                Directly in body: floating page bar outside sheets. Nested: inline tabs.
+                Override with variant="full" (edge-to-edge), "floating" or "inline".
                 Direct aa-tab children share the row equally. Mark one selected. Use disabled to exclude a tab.
-                Selection is automatic. Update page content on change using event.detail.tab.
+                Selection is automatic. Update content on change using event.detail.tab.
                 To cancel selection call preventDefault() on click. With manual on aa-tabbar the page sets
                 selected itself. Use slot="icon" for custom artwork. Style with --aa-gap, --aa-icon-size,
-                --aa-radius, --aa-selection (background) and --aa-active (selected text).
+                --aa-height, --aa-radius, --aa-selection (background) and --aa-active (selected text).
                 For glass use data-appagent-glass="interactive" on the transparent bar.
                 """),
             Topic("selection", "Selection Highlight", detail: """
@@ -116,10 +119,10 @@ extension AppAgentWorkspaceTool {
                 Actions: tap, dragUp, dragDown, scroll (bring target into view), input (commit string value),
                 type (before commit), assert. Scroll offscreen targets into view first.
                 Observe target or set observe to another selector. property is text, value, valid, checked,
-                open, visible, height, aria-current, aria-selected or aria-expanded. Set equals to the final
+                open, visible, height, top, aria-current, aria-selected or aria-expanded. Set equals to the final
                 value (array in DOM order for multiple matches) or change to increase, decrease or different.
                 Use assert with equals for unchanged conditions. Exercise the final action, not just its menu.
-                requiresDevice means the native result needs a receipt. Failed checks do not roll back content.
+                requiresDevice needs a native receipt. Fix failed DOM steps. Checks never roll back content.
                 """),
             Topic("layout", "Layout & touch", """
                 Use a scrollable full page without a slot. Over a slot, transparent areas
@@ -168,8 +171,8 @@ extension AppAgentWorkspaceTool {
             For design references or requirements documents load design-to-page.
 
             COMPONENTS
-            Use defaults, customize or combine. Build missing parts freely.
-            For MORE COMPONENTS or options use workspace read guide=<key in brackets>.
+            Start with components. Customize or build beyond them.
+            Options: workspace read guide=<bracketed key>.
             \(components.map(\.summary).joined(separator: "\n"))
 
             MORE COMPONENTS

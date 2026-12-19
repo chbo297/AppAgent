@@ -47,22 +47,53 @@ public enum AppAgentWorkspaceControls {
         :where(aa-label[vertical],aa-tab,aa-tabbar) {
             font:500 11px/1.15 -apple-system,system-ui,sans-serif;
         }
-        :where(aa-selection,aa-tab) {
-            border-radius:var(--aa-radius,999px); box-sizing:border-box;
-        }
         :where(aa-selection) {
             display:inline-flex; justify-content:center; align-items:center;
+            border-radius:var(--aa-radius,999px); box-sizing:border-box;
         }
         :where(aa-selection,aa-tab[selected]) {
-            background:var(--aa-selection,#e8f2ff); color:var(--aa-active,#0969dc);
+            background:var(--aa-selection,var(--aa-local-selection,#e8f2ff)); color:var(--aa-active,#0969dc);
         }
         :where(aa-tabbar) {
             display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);
-            box-sizing:border-box; height:56px; padding:3px; border-radius:var(--aa-radius,999px);
+            box-sizing:border-box; height:var(--aa-height,56px); padding:3px; border-radius:var(--aa-radius,999px);
             background:white; color:#303640; align-items:stretch; justify-items:stretch;
+        }
+        :where(body > aa-tabbar:not([variant="inline"]),body > [data-aa-dock]) {
+            position:fixed;
+            z-index:1;
+            left:calc(var(--appagent-safe-left,0px) + var(--aa-dock-inset,16px));
+            right:calc(var(--appagent-safe-right,0px) + var(--aa-dock-inset,16px));
+            bottom:max(var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px)),var(--appagent-input-clearance,0px));
+            pointer-events:auto;
+        }
+        :where(body > aa-tabbar:not([variant="inline"],[variant="full"]),aa-tabbar[variant="floating"]) {
+            box-shadow:0 1px 8px rgba(0,0,0,.10);
+        }
+        :where(aa-tabbar[variant="full"]) {
+            border-radius:var(--aa-radius,16px) var(--aa-radius,16px) 0 0;
+        }
+        :where(body > aa-tabbar[variant="full"]) {
+            --aa-fill:max(0px,calc(var(--appagent-safe-bottom,env(safe-area-inset-bottom,0px)) - var(--appagent-input-clearance,0px)));
+            left:0; right:0; bottom:var(--appagent-input-clearance,0px);
+            height:calc(var(--aa-height,56px) + var(--aa-fill));
+            padding:3px calc(3px + var(--appagent-safe-right,0px)) calc(3px + var(--aa-fill)) calc(3px + var(--appagent-safe-left,0px));
+        }
+        :where(aa-tabbar[variant="inline"],:not(body) > aa-tabbar:not([variant="floating"],[variant="full"])) {
+            --aa-local-radius:0px;
+            --aa-local-selection:transparent;
+            --aa-local-indicator:inset 0 -2px currentColor;
+            --aa-local-axis:row;
+            background:transparent; border-radius:var(--aa-radius,0px);
+            height:var(--aa-height,44px); padding:0; font-size:15px;
         }
         :where(aa-tab) {
             cursor:pointer; touch-action:manipulation; min-height:0; font:inherit;
+            flex-direction:var(--aa-local-axis,column);
+            border-radius:var(--aa-radius,var(--aa-local-radius,999px));
+        }
+        :where(aa-tab[selected]) {
+            box-shadow:var(--aa-indicator,var(--aa-local-indicator,none));
         }
         :where(aa-tab[disabled]) {
             opacity:.45; cursor:default;

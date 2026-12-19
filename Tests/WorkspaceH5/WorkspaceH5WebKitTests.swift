@@ -186,7 +186,7 @@ extension H5Tests {
         return try content(files: files, slot: slot)
     }
 
-    static func verify(_ html: String, steps: [[String: Any]], slot: Bool = false, supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
+    static func verify(_ html: String, steps: [[String: Any]], slot: Bool = false, viewport: Bool = false, supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
         let values = try JSONDecoder().decode([JSONValue].self, from: JSONSerialization.data(withJSONObject: steps))
         var result: Result<JSONValue, Error>?
         Task { @MainActor in
@@ -196,7 +196,7 @@ extension H5Tests {
                     workspace.slots["canvas"] = .init(isShown: true)
                 }
                 let layout: [String: Any] = ["width": 400, "height": 800, "epoch": 1, "active": true, "hasSlot": slot,
-                                            "insets": ["top": 40, "bottom": 20]]
+                                            "prefersViewportSheet": viewport, "insets": ["top": 40, "bottom": 20]]
                 result = .success(try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: values,
                                                                            supportsAction: supportsAction))
             } catch {
@@ -314,7 +314,7 @@ extension H5Tests {
         }
         run("floating/follows sheet, recovers after full height and supports custom material") {
             let browser = try H5Browser(content: page("""
-                <div data-aa-floating data-aa-above id="dock" style="--aa-gap:9px;--aa-tint:#2050d0">
+                <div data-aa-floating data-aa-above id="dock" style="top:60px;bottom:56%;--aa-gap:9px;--aa-tint:#2050d0">
                   <button>A</button><button data-aa-press="none">B</button>
                 </div>
                 <div style="position:fixed;inset:0 0 93px;pointer-events:none">
@@ -356,7 +356,7 @@ extension H5Tests {
                 getComputedStyle(dock).backgroundImage.includes('gradient')
                 """)
             _ = try browser.evaluate("delete dock.dataset.aaAbove; null")
-            try browser.waitForJS("!dock.style.getPropertyValue('--aa-sheet-edge')")
+            try browser.waitForJS("!dock.style.getPropertyValue('--aa-sheet-edge') && getComputedStyle(dock).top==='60px'")
         }
 
         run("verify/advises on custom controls and detects partial panel occlusion without blocking") {
@@ -523,6 +523,315 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
+        run("controls/standalone bar avoids the larger of safe inset and input while inline bars stay in flow") {
+            let browser = try H5Browser(content: page("""
+                <aa-tabbar id=dock><aa-tab>Home</aa-tab></aa-tabbar>
+                <div><aa-tabbar id=embedded><aa-tab>More</aa-tab></aa-tabbar></div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.resizeBars = y => window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, width:400, height:800,
+                    insets:{
+                        bottom:34, left:20, right:10
+                    },
+                    overlays:[{kind:"inputBar",rect:{
+                        x:0, y, width:400, height:50
+                    }}]
+                });
+                resizeBars(716);
+                null
+                """)
+            try browser.waitForJS("dock.getBoundingClientRect().bottom===716 && dock.getBoundingClientRect().left===36")
+            try browser.assertJS("""
+                dock.offsetHeight===56 && dock.getBoundingClientRect().right===innerWidth-26 &&
+                    parseFloat(getComputedStyle(dock).borderBottomLeftRadius)>=28 &&
+                    parseFloat(getComputedStyle(dock).paddingBottom)===3
+                """)
+            _ = try browser.evaluate("resizeBars(790); null")
+            try browser.waitForJS("dock.getBoundingClientRect().bottom===766 && getComputedStyle(embedded).position==='static'")
+        }
+        run("controls/full, floating and inline variants keep button bounds and local ownership") {
+            let browser = try H5Browser(content: page("""
+                <aa-tabbar id=dock variant=full><aa-tab selected id=item>Home</aa-tab></aa-tabbar>
+                <section><aa-tabbar id=localBar><aa-tab selected id=one>One</aa-tab></aa-tabbar></section>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.layoutTabs = y => window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, width:400, height:800,
+                    insets:{
+                        bottom:34, left:20, right:10
+                    },
+                    overlays:[{kind:"inputBar",rect:{
+                        x:0, y, width:400, height:50
+                    }}]
+                });
+                window.box = e => e.getBoundingClientRect();
+                layoutTabs(800);
+                null
+                """)
+            try browser.waitForJS("box(dock).bottom===800 && box(dock).height===90 && box(item).bottom===763")
+            try browser.assertJS("""
+                box(dock).left===0 && box(item).left===23 &&
+                getComputedStyle(dock).borderTopLeftRadius==='16px' && getComputedStyle(dock).borderBottomLeftRadius==='0px' &&
+                box(localBar).height===44 && getComputedStyle(one).borderRadius==='0px' &&
+                getComputedStyle(one).boxShadow.includes('inset')
+                """)
+            _ = try browser.evaluate("layoutTabs(710); null")
+            try browser.waitForJS("box(dock).bottom===710 && box(dock).height===56 && box(item).bottom===707")
+            _ = try browser.evaluate("""
+                dock.setAttribute('variant','inline');
+                localBar.setAttribute('variant','floating');
+                null
+                """)
+            try browser.assertJS("""
+                getComputedStyle(dock).position==='static' && box(dock).height===44 &&
+                getComputedStyle(localBar).position==='static' && box(localBar).height===56 &&
+                getComputedStyle(one).boxShadow==='none'
+                """)
+        }
+        run("glass/full bar sends only top corners, floating restores four and radius can be disabled") {
+            let browser = try H5Browser(content: page("""
+                <aa-tabbar id=dock variant=full data-appagent-glass><aa-tab selected>Home</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            @MainActor func glass() -> [String: Any]? {
+                (browser.messages(ofType: "glass").last?["items"] as? [[String: Any]])?.first
+            }
+            try browser.wait("top corners") {
+                glass()?["topOnly"] as? Bool == true && glass()?["radius"] as? Int == 16
+            }
+            _ = try browser.evaluate("dock.setAttribute('variant','floating'); null")
+            try browser.wait("four corners") {
+                glass()?["topOnly"] as? Bool == false && glass()?["radius"] as? Int == 999
+            }
+            _ = try browser.evaluate("dock.setAttribute('variant','full'); dock.style.setProperty('--aa-radius','0px'); null")
+            try browser.wait("square") {
+                glass()?["radius"] as? Int == 0
+            }
+        }
+        run("sheet/body scrolls through safe area and clears its last row, custom footer reserves only one inset") {
+            let browser = try H5Browser(content: page("""
+                <details id=panel data-appagent-sheet="attached">
+                  <summary id=headline>Search</summary>
+                  <div id=rows><div id=content style="height:1200px"></div></div>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, prefersViewportSheet:true, width:400, height:800,
+                    insets:{
+                        top:50, bottom:34
+                    }
+                });
+                window.edge = n => n.getBoundingClientRect().bottom;
+                null
+                """)
+            try browser.waitForJS("edge(panel)===800 && edge(rows)===800 && edge(headline)<766")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            try browser.waitForJS("panel.getBoundingClientRect().top===50")
+            _ = try browser.evaluate("rows.scrollTop=rows.scrollHeight; null")
+            try browser.waitForJS("edge(content)===766")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("!panel.open && edge(headline)===766 && edge(panel)===800")
+            _ = try browser.evaluate("""
+                panel.insertAdjacentHTML("beforeend","<div id=custom><aa-tabbar id=bar><aa-tab>Home</aa-tab></aa-tabbar></div>");
+                null
+                """)
+            try browser.waitForJS("edge(bar)===766 && edge(headline)===722 && edge(panel)===800")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'50%')")
+            try browser.waitForJS("edge(rows)===722 && edge(custom)===766 && edge(bar)===766")
+        }
+        run("sheet/dock clearance is independent of a pending WebKit viewport resize") {
+            let browser = try H5Browser(content: page("""
+                <details id=panel data-appagent-sheet="attached" data-appagent-initial="40%">
+                  <summary>Search</summary><div id=rows><div style="height:1200px"></div></div>
+                </details>
+                <aa-tabbar id=dock><aa-tab selected>Home</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, prefersViewportSheet:true, width:400, height:893,
+                    insets:{
+                        top:59, bottom:34
+                    }
+                });
+                window.seam = () => Math.abs(rows.getBoundingClientRect().bottom - dock.getBoundingClientRect().top);
+                null
+                """)
+            try browser.waitForJS("innerHeight===800 && seam()<=1 && panel.offsetHeight===388")
+            _ = try browser.evaluate("dock.setAttribute('variant','full'); null")
+            try browser.waitForJS("dock.offsetHeight===90 && seam()<=1 && panel.offsetHeight===388")
+        }
+        run("sheet/page navigation and local tabs have independent selection, size and lifetime") {
+            let browser = try H5Browser(content: page("""
+                <details id=panel data-appagent-sheet="attached" data-appagent-initial="300px">
+                  <summary id=grip>Search</summary>
+                  <div id=rows><div style="height:1400px"></div></div>
+                  <aa-tabbar id=localTabs><aa-tab selected>List</aa-tab><aa-tab id=grid>Grid</aa-tab></aa-tabbar>
+                </details>
+                <aa-tabbar id=pageTabs><aa-tab selected id=home>Home</aa-tab><aa-tab id=profile>Profile</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.mount = bottom => window.__appAgentWorkspaceLayout({
+                    epoch:7, active:true, hasSlot:true, prefersViewportSheet:true, width:400, height:800,
+                    insets:{
+                        top:50, bottom
+                    }
+                });
+                window.edge = n => n.getBoundingClientRect().bottom;
+                mount(34);
+                null
+                """)
+            try browser.waitForJS("edge(pageTabs)===766 && edge(localTabs)===710 && edge(rows)===666")
+            _ = try browser.evaluate("grid.click(); null")
+            try browser.assertJS("grid.hasAttribute('selected') && home.hasAttribute('selected')")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("edge(grip)===666 && edge(pageTabs)===766")
+            _ = try browser.evaluate("pageTabs.style.height='66px'; null")
+            try browser.waitForJS("edge(grip)===656 && edge(localTabs)===700")
+            _ = try browser.evaluate("mount(20); null")
+            try browser.waitForJS("edge(grip)===670 && edge(pageTabs)===780")
+            _ = try browser.evaluate("pageTabs.remove(); null")
+            try browser.waitForJS("edge(grip)===736 && edge(localTabs)===780")
+            _ = try browser.evaluate("""
+                document.body.insertAdjacentHTML('beforeend','<nav id=custom data-aa-dock style="height:60px">Menu</nav>');
+                null
+                """)
+            try browser.waitForJS("edge(grip)===676 && edge(custom)===780 && edge(localTabs)===720")
+            _ = try browser.evaluate("custom.style.cssText='height:60px;box-sizing:content-box;padding-bottom:10px'; null")
+            try browser.waitForJS("edge(localTabs)===710")
+            _ = try browser.evaluate("panel.remove(); null")
+            try browser.assertJS("custom.isConnected && edge(custom)===780")
+        }
+        run("sheet/attached search follows drag while footer and standalone top search stay pinned") {
+            let page = """
+                <button id=top style="position:fixed;top:60px;left:10px">Separate search</button>
+                <details data-appagent-sheet="attached" data-appagent-initial="300px">
+                  <summary><button id=search onclick="this.textContent='Ready'">Search</button></summary>
+                  <div id=body><div style="height:1600px">Rows</div></div>
+                </details>
+                <aa-tabbar><aa-tab selected>Home</aa-tab><aa-tab>More</aa-tab></aa-tabbar>
+                """
+            let report = try verify(page, steps: [
+                ["action":"tap", "target":"#search", "property":"text", "equals":"Ready"],
+                ["action":"assert", "target":"details", "property":"height", "equals":376],
+                ["action":"dragUp", "target":"#body", "observe":"#search", "property":"top", "change":"decrease"],
+                ["action":"assert", "target":"aa-tabbar", "property":"top", "equals":724],
+                ["action":"dragDown", "target":"summary", "observe":"details", "property":"top", "change":"increase"],
+                ["action":"assert", "target":"#top", "property":"top", "equals":60],
+                ["action":"assert", "target":"aa-tabbar", "property":"top", "equals":724]
+            ], slot: true, viewport: true)
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
+        run("sheet/footer reserves space even collapsed and updates after resizing or removal") {
+            let browser = try H5Browser(content: page("""
+                <details id=panel data-appagent-sheet="attached" data-appagent-initial="300px">
+                  <summary style="height:55px">Search</summary>
+                  <div id=rows><div style="height:900px"></div></div>
+                  <footer id=bar style="height:64px">Pinned</footer>
+                </details>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.offsetHeight===300 && rows.offsetHeight===181 && bar.getBoundingClientRect().top===736")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("panel.offsetHeight===119 && !panel.getAnimations().length && bar.getBoundingClientRect().top===736")
+            _ = try browser.evaluate("bar.style.height='72px'; null")
+            try browser.waitForJS("panel.offsetHeight===127 && bar.getBoundingClientRect().top===728")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'300px')")
+            try browser.waitForJS("rows.offsetHeight===173 && !panel.getAnimations().length")
+            _ = try browser.evaluate("bar.remove(); null")
+            try browser.waitForJS("rows.offsetHeight===245 && !panel.querySelector('summary').hasAttribute('aria-expanded')")
+        }
+        run("verify/local panel check targets connected bars and scroll-only bottom panels") {
+            let sheet = """
+                <details data-appagent-sheet="attached" data-appagent-initial="300px">
+                    <summary>Panel</summary><div>Body</div>
+                </details>
+                """
+            let fixed = """
+                <section style="position:fixed;inset:auto 0 0;height:320px">
+                  <div style="height:240px;overflow:auto"><div style="height:1300px">List</div></div>
+                </section>
+                """
+            let adjacent = "<button style='position:fixed;left:5%;width:90%;height:50px;bottom:330px'>Search</button>"
+            let top = "<input type=search style='position:fixed;left:5%;width:90%;top:50px;height:48px'>"
+            let pinned = "<button data-aa-above style='width:90%;height:50px'>Search</button>"
+            let bottom = "<button style='position:fixed;bottom:0;width:90%;height:40px'>Bottom</button>"
+            for sample in [top + sheet, pinned + sheet, bottom + sheet] {
+                let report = try verify(sample, steps: [], slot: true, viewport: true)
+                try require(report.objectValue?["layoutWarnings"] == nil && report.objectValue?["componentHints"] == nil, "\(report)")
+            }
+            let standalone = try verify(fixed, steps: [], slot: true)
+            try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
+            for (sample,expected) in [(adjacent + sheet,"did not follow"), (fixed, "stayed fixed")] {
+                let report = try verify(sample, steps: [], slot: true, viewport: true)
+                let messages = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                try require(messages.joined().contains(expected), "\(report)")
+            }
+        }
+        run("verify/custom moving panel and explicit single stop are allowed") {
+            let custom = """
+                <section id="panel" style="position:fixed;bottom:0;left:0;right:0;height:320px">
+                  <div style="height:240px;overflow:auto">Custom list</div>
+                </section>
+                <script>
+                panel.addEventListener('touchmove', () => {
+                    panel.style.height = '420px';
+                });
+                </script>
+                """
+            let fixed = """
+                <details data-appagent-sheet data-appagent-snaps="300px">
+                    <summary>Fixed</summary><div>Content</div>
+                </details>
+                """
+            for sample in [custom, fixed] {
+                let report = try verify(sample, steps: [], slot: true, viewport: true)
+                try require(report.objectValue?["layoutWarnings"] == nil, "\(report)")
+            }
+        }
+        run("verify/DOM result is separate from a device receipt without repeated component hints") {
+            let report = try verify("""
+                <nav style="position:fixed;bottom:24px">
+                    <button id=first class=active onclick="hostApp.send('search');this.textContent='Ready'">Home</button>
+                    <button>Explore</button><button>Profile</button>
+                </nav>
+                """, steps: [
+                    ["action":"tap", "target":"#first", "property":"text", "equals":"Ready"]
+                ], slot: true, viewport: true)
+            try require(report.objectValue?["domPassed"] == .bool(true) &&
+                        report.objectValue?["passed"] == .bool(false) &&
+                        report.objectValue?["requiresDevice"] == .array([.string("send")]) &&
+                        report.objectValue?["componentHints"] == nil, "\(report)")
+        }
         run("sheet/slot material and initial height are independent from explicit stops") {
             let browser = try H5Browser(content: page("""
                 <details data-appagent-sheet data-appagent-initial="225px" id="panel">

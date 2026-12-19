@@ -115,8 +115,9 @@ enum AppAgentWorkspaceGlassBridge {
                     }
                     const corner = style.borderTopLeftRadius;
                     const radius = (parseFloat(corner) || 0) * (corner.endsWith("%") ? Math.min(w, h) / 100 : 1);
+                    const topOnly = radius > 0 && style.borderBottomLeftRadius === "0px" && style.borderBottomRightRadius === "0px";
                     items.push({
-                        id: id(node), rect: [x, y, w, h], radius, buttons, tint: tint(node,style)
+                        id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, tint: tint(node,style)
                     });
                 }
                 const payload = {
@@ -219,7 +220,8 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
                 tint = UIColor(red: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255,
                                blue: CGFloat(rgba[2]) / 255, alpha: CGFloat(rgba[3]) / 255)
             }
-            surface.configure(rect, radius: radius * cssScale, interactive: interactive, tint: tint)
+            surface.configure(rect, radius: radius * cssScale, topOnly: item["topOnly"] as? Bool == true,
+                              interactive: interactive, tint: tint)
             var active = Set<Int>()
             if surface.acceptsPresses {
                 for row in buttons {
@@ -291,7 +293,9 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         for surface in surfaces.values {
             let rect = surface.frame.offsetBy(dx: frame.minX, dy: frame.minY)
             UIColor.secondarySystemBackground.withAlphaComponent(0.85).setFill()
-            UIBezierPath(roundedRect: rect, cornerRadius: surface.radius).fill()
+            let corners: UIRectCorner = surface.topOnly ? [.topLeft, .topRight] : .allCorners
+            UIBezierPath(roundedRect: rect, byRoundingCorners: corners,
+                         cornerRadii: CGSize(width: surface.radius, height: surface.radius)).fill()
         }
     }
 }
@@ -300,11 +304,13 @@ private final class GlassSurface: UIVisualEffectView {
     var controls: [Int: UIControl] = [:]
     private(set) var acceptsPresses = false
     private(set) var radius: CGFloat = 0
+    private(set) var topOnly = false
 
     private var materialTint: UIColor?
 
-    func configure(_ rect: CGRect, radius: CGFloat, interactive: Bool, tint: UIColor?) {
+    func configure(_ rect: CGRect, radius: CGFloat, topOnly: Bool, interactive: Bool, tint: UIColor?) {
         frame = rect
+        self.topOnly = topOnly
         self.radius = min(radius, min(rect.width, rect.height) / 2)
         accessibilityElementsHidden = true
         #if compiler(>=6.2)
@@ -317,7 +323,8 @@ private final class GlassSurface: UIVisualEffectView {
                 effect = glass
                 acceptsPresses = interactive
             }
-            cornerConfiguration = .corners(radius: .fixed(Double(self.radius)))
+            cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(self.radius)),
+                                                 bottomRadius: .fixed(topOnly ? 0 : Double(self.radius)))
             return
         }
         #endif
@@ -326,6 +333,8 @@ private final class GlassSurface: UIVisualEffectView {
             clipsToBounds = true
         }
         contentView.backgroundColor = tint
+        layer.maskedCorners = topOnly ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer.cornerRadius = self.radius
     }
 }
