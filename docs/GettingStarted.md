@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide follows the current package shape: one SwiftPM product, one Swift module, imported as `AppAgent`.
+This guide uses the `AppAgent` product. Add `AppAgentLifeTools` separately if you need calendar and reminder tools.
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ Add the package and depend on the `AppAgent` product:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.0.2")
+    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.1.0")
 ],
 targets: [
     .target(

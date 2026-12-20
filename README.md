@@ -9,25 +9,25 @@ AppAgent is an iOS/macOS AI agent SDK for embedding conversational agents into a
 
 ## Package Shape
 
-The current Swift package exposes one library product:
+Use the `AppAgent` product for the core SDK and UIKit overlay.
 
 ```swift
 .product(name: "AppAgent", package: "AppAgent")
 ```
 
-All public types are imported from the single Swift module:
+Import the SDK in your Swift files.
 
 ```swift
 import AppAgent
 ```
 
-The repository keeps implementation files under `Sources/Core` and `Sources/UI` for organization, but these are directories inside the same `AppAgent` target. There are not separate `AppAgentCore` or `AppAgentUI` products in the current package.
+The `AppAgent` target includes both `Sources/Core` and `Sources/UI`. For calendar and reminder tools, also add the optional `AppAgentLifeTools` product and import `AppAgentLifeTools`.
 
 ## Requirements
 
 | Integration | Minimum OS | Notes |
 |---|---:|---|
-| Swift Package Manager | iOS 15, macOS 12, Mac Catalyst 15 | Single `AppAgent` product |
+| Swift Package Manager | iOS 15, macOS 12, Mac Catalyst 15 | `AppAgent` with optional `AppAgentLifeTools` |
 | UIKit overlay UI | iOS 15, Mac Catalyst 15 | Shared UIKit implementation on mobile and desktop |
 
 - Swift tools version: 6.0 (Swift 6 language mode)
@@ -39,11 +39,11 @@ The repository keeps implementation files under `Sources/Core` and `Sources/UI` 
 
 ### Swift Package Manager
 
-Add the package to your app and depend on the single product:
+Add the package to your app and select the `AppAgent` product.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.0.2")
+    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.1.0")
 ],
 targets: [
     .target(

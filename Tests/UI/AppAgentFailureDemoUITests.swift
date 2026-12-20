@@ -45,10 +45,16 @@ final class AppAgentFailureDemoUITests: XCTestCase {
                        [.preparing, .requesting, .requesting, .tooling,
                         .streaming, .tooling, .streaming, .finished, .finished, .finished])
         XCTAssertTrue(replies.allSatisfy { $0.activity?.isRunning == false })
-        XCTAssertTrue(replies.prefix(7).allSatisfy { $0.text.contains("Error:") })
+        for reply in replies.prefix(7) {
+            let failure = try XCTUnwrap(reply.failure)
+            XCTAssertFalse(failure.message.isEmpty)
+            XCTAssertTrue(reply.text.hasSuffix(failure.message))
+            XCTAssertFalse(reply.text.contains("Error:"))
+        }
         let interrupted = try XCTUnwrap(replies.first { $0.turnID == 5 })
         XCTAssertTrue(interrupted.text.hasPrefix("这是一段已经收到的模型输出"))
-        XCTAssertTrue(interrupted.text.contains("\n\nError:"))
+        let failure = try XCTUnwrap(interrupted.failure)
+        XCTAssertEqual(interrupted.text, failure.answer + "\n\n" + failure.message)
 
         let reversed = try XCTUnwrap(replies.first {
             $0.turnID == 9
