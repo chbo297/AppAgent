@@ -38,7 +38,7 @@ private final class AppAgentWorkspaceWebView: AppAgentWorkspaceGlassWebView {
     }
 
     func invalidateTouchPolicy() {
-        resetGlass()
+        invalidateGlassInteraction()
         touchPolicy.invalidate(size: bounds.size)
         touchPolicyActive = false
     }
@@ -240,6 +240,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func refreshProgress() {
+        // 已排队的刷新也可能在失活后执行，保留最后一帧直到恢复。
+        guard isWorkspaceActive else { return }
         let progress = workspace?.isBrowsingWorkspace == true ? currentProgress() : nil
         displayNativeProgress(isProgressInWebView ? nil : progress)
         guard isPageReady, let webView, requestedWebProgress != progress else {
@@ -645,15 +647,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         cancelConfirmation?()
         captureRevision &+= 1
         isWorkspaceActive = active
-        if !active {
-            inputBarLift = 0
-        }
         slotView?.workspaceActivityDidChange(isActive: active)
         refreshProgress()
         webView?.isUserInteractionEnabled = active
-        if !active {
-            viewIfLoaded?.endEditing(true)
-        }
         invalidateLayout()
     }
 
@@ -676,6 +672,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 页面撤下：摘下插槽视图、停用交互；WebView 留着，同一页面回来时不用重载。
     func deactivate() {
         setWorkspaceActive(false)
+        viewIfLoaded?.endEditing(true)
+        inputBarLift = 0
+        webView?.resetGlass()
         detachSlotView()
     }
 
@@ -1037,6 +1036,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         isPageReady = false
         resetWebProgress()
         refreshProgress()
+        self.webView?.resetGlass()
         self.webView?.invalidateTouchPolicy()
     }
 
@@ -1049,6 +1049,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         isPageReady = false
         resetWebProgress()
         refreshProgress()
+        self.webView?.resetGlass()
         self.webView?.invalidateTouchPolicy()
 
         // 保留 WebView 接住触摸，防止进程退出后整页突然穿透到插槽视图。

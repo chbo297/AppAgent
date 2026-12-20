@@ -204,7 +204,8 @@ enum AppAgentWorkspaceGlassBridge {
                 watched.clear();
                 cancelAnimationFrame(frame);
                 frame = 0;
-                last = "";
+                // Keep the previous payload so resume also reports an empty layout
+                // when the last glass element disappeared during suspension.
                 targets.clear();
             }
             return {
@@ -246,6 +247,14 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         return min(bounds.height / 2, lift * bounds.width / width)
     }
 
+    /// Keep the last painted material until the document reports its new geometry.
+    public func invalidateGlassInteraction() {
+        glassEpoch = -1
+        for surface in surfaces.values {
+            surface.isUserInteractionEnabled = false
+        }
+    }
+
     public func resetGlass() {
         for surface in surfaces.values {
             surface.removeFromSuperview()
@@ -282,6 +291,7 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
                 insertSubview(surface, at: surfaces.count)
             }
             surfaces[key] = surface
+            surface.isUserInteractionEnabled = true
             var tint: UIColor?
             if let rgba = item["tint"] as? [UInt8], rgba.count == 4 {
                 tint = UIColor(red: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255,
@@ -350,7 +360,7 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
     }
 
     @objc private func activateGlassButton(_ control: UIControl, event: UIEvent) {
-        guard let touch = event.allTouches?.first(where: { touch in
+        guard glassEpoch >= 0, let touch = event.allTouches?.first(where: { touch in
             touch.view === control
         }), control.isDescendant(of: self) else {
             return

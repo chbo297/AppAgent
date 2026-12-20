@@ -453,7 +453,17 @@ extension H5Tests {
             try browser.wait("removed glass clears native views") {
                 (browser.messages(ofType: "glass").last?["items"] as? [Any])?.isEmpty == true
             }
-            try browser.layout(active: false)
+            _ = try browser.evaluate("document.body.innerHTML = '<div data-appagent-glass style=\"height:80px\"></div>'; null")
+            try browser.wait("new glass before suspension") {
+                (browser.messages(ofType: "glass").last?["items"] as? [Any])?.count == 1
+            }
+            try browser.layout(epoch: 8, active: false)
+            _ = try browser.evaluate("document.body.replaceChildren()")
+            try browser.layout(epoch: 9)
+            try browser.wait("resume clears material removed while inactive") {
+                let report = browser.messages(ofType: "glass").last
+                return report?["epoch"] as? Int == 9 && (report?["items"] as? [Any])?.isEmpty == true
+            }
             try browser.assertJS("window.count === 1")
         }
 

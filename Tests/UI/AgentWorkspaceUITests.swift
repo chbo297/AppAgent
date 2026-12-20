@@ -823,15 +823,40 @@ final class AgentWorkspaceUITests: XCTestCase {
         let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
             view as? WKWebView
         }.first)
+        let glass = try XCTUnwrap(web as? AppAgentWorkspaceGlassWebView)
+        let size = glass.bounds.size
+        let epoch = try XCTUnwrap(page.workspaceLayoutPayload()?["epoch"] as? Int)
+        let material: [String: Any] = [
+            "id": 1, "rect": [10, 20, 100, 48] as [CGFloat], "radius": CGFloat(12),
+            "buttons": [[2, 10, 20, 100, 48]] as [[CGFloat]]
+        ]
+        func paint(_ epoch: Int, items: [[String: Any]]) {
+            glass.updateGlass(["epoch": epoch, "width": size.width, "height": size.height, "items": items], epoch: epoch)
+        }
+        paint(epoch, items: [material])
+        let surface = try XCTUnwrap(glass.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        let frame = surface.frame
         let center = NotificationCenter.default
         center.post(name: UIApplication.willResignActiveNotification, object: nil)
         XCTAssertFalse(web.isUserInteractionEnabled)
+        XCTAssertTrue(surface.superview === glass)
+        XCTAssertFalse(surface.isUserInteractionEnabled)
+        XCTAssertEqual(surface.frame, frame)
         workspace.configure(host: host)
         XCTAssertTrue(container.currentChild === page)
         XCTAssertTrue(web.isDescendant(of: page.view))
         center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         XCTAssertTrue(web.isUserInteractionEnabled)
         XCTAssertTrue(web.isDescendant(of: page.view))
+        let next = try XCTUnwrap(page.workspaceLayoutPayload()?["epoch"] as? Int)
+        XCTAssertGreaterThan(next, epoch)
+        XCTAssertTrue(surface.superview === glass)
+        XCTAssertFalse(surface.isUserInteractionEnabled)
+        paint(next, items: [material])
+        XCTAssertTrue(surface.superview === glass)
+        XCTAssertTrue(surface.isUserInteractionEnabled)
+        paint(next, items: [])
+        XCTAssertNil(surface.superview)
     }
 
     func testSlotCommandsEventsAndStaleBindingInWebKit() async throws {
@@ -1373,6 +1398,10 @@ final class AgentWorkspaceUITests: XCTestCase {
         }.first)
         XCTAssertFalse(progress.isHidden)
         XCTAssertFalse(progress.isUserInteractionEnabled)
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertFalse(progress.isHidden)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(progress.isHidden)
         XCTAssertFalse(page.isPageReady)
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
 

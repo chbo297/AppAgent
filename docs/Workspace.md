@@ -48,7 +48,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 
 推出来的结论（`SessionUIBinding`）：
 
-- App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，前台操作暂停。恢复 active 时按当前会话数据刷新。后台内存告警可以释放页面资源。
+- App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，暂停交互并保留玻璃背景、底部占位、进度和地图选中状态。恢复 active 时按当前会话数据刷新，新布局到达前不启用旧的玻璃按钮热区。后台内存告警可以释放页面资源。
 - 界面可提交操作 = 界面显示 ∧ App active ∧ 所属场景 active。收成小球也可以提交。
 - 对话面板可见 = 界面可提交操作 ∧ 对话面板展开。
 - 工作区可见 = 界面可提交操作 ∧ 会话工作区展开。收球时保留已挂载的工作区，全屏浏览请求可在小球状态下首次挂载。
@@ -356,7 +356,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 宿主独立展示保存页时可以复用 `AppAgentWorkspaceSlotBridge.script`。
 带原生插槽时，`AppAgentWorkspaceTouchBridge.script` 提供同一套穿透调度。滚动或拖动页内面板时，网页暂时接住新触摸，停稳后恢复自动穿透。 自动模式将 SDK 面板及把手视为完整交互区域，吸附动画结束或取消后再按最终几何恢复穿透。
 
-预览与保存页共用 `AppAgentWorkspaceGlassWebView` 和触摸脚本。渲染器传入 `hasSlot` 生成样式，核对文档和激活状态后将 `glass` 消息交给 `updateGlass(_:epoch:)`，触摸布局失效时调用 `resetGlass()`。每页最多处理前 8 个标记，每组最多 8 个可见按钮。松手时重新验证布局版本与命中元素，再触发原按钮的点击。
+预览与保存页共用 `AppAgentWorkspaceGlassWebView` 和触摸脚本。渲染器传入 `hasSlot` 生成样式，核对文档和激活状态后将 `glass` 消息交给 `updateGlass(_:epoch:)`，触摸布局失效时调用 `invalidateGlassInteraction()`，等新布局替换旧热区和材质。页面撤下、重新导航或 WebKit 进程终止时调用 `resetGlass()`。每页最多处理前 8 个标记，每组最多 8 个可见按钮。松手时重新验证布局版本与命中元素，再触发原按钮的点击。
 
 布局分别提供系统安全区与实际遮挡。读取 `window.appAgent.workspace.layout` 或监听 `appagent:layout`。
 首个布局前为 null。快照包含 version、active、hasSlot、epoch、width、height、insets、inputMode 和 overlays。
