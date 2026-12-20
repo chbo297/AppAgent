@@ -90,7 +90,7 @@ final class AppAgentUITests: XCTestCase {
         )
         XCTAssertGreaterThan(multiLine, AppAgentInputBarMetrics.barHeight)
 
-        // 到最大可见行数封顶（7 行，参考地图 LUI 输入栏并放宽）。
+        // 到最大可见行数封顶（7 行）。
         inputBar.text = Array(repeating: "很长的一段草稿", count: 40).joined()
         let capped = inputBar.expandedHeight(forWidth: width)
         XCTAssertEqual(capped, inputBar.textView.maximumHeight + 16, accuracy: 0.5)

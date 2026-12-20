@@ -7,7 +7,7 @@
 //  - SDK 内置工具（含宿主提供 provider 的 app_ui / app_web_inspect 等）用 `ToolCentral.register(_:)`，
 //    名字原样交给模型。
 //  - 宿主业务工具打包成一个 `HostToolSet`，经 `ToolCentral.registerHost(_:)` 注册：
-//    宿主只写本地短名（如 "route"），SDK 对模型暴露 `<namespace>_<name>`（如 "bdmap_route"），
+//    宿主只写本地短名（如 "search"），SDK 对模型暴露 `<namespace>_<name>`（如 "demo_search"），
 //    执行时原样转给宿主实现。重名一律注册失败，不会静默覆盖。
 //  - 系统提示词只多一行来源说明（见 `ToolCentral.toolSourcesPrompt()`），模型平时按工具说明使用即可，
 //    调试或排查时再看来源。
@@ -17,12 +17,12 @@ import Foundation
 
 /// 一个宿主提供的一组工具。
 public struct HostToolSet: Sendable {
-    /// 模型侧名称前缀，如 "bdmap"。规则：小写字母开头，2–16 位小写字母或数字；
+    /// 模型侧名称前缀，如 "demo"。规则：小写字母开头，2–16 位小写字母或数字；
     /// 不能与 SDK 内置工具名的第一段重名（如 "app"、"file"、"session"）。
     public let namespace: String
-    /// 给人和模型看的宿主名，如「百度地图」。
+    /// 给人和模型看的宿主名，如「示例应用」。
     public let displayName: String
-    /// 一句话说明这组工具作用于什么，如「作用于百度地图的业务与页面」。
+    /// 一句话说明这组工具作用于什么，如「搜索和浏览宿主内容」。
     public let summary: String
     /// 宿主工具，`name` 写本地短名。
     public let tools: [any ToolProtocol]

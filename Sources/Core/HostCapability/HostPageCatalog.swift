@@ -11,7 +11,7 @@ import UIKit
 
 /// 一个页面在产品上的名字和用途。
 public struct HostPageDescription: Sendable, Equatable {
-    /// 页面名，如「地图首页」。
+    /// 页面名，如「应用首页」。
     public let name: String
     /// 一句话用途，可省略。
     public let purpose: String?

@@ -1,6 +1,6 @@
 # Workspace（会话工作区）
 
-Workspace 是会话的工作窗口，可单独展示宿主提供的原生插槽、模型生成的 H5，或将 H5 叠在插槽上。比如地图 App 可提供一张可拖动的子图区。每个会话保存自己的展示数据；每个 `AgentUI` 通过 `ui.workspace` 复用一个容器、一个页面及每种插槽的视图，随选中的会话和答案切换内容。纯 H5 无需宿主接入。
+Workspace 是会话的工作窗口，可单独展示宿主提供的原生插槽、模型生成的 H5，或将 H5 叠在插槽上。每个会话保存自己的展示数据；每个 `AgentUI` 通过 `ui.workspace` 复用一个容器、一个页面及每种插槽的视图，随选中的会话和答案切换内容。纯 H5 无需宿主接入。
 
 Session 是数据，UI 是 UI。对话、运行过程、H5 文件/状态、插槽 content/state 随时更新所属 Session，不受前后台或 UI 显隐影响。
 公共 UI 只绑定目标 Session 并从最新数据刷新，Bridge 只负责传输，不另存业务状态真源。
@@ -48,7 +48,7 @@ AgentUI → AppAgentWindow（internal，.normal + 1）
 
 推出来的结论（`SessionUIBinding`）：
 
-- App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，暂停交互并保留玻璃背景、底部占位、进度和地图选中状态。恢复 active 时按当前会话数据刷新，新布局到达前不启用旧的玻璃按钮热区。后台内存告警可以释放页面资源。
+- App 暂时失活或切到后台时，已展开的页面、网页和插槽保持挂载，暂停交互并保留玻璃背景、底部占位、进度和插槽选中状态。恢复 active 时按当前会话数据刷新，新布局到达前不启用旧的玻璃按钮热区。后台内存告警可以释放页面资源。
 - 界面可提交操作 = 界面显示 ∧ App active ∧ 所属场景 active。收成小球也可以提交。
 - 对话面板可见 = 界面可提交操作 ∧ 对话面板展开。
 - 工作区可见 = 界面可提交操作 ∧ 会话工作区展开。收球时保留已挂载的工作区，全屏浏览请求可在小球状态下首次挂载。
@@ -238,7 +238,7 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 
 ### 插槽和避让
 
-预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。非视口模式的面板默认避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>骑行路线</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
+预览和已保存页面的渲染器复用 `AppAgentWorkspaceSheet` 的样式和脚本，在原生布局更新时调用 `updateSheetLayout(layout)`。非视口模式的面板默认避让底部安全区和输入栏。`data-appagent-sheet="attached"` 使面板背景贴底，安全间距留在面板内。用 `--appagent-sheet-max-height` 指定展开高度上限，如 `40vh`，超出部分在正文内滚动。`data-appagent-top` 将独立浮动标签放在顶部安全区下方。首屏若和开关默认的左上角区域重叠，标签优先右移，宽度不够时放在该区域下方。卡片内要避让的单个标题或内容行用 `data-appagent-avoid-toggle`，例如 `<h1 data-appagent-avoid-toggle>活动安排</h1>`。卡片间距和背景放在外层，SDK 仅为首屏实际重叠的行在左侧留空。每个 H5 文档只处理首屏一次，滚动、拖动开关和后续内容更新期间保持该布局。
 
 宿主可通过 `workspacePNG(named:)` 提供命名的运行时图片，在插槽或宿主说明里声明可用名称。页面在 `img` 上使用 `app-host-image://asset/<name>`，加载失败时显示页面的占位图。预览和已保存页面按当前账号解析，图片读取独立于页面按钮的调用通道。
 
@@ -342,7 +342,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
 - `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
 - 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。`layoutWarnings` 提示图标、裁切、选中偏移与重叠等问题。偏好视口面板的插槽仅在疑似固定的底部滚动区或紧贴面板的外部栏出现时，在同一离屏副本中试拖一次。顶部独立搜索和已声明的单档面板不要求跟随。没有问题时不增加模型回执。自绘实现可以保留。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
-- 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。`domPassed` 在涉及原生调用或不支持的动作时单独说明网页断言的结果。用 `top` 验证控件位置，用 `open` 验证面板的逻辑展开状态。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、地图等插槽反馈需在设备验证。
+- 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。`domPassed` 在涉及原生调用或不支持的动作时单独说明网页断言的结果。用 `top` 验证控件位置，用 `open` 验证面板的逻辑展开状态。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、插槽反馈需在设备验证。
 - 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
 - 文件和状态变更提交到会话后立即返回概览。前台的 `show_layer`、`hide_layer` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
 
@@ -371,7 +371,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 会话工作区的 inputMode 为 expanded 或 ball；宿主单独展示已保存的页面时，也可以用 hidden 表示 Agent UI 已隐藏。每个 overlay 有 kind 和 rect（x/y/width/height，H5 视口左上角起算的 CSS 像素）。
 旋转、显隐及键盘变化会发布布局。对话及附件面板停稳后发布最终遮挡，输入栏及小球在松手确定目标时发布一次。网页滚动及 DOM 更新由浏览器自身事件通知。`workspaceToggle` 是会话工作区浮动开关的点击矩形，通常为 44 × 44 CSS 像素。原生布局同步时附带开关位置。H5 避让使用默认左上角，在首屏排版时一次完成。SDK 统一使用 viewport-fit=cover 和单位缩放。
 
-模型写的页面只依赖下面这些接口。宿主若要在 AppAgent 之外运行保存下来的页面（例如百度地图的需求体验页），
+模型写的页面只依赖下面这些接口。宿主若要在 AppAgent 之外运行保存下来的页面，
 照这份约定实现同样的命名空间、原生回调和隔离规则；约定改动时升版本号并在 CHANGELOG 里写明，两边一起改。
 
 文档开始时注入：
@@ -416,4 +416,4 @@ python3 Scripts/workspace-h5-tests.py       # H5 内容、触摸策略、scheme�
 ```
 
 会话容器由 `AppAgentChatPanelGeometryTests` 覆盖；加载中/隐藏状态、实例隔离、交错更新与 invoke 生命周期由 UIKit + 真实 WebKit 的
-`WorkspaceSessionBindingTests` 覆盖，过程重绑由 `SessionActivityBindingTests` 覆盖。地图引擎的手势穿透和视觉效果仍需真机联调。
+`WorkspaceSessionBindingTests` 覆盖，过程重绑由 `SessionActivityBindingTests` 覆盖。原生插槽的手势穿透和视觉效果仍需真机联调。

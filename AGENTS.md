@@ -132,7 +132,7 @@ H5 / 桥消息采集不在 SDK：由宿主自己实现并作为宿主工具注�
 
 **宿主业务工具与命名**：SDK 内置工具用 `ToolCentral.register(_:)`，名字原样给模型；宿主业务工具打包成
 `HostToolSet`，经 `ToolCentral.registerHost(_:)` 注册：宿主只写本地短名，模型看到 `<namespace>_<name>`
-（如 `bdmap_route`），重名、非法名或占用内置名前缀的 namespace 整组失败。宿主的权限与边界策略按
+（如 `demo_search`），重名、非法名或占用内置名前缀的 namespace 整组失败。宿主的权限与边界策略按
 `tool.localName` 判断，来源看 `tool.origin`。见 `Core/Tool/HostTools.swift`。
 
 **按需加载组**：工具 `deferredGroup` 非空时平时不发给模型，系统提示词里每组只占一行；模型调

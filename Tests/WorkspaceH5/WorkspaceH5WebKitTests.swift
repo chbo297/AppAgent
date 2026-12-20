@@ -1833,7 +1833,7 @@ extension H5Tests {
                     <div id="card" style="position:absolute;top:0;left:0;right:0;height:60px;
                         background:linear-gradient(#fff, rgba(255,255,255,0))">标题</div>
                     <div id="hint" style="position:absolute;top:300px;left:0;right:0;height:40px;
-                        pointer-events:none;background:#fff">不挡地图</div>
+                        pointer-events:none;background:#fff">不挡插槽</div>
                     <button id="go" style="position:absolute;bottom:20px;left:20px;width:100px;height:40px">导航</button>
                 </div>
                 """, slot: true))

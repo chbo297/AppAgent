@@ -14,7 +14,7 @@ public final class AppAgentPageToggleButton: UIControl {
     public enum Style {
         /// 放在对话面板顶栏里，与旁边的圆形按钮同底色。
         case bar
-        /// 浮在页面或地图之上，用毛玻璃底保证在任何背景上都看得清。
+        /// 浮在网页或原生插槽之上，用毛玻璃底保证在任何背景上都看得清。
         case floating
     }
 

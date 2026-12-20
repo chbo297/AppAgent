@@ -39,23 +39,23 @@ final class HostToolSetTests: XCTestCase {
     func testHostToolsArePrefixedAndKeepTheirLocalName() async throws {
         let central = ToolCentral()
         try await central.registerHost(HostToolSet(
-            namespace: "bdmap", displayName: "百度地图", summary: "作用于百度地图的业务与页面",
-            tools: [EchoTool(name: "route")]
+            namespace: "demo", displayName: "示例应用", summary: "搜索和浏览宿主内容",
+            tools: [EchoTool(name: "search")]
         ))
         let tools = await central.resolveTools()
-        let tool = try XCTUnwrap(tools["bdmap_route"])
-        XCTAssertNil(tools["route"])
-        XCTAssertEqual(tool.origin, .host(namespace: "bdmap"))
-        XCTAssertEqual(tool.localName, "route")
+        let tool = try XCTUnwrap(tools["demo_search"])
+        XCTAssertNil(tools["search"])
+        XCTAssertEqual(tool.origin, .host(namespace: "demo"))
+        XCTAssertEqual(tool.localName, "search")
         XCTAssertEqual(tool.operationGuides, ["read": "Read result fields"])
         let output = try await tool.execute(arguments: [:], session: AISession(id: "s"))
         guard case .text(let text) = output else {
             return XCTFail("expected text")
         }
-        XCTAssertEqual(text, "echo route")
+        XCTAssertEqual(text, "echo search")
         let sources = await central.toolSourcesPrompt()
         let prompt = try XCTUnwrap(sources)
-        XCTAssertTrue(prompt.contains("`bdmap_*` are provided by 百度地图"))
+        XCTAssertTrue(prompt.contains("`demo_*` are provided by 示例应用"))
     }
 
     func testRegistrationRejectsReservedNamespacesAndCollisionsWithoutPartialChanges() async throws {
@@ -65,10 +65,10 @@ final class HostToolSetTests: XCTestCase {
         await XCTAssertThrowsErrorAsync(try await central.registerHost(reserved))
         let app = HostToolSet(namespace: "app", displayName: "X", summary: "x", tools: [EchoTool(name: "a")])
         await XCTAssertThrowsErrorAsync(try await central.registerHost(app))
-        let invalid = HostToolSet(namespace: "Bd-Map", displayName: "X", summary: "x", tools: [EchoTool(name: "a")])
+        let invalid = HostToolSet(namespace: "Bad-Name", displayName: "X", summary: "x", tools: [EchoTool(name: "a")])
         await XCTAssertThrowsErrorAsync(try await central.registerHost(invalid))
         let duplicate = HostToolSet(
-            namespace: "bdmap", displayName: "X", summary: "x",
+            namespace: "demo", displayName: "X", summary: "x",
             tools: [EchoTool(name: "a"), EchoTool(name: "b"), EchoTool(name: "a")]
         )
         await XCTAssertThrowsErrorAsync(try await central.registerHost(duplicate))
@@ -76,13 +76,13 @@ final class HostToolSetTests: XCTestCase {
         XCTAssertEqual(names, ["file"], "失败的注册不能留下部分工具")
 
         try await central.registerHost(HostToolSet(
-            namespace: "bdmap", displayName: "X", summary: "x", tools: [EchoTool(name: "a")]
+            namespace: "demo", displayName: "X", summary: "x", tools: [EchoTool(name: "a")]
         ))
         try await central.registerHost(HostToolSet(
-            namespace: "bdmap", displayName: "X", summary: "x", tools: [EchoTool(name: "b")]
+            namespace: "demo", displayName: "X", summary: "x", tools: [EchoTool(name: "b")]
         ))
         let replaced = await Set(central.resolveTools().keys)
-        XCTAssertEqual(replaced, ["file", "bdmap_b"], "同一 namespace 再注册整组替换")
+        XCTAssertEqual(replaced, ["file", "demo_b"], "同一 namespace 再注册整组替换")
     }
 
     func testDeferredOfferHidesSpentLoaderAndRestoresItWhenAnotherGroupAppears() async throws {
@@ -91,8 +91,8 @@ final class HostToolSetTests: XCTestCase {
         await central.register(LoadToolsTool())
         await central.register(EchoTool(name: "app_debug_probe", deferredGroup: ToolGroups.debug))
         try await central.registerHost(HostToolSet(
-            namespace: "bdmap", displayName: "百度地图", summary: "map",
-            tools: [EchoTool(name: "route"), EchoTool(name: "fe_capture", deferredGroup: ToolGroups.debug)]
+            namespace: "demo", displayName: "示例应用", summary: "Search",
+            tools: [EchoTool(name: "search"), EchoTool(name: "fe_capture", deferredGroup: ToolGroups.debug)]
         ))
         let agent = makeIsolatedAgent(
             profile: .init(identity: "Test", autoPersist: false, registerBuiltInTools: false),
@@ -101,7 +101,7 @@ final class HostToolSetTests: XCTestCase {
         let session = await agent.createSession(title: "deferred")
 
         let before = await session.executor.availableTools(session: session).map(\.name)
-        XCTAssertEqual(Set(before), ["load_tools", "bdmap_route"])
+        XCTAssertEqual(Set(before), ["load_tools", "demo_search"])
         let coldPrompt = await session.executor.assembleSystemPrompt(session: session)
         XCTAssertTrue(promptText(coldPrompt).contains("- debug: debugging"))
 
@@ -112,12 +112,12 @@ final class HostToolSetTests: XCTestCase {
         _ = try await LoadToolsTool().execute(arguments: ["group": .string("debug")], session: session)
         let warmTools = await session.executor.availableTools(session: session)
         let after = warmTools.map(\.name)
-        XCTAssertEqual(Set(after), ["bdmap_route", "app_debug_probe", "bdmap_fe_capture"])
+        XCTAssertEqual(Set(after), ["demo_search", "app_debug_probe", "demo_fe_capture"])
         session.syncInstalledTools(warmTools)
         XCTAssertNil(session.tool(named: LoadToolsTool.toolName))
         let warmPrompt = await session.executor.assembleSystemPrompt(session: session)
         XCTAssertFalse(hasDeferredSection(warmPrompt))
-        XCTAssertTrue(promptText(warmPrompt).contains("Tools named `bdmap_*`"))
+        XCTAssertTrue(promptText(warmPrompt).contains("Tools named `demo_*`"))
 
         await central.register(EchoTool(name: "unregistered_probe", deferredGroup: "device_tools"))
         let withoutGroupSummary = await session.executor.availableTools(session: session).map(\.name)

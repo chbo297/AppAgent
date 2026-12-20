@@ -12,7 +12,7 @@ import UIKit
 /// 高度由外部按 `fittingHeight(forWidth:)` 决定，这里不自己改 frame。
 public final class AppAgentTextView: UITextView {
 
-    /// 最多展开的可见行数，参考地图 LUI 输入栏并放宽到 7 行；超出后滚动查看。
+    /// 最多展开 7 行，超出后滚动查看。
     public static let maximumVisibleLineCount = 7
 
     /// 占位文字。`UITextView` 没有原生 placeholder，由一个不参与交互的 label 承载。

@@ -170,7 +170,7 @@ public enum SessionWorkspaceLimits {
     public static let maximumFiles = 128
     public static let maximumStateBytes = 131_072
 
-    /// 插槽状态由宿主编码（例如地图图形），比页面状态大。
+    /// 原生插槽状态由宿主编码，单独分配存储预算。
     public static let maximumSlotStateBytes = 2_097_152
     public static let maximumSlotContentBytes = 2_097_152
     public static let maximumTitleBytes = 500
