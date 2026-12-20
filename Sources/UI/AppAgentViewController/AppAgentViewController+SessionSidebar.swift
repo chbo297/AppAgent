@@ -41,7 +41,7 @@ extension AppAgentViewController {
 
     /// 会话列表、快捷操作和宿主共用模型配置入口。保存和清除都应用到现有会话。
     func presentSettings() {
-        let nav = AgentUI.settingsNavigationController { [weak self] settings in
+        let nav = AgentUI.settingsNavigationController(agent: agent ?? .default) { [weak self] settings in
             guard let agent = self?.agent else {
                 return
             }

@@ -52,6 +52,11 @@ enum AppAgentModelService: Int, CaseIterable {
 
 @MainActor
 final class AppAgentModelServicePicker: UIStackView {
+    static let buttonBlue = UIColor(red: 0.19, green: 0.39, blue: 0.91, alpha: 1)
+    static let blue = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.53, green: 0.69, blue: 1, alpha: 1) : buttonBlue
+    }
+
     var onSelect: ((AppAgentModelService) -> Void)?
     var onSelectEndpoint: ((String) -> Void)?
     private let choices = UIStackView()
@@ -64,10 +69,10 @@ final class AppAgentModelServicePicker: UIStackView {
         isLayoutMarginsRelativeArrangement = true
         directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 20, bottom: 4, trailing: 20)
         let heading = UILabel()
-        heading.font = .preferredFont(forTextStyle: .title2)
+        heading.font = .preferredFont(forTextStyle: .headline)
         heading.adjustsFontForContentSizeCategory = true
         heading.textColor = AppAgentAppearance.primaryText
-        heading.text = "模型服务"
+        heading.text = "选择模型服务"
         heading.accessibilityTraits = .header
         endpointsButton.setTitle("切换或新增接口", for: .normal)
         endpointsButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -84,13 +89,14 @@ final class AppAgentModelServicePicker: UIStackView {
             config.title = service.title
             config.image = UIImage(systemName: service.symbol)
             config.imagePlacement = .top
-            config.imagePadding = 8
+            config.preferredSymbolConfigurationForImage = .init(pointSize: 20, weight: .medium)
+            config.imagePadding = 7
             config.cornerStyle = .fixed
-            config.background.cornerRadius = 14
-            config.contentInsets = NSDirectionalEdgeInsets(top: 15, leading: 4, bottom: 15, trailing: 4)
+            config.background.cornerRadius = 16
+            config.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 4, bottom: 14, trailing: 4)
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
                 var attributes = attributes
-                attributes.font = .preferredFont(forTextStyle: .headline)
+                attributes.font = .preferredFont(forTextStyle: .subheadline)
                 return attributes
             }
             button.configuration = config
@@ -137,8 +143,11 @@ final class AppAgentModelServicePicker: UIStackView {
                 continue
             }
             let active = service == selected
-            config.baseBackgroundColor = active ? AppAgentAppearance.primaryText : AppAgentAppearance.inputBarBackground
-            config.baseForegroundColor = active ? AppAgentAppearance.inputBarBackground : AppAgentAppearance.primaryText
+            config.baseBackgroundColor = active ? Self.blue.withAlphaComponent(0.10) : AppAgentAppearance.inputBarBackground
+            config.baseForegroundColor = active ? Self.blue : AppAgentAppearance.primaryText
+            config.background.strokeColor = active ? Self.blue : AppAgentAppearance.inputBarBorder
+            config.background.strokeWidth = active ? 1.5 : 1
+            config.background.strokeOutset = -0.75
             button.configuration = config
             button.accessibilityTraits = active ? [.button, .selected] : .button
         }

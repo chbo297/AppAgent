@@ -19,6 +19,23 @@ public final class AIAgent: @unchecked Sendable {
 
     public static let `default` = AIAgent()
 
+    /// 每个实例独立拥有模型测速。页面只订阅，任务不会反向持有 Agent。
+    @MainActor private var probeManager: AppAgentModelProbeManager?
+    @MainActor var modelProbes: AppAgentModelProbeManager {
+        if let probeManager {
+            return probeManager
+        }
+        let manager = AppAgentModelProbeManager(cache: AppAgentModelProbeCache(owner: id))
+        probeManager = manager
+        return manager
+    }
+
+    /// 供常驻 Agent 的宿主在关闭 SDK 时调用。终止本实例的测速并释放临时草稿，保留已保存接口的历史结果。
+    @MainActor public func stopModelProbes() {
+        probeManager?.reset()
+        probeManager = nil
+    }
+
     private struct Startup: Sendable {
         var runtime: AgentRuntime?
         var preparation: Task<Void, Never>?

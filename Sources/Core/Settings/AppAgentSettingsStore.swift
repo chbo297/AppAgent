@@ -22,6 +22,7 @@ public enum AppAgentSettingsStore {
 
     /// Configuration changed; credentials are never included in the notification.
     public static let didChangeNotification = Notification.Name("AppAgentEndpointSettingsDidChange")
+    static let probeScopeChanged = Notification.Name("AppAgentEndpointSettingsProbeScopeChanged")
     private static let configurationLock = NSLock()
 
     /// Includes an explicitly cleared configuration, so hosts must not restore legacy defaults.
@@ -87,25 +88,33 @@ public enum AppAgentSettingsStore {
     /// 手动保存与宿主授权共用此入口。保存某个接口不覆盖其他地址的配置。
     @discardableResult
     public static func save(_ settings: AppAgentEndpointSettings) -> Bool {
-        update {
+        update(settings.normalized) {
             $0.save(settings)
         }
     }
 
     /// 仅移除用户确认的那份配置。移除当前接口后保持未配置，不自动把请求转到其他服务。
     public static func removeEndpoint(_ expected: AppAgentEndpointSettings) -> Bool {
-        update {
+        update(expected, removing: true) {
             $0.removeEndpoint(expected)
         }
     }
 
-    private static func update(_ change: (EndpointStorage) -> Bool) -> Bool {
+    private static func update(_ settings: AppAgentEndpointSettings, removing: Bool = false,
+                               _ change: (EndpointStorage) -> Bool) -> Bool {
         configurationLock.lock()
         let saved = change(storage)
         configurationLock.unlock()
         guard saved else {
             return false
         }
+        let id = settings.endpointID
+        let signature = removing || id.isEmpty ? nil : settings.probeSignature
+        AppAgentModelProbeCache.configurationChanged(endpoint: id, signature: signature)
+        NotificationCenter.default.post(name: probeScopeChanged, object: id,
+                                        userInfo: signature.map {
+                                            ["signature": $0]
+                                        })
         NotificationCenter.default.post(name: didChangeNotification, object: nil)
         return true
     }

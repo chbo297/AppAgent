@@ -375,7 +375,15 @@ public final class AgentUI {
     public static func settingsNavigationController(
         onSave: @escaping (AppAgentEndpointSettings) -> Void
     ) -> UINavigationController {
+        settingsNavigationController(agent: .default, onSave: onSave)
+    }
+
+    public static func settingsNavigationController(
+        agent: AIAgent, onSave: @escaping (AppAgentEndpointSettings) -> Void
+    ) -> UINavigationController {
         let models = AppAgentSettingsViewController()
+        models.useModelProbes(of: agent)
+        models.appliesChangesImmediately = true
         models.onSave = onSave
         return AppAgentNavigationController(rootViewController: models)
     }

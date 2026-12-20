@@ -42,6 +42,159 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
     }
 
+    private func imported(_ previous: AppAgentModelCandidate? = nil) -> AppAgentSettingsViewController {
+        let settings = AppAgentEndpointSettings(baseURL: "https://gateway.example/v1", apiKey: "fixture-key",
+                                                customHeaders: ["X-Source": "fixture"])
+        let page = AppAgentSettingsViewController(importing: settings, preferredModelID: " preferred ",
+                                                  previousModel: previous)
+        page.loadViewIfNeeded()
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        page.view.layoutIfNeeded()
+        return page
+    }
+
+    func testImportOnlyTestsRecommendedProtocolsAndSavesAfterConfirmation() async throws {
+        let page = imported()
+        let chat = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiCompletions)
+        let response = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiResponses)
+        let other = AppAgentModelCandidate(modelId: "other", apiProtocol: .anthropicMessages)
+        XCTAssertNil(page.probeTask)
+        XCTAssertFalse(try endpointField(page, row: 0).isUserInteractionEnabled)
+        let key = page.tableView(table(page), cellForRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(key.accessibilityLabel, "API Key 已填入")
+        XCTAssertFalse(key.detailTextLabel?.text?.contains("fixture-key") == true)
+        XCTAssertFalse(key.contentView.subviews.contains {
+            $0 is UITextField
+        })
+        XCTAssertEqual(page.numberOfSections(in: table(page)), 2)
+        page.discoverModelCandidates = { settings, _ in
+            XCTAssertEqual(settings.customHeaders["Cache-Control"], "no-cache")
+            return [other, response, chat, chat]
+        }
+        page.probeModelAvailability = { candidates, settings, report in
+            XCTAssertEqual(candidates, [response, chat])
+            XCTAssertEqual(settings.apiKey, "fixture-key")
+            XCTAssertEqual(settings.customHeaders, ["X-Source": "fixture"])
+            report(.init(candidate: response, isAvailable: true, toolCheck: .unconfirmed("no tool")))
+            report(.init(candidate: chat, isAvailable: true, toolCheck: .verified))
+        }
+        var written: AppAgentEndpointSettings?
+        var applied: AppAgentEndpointSettings?
+        page.saveConfiguration = {
+            written = $0
+            return true
+        }
+        page.onSave = {
+            applied = $0
+        }
+        page.viewDidAppear(false)
+        await page.probeTask?.value
+        page.viewDidAppear(false)
+        XCTAssertNil(page.probeTask)
+        XCTAssertNil(written)
+        XCTAssertNil(applied)
+        XCTAssertEqual(modelNames(page).count, 3)
+        let save = try XCTUnwrap(page.navigationItem.rightBarButtonItem)
+        XCTAssertTrue(save.isEnabled)
+        _ = try XCTUnwrap(save.target as? NSObject).perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(applied?.enabledModels, [.init(modelId: chat.modelId, apiProtocol: chat.apiProtocol)])
+        XCTAssertEqual(applied?.customHeaders, ["X-Source": "fixture"])
+        XCTAssertEqual(applied, written)
+    }
+
+    func testManualChoiceWinsOverLateRecommendation() async throws {
+        let old = AppAgentModelCandidate(modelId: "old", apiProtocol: .openaiResponses)
+        let manual = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiCompletions)
+        let page = imported(old)
+        let gate = AvailabilityGate()
+        page.discoverModelCandidates = { _, _ in
+            [manual, old]
+        }
+        page.probeModelAvailability = { candidates, _, report in
+            XCTAssertEqual(candidates, [old])
+            await gate.probe(onResult: report)
+        }
+        page.viewDidAppear(false)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        XCTAssertEqual(modelNames(page), ["old", "preferred"])
+        page.tableView(table(page), didSelectRowAt: IndexPath(row: 1, section: 1))
+        await gate.finish(.init(candidate: old, isAvailable: true, toolCheck: .verified))
+        await task.value
+        var selected: [AppAgentModelRef] = []
+        page.saveConfiguration = {
+            selected = $0.enabledModels
+            return true
+        }
+        let save = try XCTUnwrap(page.navigationItem.rightBarButtonItem)
+        _ = try XCTUnwrap(save.target as? NSObject).perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(selected, [.init(modelId: manual.modelId, apiProtocol: manual.apiProtocol)])
+    }
+
+    func testImportDoesNotProbeWholeCatalogOrPreselectUnverifiedModel() async throws {
+        let other = AppAgentModelCandidate(modelId: "other", apiProtocol: .openaiResponses)
+        let page = imported()
+        page.discoverModelCandidates = { _, _ in
+            [other]
+        }
+        page.probeModelAvailability = { _, _, _ in
+            XCTFail("No matching recommendation")
+        }
+        page.viewDidAppear(false)
+        await page.probeTask?.value
+        XCTAssertEqual(modelNames(page), ["other"])
+        let save = try XCTUnwrap(page.navigationItem.rightBarButtonItem)
+        XCTAssertFalse(save.isEnabled)
+        let preferred = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiResponses)
+        page.discoverModelCandidates = { _, _ in
+            [preferred]
+        }
+        page.probeModelAvailability = { candidates, _, report in
+            XCTAssertEqual(candidates, [preferred])
+            report(.init(candidate: preferred, isAvailable: true, toolCheck: .unconfirmed("not verified")))
+        }
+        page.runProbe(refetchList: true)
+        await page.probeTask?.value
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    func testImportFailureIsRetryableAndDismissalDropsLateResult() async throws {
+        let page = imported()
+        page.discoverModelCandidates = { _, _ in
+            throw AppAgentModelDiscovery.DiscoveryError.http(status: 401, body: "private body")
+        }
+        page.viewDidAppear(false)
+        await page.probeTask?.value
+        let header = try XCTUnwrap(page.tableView(table(page), viewForHeaderInSection: 1))
+        let status = try XCTUnwrap(header.subviews.first {
+            $0.accessibilityIdentifier == "appagent_import_status"
+        } as? UILabel)
+        XCTAssertTrue(status.text?.contains("重新授权") == true)
+        XCTAssertFalse(status.text?.contains("private body") == true)
+        XCTAssertNil(page.presentedViewController)
+        let gate = DiscoveryGate()
+        page.discoverModelCandidates = { _, _ in
+            try await gate.discover()
+        }
+        page.saveConfiguration = { _ in
+            XCTFail("Cancelled draft")
+            return false
+        }
+        page.runProbe(refetchList: true)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        let cancel = try XCTUnwrap(page.navigationItem.leftBarButtonItem)
+        _ = try XCTUnwrap(cancel.target as? NSObject).perform(try XCTUnwrap(cancel.action))
+        await gate.finish([.init(modelId: "preferred", apiProtocol: .openaiResponses)])
+        await task.value
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(modelNames(page), [])
+    }
+
     func testHostSettingsOpensModelsDirectlyAndForwardsSave() throws {
         var result: AppAgentEndpointSettings?
         let navigation = AgentUI.settingsNavigationController {
@@ -598,6 +751,733 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let choices = try XCTUnwrap(picker.arrangedSubviews.last as? UIStackView)
         let button = try XCTUnwrap(choices.arrangedSubviews[service.rawValue] as? UIButton)
         try invokeRegisteredAction(button)
+    }
+
+    func testLiveSetupHidesLaterStepsUntilSuccessfulLoad() async throws {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://api.openai.com/v1"))
+        page.appliesChangesImmediately = true
+        page.loadViewIfNeeded()
+        let list = table(page)
+        XCTAssertNil(page.navigationItem.rightBarButtonItem?.customView)
+        XCTAssertEqual(page.numberOfSections(in: list), 2)
+        XCTAssertNil(page.tableView(list, viewForHeaderInSection: 1))
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 0)
+        let cell = page.tableView(list, cellForRowAt: IndexPath(row: 1, section: 0))
+        let load = try XCTUnwrap(cell.contentView.subviews.compactMap {
+            $0 as? UIButton
+        }.first)
+        XCTAssertNil(load.configuration?.image)
+        XCTAssertEqual(load.configuration?.title, "加载")
+        XCTAssertFalse(load.isEnabled)
+        let key = try endpointField(page, row: 0)
+        key.text = "fixture"
+        try invokeRegisteredAction(key, for: .editingChanged)
+        XCTAssertTrue(load.isEnabled)
+        page.discoverModelCandidates = { _, _ in
+            throw AppAgentModelDiscovery.DiscoveryError.emptyResult
+        }
+        try invokeRegisteredAction(load)
+        let failed = try XCTUnwrap(page.probeTask)
+        await failed.value
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 0)
+        XCTAssertEqual(page.tableView(list, viewForHeaderInSection: 1)?.accessibilityIdentifier, "appagent_load_error")
+        XCTAssertTrue(load.isEnabled)
+        page.discoverModelCandidates = { _, _ in
+            [.init(modelId: "sample", apiProtocol: .openaiResponses)]
+        }
+        page.probeLiveModel = { candidate, _ in
+            .init(candidate: candidate, isAvailable: true)
+        }
+        try invokeRegisteredAction(load)
+        let success = try XCTUnwrap(page.probeTask)
+        await success.value
+        XCTAssertEqual(modelNames(page), ["sample"])
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 0), 0)
+    }
+
+    func testIconOnlyKeyVisibilityAnnouncesActionAndConcealsOnServiceChange() throws {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://api.openai.com/v1"))
+        page.appliesChangesImmediately = true
+        page.loadViewIfNeeded()
+        let field = try endpointField(page, row: 0)
+        let button = try XCTUnwrap(field.rightView as? UIButton)
+        XCTAssertEqual(field.rightViewMode, .never)
+        field.text = "test-only"
+        try invokeRegisteredAction(field, for: .editingChanged)
+        XCTAssertEqual(field.rightViewMode, .always)
+        XCTAssertTrue(field.isSecureTextEntry)
+        XCTAssertNil(button.configuration?.title)
+        XCTAssertEqual(button.accessibilityLabel, "显示 API Key")
+        func checkTouchArea() {
+            field.frame = CGRect(x: 0, y: 0, width: 320, height: 44)
+            field.setNeedsLayout()
+            field.layoutIfNeeded()
+            XCTAssertGreaterThanOrEqual(button.bounds.width, 72)
+            XCTAssertGreaterThanOrEqual(button.bounds.height, 44)
+        }
+        checkTouchArea()
+        XCTAssertEqual(button.configuration?.image, UIImage(systemName: "eye.slash"))
+        XCTAssertEqual(button.accessibilityValue, "已隐藏")
+        try invokeRegisteredAction(button)
+        XCTAssertFalse(field.isSecureTextEntry)
+        XCTAssertNil(button.configuration?.title)
+        XCTAssertEqual(button.accessibilityLabel, "隐藏 API Key")
+        checkTouchArea()
+        XCTAssertEqual(button.configuration?.image, UIImage(systemName: "eye"))
+        XCTAssertEqual(button.accessibilityValue, "已显示")
+        try invokeRegisteredAction(button)
+        XCTAssertTrue(field.isSecureTextEntry)
+        XCTAssertEqual(field.text, "test-only")
+        try invokeRegisteredAction(button)
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: UIApplication.shared)
+        XCTAssertTrue(field.isSecureTextEntry)
+        try invokeRegisteredAction(button)
+        try choose(.claude, in: table(page))
+        XCTAssertTrue(field.isSecureTextEntry)
+        XCTAssertEqual(field.text, "")
+        try choose(.openAI, in: table(page))
+        XCTAssertTrue(field.isSecureTextEntry)
+        XCTAssertEqual(field.text, "test-only")
+        field.text = ""
+        try invokeRegisteredAction(field, for: .editingChanged)
+        XCTAssertEqual(field.rightViewMode, .never)
+    }
+
+    func testSwitchingTabsCancelsAuthorizedLoadAndKeepsCredentialsIsolated() async throws {
+        let settings = AppAgentEndpointSettings(baseURL: "https://gateway.example/v1", apiKey: "host-test-only",
+                                                customHeaders: ["X-Test": "fixture"])
+        let page = AppAgentSettingsViewController(authorizedCustomEndpoint: settings, displayName: "Work")
+        let gate = DiscoveryGate()
+        page.saveConfiguration = { _ in
+            XCTFail("No selection made")
+            return false
+        }
+        page.discoverModelCandidates = { _, _ in
+            try await gate.discover()
+        }
+        page.loadViewIfNeeded()
+        let list = table(page)
+        page.viewDidAppear(false)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        try choose(.openAI, in: list)
+        await gate.finish([.init(modelId: "late-host-result", apiProtocol: .openaiResponses)])
+        await task.value
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 0)
+        let personal = try endpointField(page, row: 0)
+        XCTAssertNotEqual(personal.text, settings.apiKey)
+        XCTAssertTrue(personal.isUserInteractionEnabled)
+        personal.text = "personal-test-only"
+        try invokeRegisteredAction(personal, for: .editingChanged)
+        page.discoverModelCandidates = { request, _ in
+            XCTAssertTrue(request.customHeaders.isEmpty)
+            XCTAssertEqual(request.apiKey, "personal-test-only")
+            throw AppAgentModelDiscovery.DiscoveryError.emptyResult
+        }
+        page.runProbe(refetchList: true)
+        let personalLoad = try XCTUnwrap(page.probeTask)
+        await personalLoad.value
+        try choose(.custom, in: list)
+        XCTAssertEqual(try endpointField(page, row: 0).text, settings.baseURL)
+        let mask = try endpointField(page, row: 1)
+        XCTAssertFalse(mask.isUserInteractionEnabled)
+        XCTAssertNil(mask.rightView)
+        XCTAssertFalse(mask.text?.contains(settings.apiKey) == true)
+    }
+
+    func testAuthorizedDraftDoesNotBecomeAnEditablePresetAtTheSameURL() throws {
+        let settings = AppAgentEndpointSettings(baseURL: AppAgentModelService.openAI.baseURL, apiKey: "host-only")
+        let page = AppAgentSettingsViewController(authorizedCustomEndpoint: settings, displayName: "Work")
+        page.loadViewIfNeeded()
+        let list = table(page)
+        try choose(.openAI, in: list)
+        let key = try endpointField(page, row: 0)
+        XCTAssertTrue(key.isUserInteractionEnabled)
+        XCTAssertFalse(key.hasText)
+        key.text = "personal"
+        try invokeRegisteredAction(key, for: .editingChanged)
+        try choose(.custom, in: list)
+        let masked = try endpointField(page, row: 1)
+        XCTAssertFalse(masked.isUserInteractionEnabled)
+        XCTAssertFalse(masked.text?.contains("personal") == true)
+    }
+
+    func testAuthorizedCustomEndpointUsesCustomFieldsAndAutomaticallyLoadsOnce() async throws {
+        let gate = DiscoveryGate()
+        let settings = AppAgentEndpointSettings(baseURL: "https://gateway.example/v1", apiKey: "fixture-key",
+                                                customHeaders: ["X-Test": "fixture"])
+        let page = AppAgentSettingsViewController(authorizedCustomEndpoint: settings, displayName: "Work")
+        page.saveConfiguration = { _ in
+            XCTFail("No model selected")
+            return false
+        }
+        page.discoverModelCandidates = { request, protocols in
+            XCTAssertEqual(request.apiKey, "fixture-key")
+            XCTAssertEqual(request.customHeaders["X-Test"], "fixture")
+            XCTAssertEqual(protocols, AppAgentModelDiscovery.defaultCandidateProtocols)
+            return try await gate.discover()
+        }
+        page.probeLiveModel = { candidate, _ in
+            .init(candidate: candidate, isAvailable: true)
+        }
+        page.loadViewIfNeeded()
+        let list = table(page)
+        let picker = try XCTUnwrap(list.tableHeaderView as? AppAgentModelServicePicker)
+        let choices = try XCTUnwrap(picker.arrangedSubviews.last as? UIStackView)
+        let custom = choices.arrangedSubviews[AppAgentModelService.custom.rawValue]
+        XCTAssertTrue(custom.accessibilityTraits.contains(.selected))
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 0), 3)
+        let address = try endpointField(page, row: 0)
+        XCTAssertEqual(address.text, settings.baseURL)
+        XCTAssertFalse(address.isUserInteractionEnabled)
+        let key = try endpointField(page, row: 1)
+        XCTAssertFalse(key.isUserInteractionEnabled)
+        XCTAssertFalse(key.text?.contains(settings.apiKey) == true)
+        page.viewDidAppear(false)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 0)
+        await gate.finish([.init(modelId: "verified", apiProtocol: .openaiCompletions)])
+        await task.value
+        XCTAssertEqual(modelNames(page), ["verified"])
+        XCTAssertTrue(list.tableHeaderView === picker)
+        try choose(.claude, in: list)
+        XCTAssertFalse(custom.accessibilityTraits.contains(.selected))
+        try choose(.custom, in: list)
+        XCTAssertTrue(custom.accessibilityTraits.contains(.selected))
+        XCTAssertEqual(modelNames(page), ["verified"])
+        page.viewDidAppear(false)
+        XCTAssertNil(page.probeTask)
+    }
+
+    func testExpandingConnectionKeepsFilteredModelsAndActiveProbe() async throws {
+        let page = AppAgentSettingsViewController(settings: .init(
+            baseURL: "https://example.test/v1", apiKey: "fixture",
+            enabledModels: [.init(modelId: "primary", apiProtocol: .openaiResponses),
+                            .init(modelId: "backup", apiProtocol: .openaiResponses)]))
+        page.appliesChangesImmediately = true
+        page.saveConfiguration = { _ in
+            XCTFail("Toggling the form must not change the selection")
+            return false
+        }
+        page.loadViewIfNeeded()
+        let list = table(page)
+        func disclosure() throws -> UIButton {
+            let header = try XCTUnwrap(page.tableView(list, viewForHeaderInSection: 0) as? UIStackView)
+            return try XCTUnwrap(header.arrangedSubviews.first as? UIButton)
+        }
+        let gate = ModelProbeGate()
+        page.probeLiveModel = { candidate, _ in
+            if candidate.modelId == "backup" {
+                return await gate.start(candidate)
+            }
+            return .init(candidate: candidate, isAvailable: true)
+        }
+        page.runProbe(refetchList: false)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        try filter("backup", in: page)
+        let closed = try disclosure()
+        XCTAssertEqual(closed.configuration?.image, UIImage(systemName: "chevron.right"))
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 0), 0)
+        try invokeRegisteredAction(closed)
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 0), 3)
+        XCTAssertEqual(try disclosure().configuration?.image, UIImage(systemName: "chevron.down"))
+        XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 2)
+        XCTAssertEqual(try searchField(page).text, "backup")
+        XCTAssertFalse(task.isCancelled)
+        await gate.finish("backup", 0.12)
+        await task.value
+        XCTAssertEqual(try disclosure().accessibilityValue, "已展开")
+        let result = page.tableView(list, cellForRowAt: IndexPath(row: 0, section: 1))
+        XCTAssertEqual(result.textLabel?.text, "backup")
+        XCTAssertEqual((result.editingAccessoryView as? UILabel)?.text, "120 ms")
+        try invokeRegisteredAction(disclosure())
+        XCTAssertEqual(try disclosure().configuration?.image, UIImage(systemName: "chevron.right"))
+        XCTAssertEqual(try searchField(page).text, "backup")
+        try filter("", in: page)
+        XCTAssertEqual(modelNames(page), ["primary", "backup"])
+    }
+
+    func testLiveKeyLoadsBeforeApplyingAndPreservesModelOrder() async throws {
+        let old = AppAgentEndpointSettings(baseURL: "https://example.test/v1", apiKey: "old",
+                                          enabledModels: [.init(modelId: "fixed", apiProtocol: .openaiResponses)])
+        let page = AppAgentSettingsViewController(settings: old)
+        page.appliesChangesImmediately = true
+        var writes = [AppAgentEndpointSettings]()
+        page.saveConfiguration = {
+            writes.append($0)
+            return true
+        }
+        page.loadViewIfNeeded()
+        let list = table(page)
+        let header = try XCTUnwrap(page.tableView(list, viewForHeaderInSection: 0) as? UIStackView)
+        try invokeRegisteredAction(try XCTUnwrap(header.arrangedSubviews.first as? UIButton))
+        let key = try endpointField(page, row: 1)
+        let cell = page.tableView(list, cellForRowAt: IndexPath(row: 2, section: 0))
+        let load = try XCTUnwrap(cell.contentView.subviews.compactMap {
+            $0 as? UIButton
+        }.first)
+        XCTAssertEqual(load.configuration?.title, "加载")
+        page.discoverModelCandidates = { settings, _ in
+            guard settings.apiKey == "new" else {
+                throw AppAgentModelDiscovery.DiscoveryError.emptyResult
+            }
+            return ["m-4.9", "fixed", "m-4.10", "m-7.5B"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            XCTFail("更换密钥不应重新全量测速")
+            return .init(candidate: candidate, isAvailable: false)
+        }
+        for value in ["invalid", "new"] {
+            key.text = value
+            try invokeRegisteredAction(key, for: .editingChanged)
+            XCTAssertTrue(writes.isEmpty)
+            try invokeRegisteredAction(load)
+            let task = try XCTUnwrap(page.probeTask)
+            await task.value
+            if value == "invalid" {
+                XCTAssertTrue(writes.isEmpty)
+            }
+        }
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertEqual(writes.first?.apiKey, "new")
+        XCTAssertEqual(writes.first?.enabledModels, old.enabledModels)
+        XCTAssertEqual(modelNames(page), ["fixed", "m-4.10", "m-4.9", "m-7.5B"])
+        let second = IndexPath(row: 1, section: 1)
+        XCTAssertFalse(page.tableView(list, canMoveRowAt: second))
+        page.tableView(list, didSelectRowAt: second)
+        XCTAssertTrue(page.tableView(list, canMoveRowAt: second))
+        page.tableView(list, moveRowAt: second, to: IndexPath(row: 0, section: 1))
+        XCTAssertEqual(writes.last?.enabledModels.map(\.modelId), ["m-4.10", "fixed"])
+    }
+
+    func testLiveFirstLoadShowsModelsAndAllowsSelectionDuringProbing() async throws {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://example.test/v1"))
+        page.appliesChangesImmediately = true
+        var saved: AppAgentEndpointSettings?
+        page.saveConfiguration = {
+            saved = $0
+            return true
+        }
+        page.loadViewIfNeeded()
+        let key = try endpointField(page, row: 1)
+        key.text = "fixture"
+        try invokeRegisteredAction(key, for: .editingChanged)
+        let gate = ModelProbeGate()
+        page.discoverModelCandidates = { _, _ in
+            ["base", "model-3.5", "model-5.1"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            await gate.start(candidate)
+        }
+        page.runProbe(refetchList: true)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 3
+        }
+        XCTAssertNil(saved)
+        XCTAssertEqual(modelNames(page), ["model-5.1", "model-3.5", "base"])
+        page.tableView(table(page), didSelectRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertEqual(saved?.enabledModels.first?.modelId, "model-3.5")
+        await gate.finish("model-5.1", 0.4)
+        await gate.finish("base", 0.1)
+        try await waitUntil {
+            self.modelNames(page) == ["model-3.5", "base", "model-5.1"]
+        }
+        XCTAssertNotNil(page.probeTask)
+        await gate.finish("model-3.5", 1.1)
+        await task.value
+        XCTAssertEqual(modelNames(page), ["model-3.5", "base", "model-5.1"])
+    }
+
+    private func livePage(_ ids: [String], gate: ModelProbeGate, limit: Int) -> AppAgentSettingsViewController {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://example.test/v1", apiKey: "fixture"))
+        page.appliesChangesImmediately = true
+        page.liveProbeLimit = limit
+        page.saveConfiguration = { _ in
+            true
+        }
+        page.discoverModelCandidates = { _, _ in
+            ids.map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            await gate.start(candidate)
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        return page
+    }
+
+    func testLiveQueueFollowsSelectionDragAndDeselectionAtEveryVacancy() async throws {
+        let gate = ModelProbeGate()
+        let page = livePage(["plain", "v-4.9", "v-4.10", "v-3.0", "v-2.0", "v-1.0"], gate: gate, limit: 2)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 2
+        }
+        let first = await gate.starts
+        XCTAssertEqual(Set(first), ["v-4.10", "v-4.9"])
+        let list = table(page)
+        func tap(_ name: String) throws {
+            let index = try XCTUnwrap(modelNames(page).firstIndex(of: name))
+            page.tableView(list, didSelectRowAt: IndexPath(row: index, section: 1))
+        }
+        try tap("v-1.0")
+        try tap("plain")
+        page.tableView(list, moveRowAt: IndexPath(row: 1, section: 1), to: IndexPath(row: 0, section: 1))
+        XCTAssertFalse(page.tableView(list, canMoveRowAt: IndexPath(row: 2, section: 1)))
+        await gate.finish("v-4.10", 0.9)
+        try await waitUntil {
+            await gate.starts.count == 3
+        }
+        let third = await gate.starts.last
+        XCTAssertEqual(third, "plain")
+        try tap("v-1.0")
+        try filter("v-", in: page)
+        await gate.finish("plain", 1.2)
+        try await waitUntil {
+            await gate.starts.count == 4
+        }
+        let fourth = await gate.starts.last
+        XCTAssertEqual(fourth, "v-3.0")
+        try tap("v-1.0")
+        await gate.finish("v-3.0", 0.2)
+        try await waitUntil {
+            await gate.starts.count == 5
+        }
+        let fifth = await gate.starts.last
+        XCTAssertEqual(fifth, "v-1.0")
+        XCTAssertEqual(modelNames(page), ["v-1.0", "v-3.0", "v-4.10", "v-4.9", "v-2.0"])
+        await gate.finish("v-4.9", nil)
+        try await waitUntil {
+            await gate.starts.count == 6
+        }
+        try filter("", in: page)
+        XCTAssertEqual(modelNames(page), ["plain", "v-1.0", "v-3.0", "v-4.10", "v-2.0", "v-4.9"])
+        await gate.finish("v-2.0", 0.1)
+        await gate.finish("v-1.0", 1.3)
+        await task.value
+        XCTAssertEqual(modelNames(page), ["plain", "v-1.0", "v-2.0", "v-3.0", "v-4.10", "v-4.9"])
+        let all = await gate.starts
+        XCTAssertEqual(all.count, Set(all).count)
+    }
+
+    func testLiveResultsWaitForHighlightedRowWithoutDelayingQueue() async throws {
+        let gate = ModelProbeGate()
+        let page = livePage(["v-4.0", "v-3.0", "v-2.0"], gate: gate, limit: 2)
+        let task = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 2
+        }
+        let list = table(page)
+        let path = IndexPath(row: 0, section: 1)
+        page.tableView(list, didHighlightRowAt: path)
+        await gate.finish("v-3.0", 0.2)
+        try await waitUntil {
+            await gate.starts.count == 3
+        }
+        XCTAssertEqual(modelNames(page), ["v-4.0", "v-3.0", "v-2.0"])
+        await gate.finish("v-2.0", 0.1)
+        await gate.finish("v-4.0", 0.3)
+        await task.value
+        XCTAssertEqual(modelNames(page), ["v-4.0", "v-3.0", "v-2.0"])
+        page.tableView(list, didUnhighlightRowAt: path)
+        try await waitUntil {
+            self.modelNames(page) == ["v-2.0", "v-3.0", "v-4.0"]
+        }
+    }
+
+    func testLiveSameNameDifferentProtocolsKeepDistinctTimingsAndSelections() async throws {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://example.test/v1", apiKey: "fixture"))
+        page.appliesChangesImmediately = true
+        var saved: AppAgentEndpointSettings?
+        page.saveConfiguration = {
+            saved = $0
+            return true
+        }
+        page.discoverModelCandidates = { _, _ in
+            [.init(modelId: "same", apiProtocol: .openaiResponses),
+             .init(modelId: "same", apiProtocol: .openaiCompletions),
+             .init(modelId: "same", apiProtocol: .openaiResponses)]
+        }
+        page.probeLiveModel = { candidate, _ in
+            .init(candidate: candidate, isAvailable: true,
+                  firstTokenLatency: candidate.apiProtocol == .openaiResponses ? 0.55 : 0.12)
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        let task = try XCTUnwrap(page.probeTask)
+        await task.value
+        XCTAssertEqual(modelNames(page), ["same", "same"])
+        let list = table(page)
+        let first = IndexPath(row: 0, section: 1)
+        let fastest = page.tableView(list, cellForRowAt: first)
+        XCTAssertEqual((fastest.editingAccessoryView as? UILabel)?.text, "120 ms")
+        page.tableView(list, didSelectRowAt: first)
+        XCTAssertEqual(saved?.enabledModels.first?.apiProtocol, .openaiCompletions)
+        try choose(.openAI, in: list)
+        try choose(.custom, in: list)
+        let restored = page.tableView(list, cellForRowAt: first)
+        XCTAssertTrue(restored.detailTextLabel?.text?.contains("默认") == true)
+        try filter("responses", in: page)
+        XCTAssertEqual(modelNames(page), ["same"])
+        let slower = page.tableView(list, cellForRowAt: first)
+        XCTAssertEqual((slower.editingAccessoryView as? UILabel)?.text, "550 ms")
+    }
+
+    func testLiveResumeSkipsFinishedModelsAndRejectsLateResult() async throws {
+        let gate = ModelProbeGate()
+        let page = livePage(["a-4.0", "b-3.0", "c-2.0"], gate: gate, limit: 1)
+        let first = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        await gate.finish("a-4.0", 0.3)
+        try await waitUntil {
+            await gate.starts.count == 2
+        }
+        let header = try XCTUnwrap(page.tableView(table(page), viewForHeaderInSection: 1))
+        let buttons = header.subviews.flatMap(\.subviews).flatMap(\.subviews)
+        let button = try XCTUnwrap(buttons.first {
+            $0.accessibilityIdentifier == "appagent_test_list"
+        } as? UIButton)
+        XCTAssertEqual(button.configuration?.title, "停止 1/3")
+        try invokeRegisteredAction(button)
+        XCTAssertEqual(button.configuration?.title, "继续测速")
+        let resumed = ModelProbeGate()
+        page.probeLiveModel = { candidate, _ in
+            await resumed.start(candidate)
+        }
+        try invokeRegisteredAction(button)
+        let second = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await resumed.isWaiting
+        }
+        await gate.finish("b-3.0", 0.01)
+        await first.value
+        XCTAssertEqual(button.configuration?.title, "停止 1/3")
+        await resumed.finish("b-3.0", 0.5)
+        try await waitUntil {
+            await resumed.starts.count == 2
+        }
+        await resumed.finish("c-2.0", 0.2)
+        await second.value
+        let calls = await resumed.starts
+        XCTAssertEqual(calls, ["b-3.0", "c-2.0"])
+        XCTAssertEqual(modelNames(page), ["c-2.0", "a-4.0", "b-3.0"])
+        XCTAssertEqual(button.configuration?.title, "测速")
+    }
+
+    private func closeLivePage(_ page: AppAgentSettingsViewController) throws {
+        let close = try XCTUnwrap(page.navigationItem.leftBarButtonItem)
+        let target = try XCTUnwrap(close.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(close.action))
+    }
+
+    private func liveAction(_ page: AppAgentSettingsViewController) throws -> UIButton {
+        let header = try XCTUnwrap(page.tableView(table(page), viewForHeaderInSection: 1))
+        let buttons = header.subviews.flatMap(\.subviews).flatMap(\.subviews)
+        return try XCTUnwrap(buttons.first {
+            $0.accessibilityIdentifier == "appagent_test_list"
+        } as? UIButton)
+    }
+
+    func testAgentKeepsTestingAfterEditorReleaseAndReattachesWithoutNewRequests() async throws {
+        let agent = AIAgent()
+        let gate = ModelProbeGate()
+        let address = "https://\(UUID().uuidString).example/v1"
+        let settings = AppAgentEndpointSettings(baseURL: address, apiKey: "mock-only")
+        var saved: AppAgentEndpointSettings?
+        weak var released: AppAgentSettingsViewController?
+        do {
+            let page = AppAgentSettingsViewController(authorizedCustomEndpoint: settings, displayName: "Test")
+            released = page
+            page.useModelProbes(of: agent)
+            page.saveConfiguration = {
+                saved = $0
+                return true
+            }
+            page.discoverModelCandidates = { _, _ in
+                ["v-4.0", "v-3.0", "v-2.0", "v-1.0"].map {
+                    .init(modelId: $0, apiProtocol: .openaiResponses)
+                }
+            }
+            page.liveProbeLimit = 1
+            page.probeLiveModel = { candidate, _ in
+                await gate.start(candidate)
+            }
+            page.loadViewIfNeeded()
+            page.viewDidAppear(false)
+            try await waitUntil {
+                await gate.isWaiting
+            }
+            page.tableView(table(page), didSelectRowAt: IndexPath(row: 3, section: 1))
+            try closeLivePage(page)
+        }
+        try await waitUntil {
+            released == nil
+        }
+        let task = try XCTUnwrap(agent.modelProbes.task)
+        XCTAssertFalse(task.isCancelled)
+        await gate.finish("v-4.0", 0.4)
+        try await waitUntil {
+            await gate.starts.count == 2
+        }
+        await gate.finish("v-1.0", 0.5)
+        try await waitUntil {
+            await gate.starts.count == 3
+        }
+        let applied = try XCTUnwrap(saved)
+        defer {
+            AppAgentModelProbeCache.configurationChanged(endpoint: applied.endpointID, signature: nil)
+        }
+        let second = AppAgentSettingsViewController(settings: applied)
+        second.appliesChangesImmediately = true
+        second.useModelProbes(of: agent)
+        second.discoverModelCandidates = { _, _ in
+            XCTFail("Reopen must reuse the catalog")
+            return []
+        }
+        second.loadViewIfNeeded()
+        second.viewDidAppear(false)
+        XCTAssertEqual(try liveAction(second).configuration?.title, "停止 2/4")
+        XCTAssertEqual(modelNames(second), ["v-1.0", "v-4.0", "v-3.0", "v-2.0"])
+        await gate.finish("v-3.0", 0.2)
+        try await waitUntil {
+            await gate.starts.count == 4
+        }
+        XCTAssertEqual(modelNames(second), ["v-1.0", "v-3.0", "v-4.0", "v-2.0"])
+        try closeLivePage(second)
+        await gate.finish("v-2.0", 0.1)
+        await task.value
+        let starts = await gate.starts
+        XCTAssertEqual(starts, ["v-4.0", "v-1.0", "v-3.0", "v-2.0"])
+
+        // 模拟进程重建。授权入口也只恢复缓存，无隐式流量。
+        let fresh = AIAgent()
+        let last = AppAgentSettingsViewController(authorizedCustomEndpoint: applied, displayName: "Test")
+        last.useModelProbes(of: fresh)
+        var restoredSelections = [AppAgentEndpointSettings]()
+        last.saveConfiguration = { _ in
+            true
+        }
+        last.onSave = {
+            restoredSelections.append($0)
+        }
+        last.discoverModelCandidates = { _, _ in
+            XCTFail("No automatic refresh")
+            return []
+        }
+        last.loadViewIfNeeded()
+        last.viewDidAppear(false)
+        last.viewDidAppear(false)
+        XCTAssertEqual(restoredSelections, [applied])
+        XCTAssertNil(last.probeTask)
+        XCTAssertEqual(try liveAction(last).configuration?.title, "测速")
+        XCTAssertEqual(modelNames(last), ["v-1.0", "v-2.0", "v-3.0", "v-4.0"])
+        let row = last.tableView(table(last), cellForRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertEqual((row.editingAccessoryView as? UILabel)?.text, "100 ms")
+        last.discoverModelCandidates = { _, _ in
+            ["v-4.0", "v-3.0", "v-2.0", "v-1.0", "new-6.0"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        last.probeLiveModel = { candidate, _ in
+            XCTFail("Refresh must not probe models")
+            return .init(candidate: candidate, isAvailable: false)
+        }
+        last.runProbe(refetchList: true)
+        await last.probeTask?.value
+        XCTAssertEqual(modelNames(last), ["v-1.0", "v-2.0", "v-3.0", "v-4.0", "new-6.0"])
+    }
+
+    func testAgentReleaseCancelsBatchEvenWhileEditorAndRequestAreAlive() async throws {
+        let gate = ModelProbeGate()
+        var agent: AIAgent? = AIAgent()
+        weak var manager = agent?.modelProbes
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://release.example", apiKey: "fixture"))
+        page.useModelProbes(of: try XCTUnwrap(agent))
+        page.appliesChangesImmediately = true
+        page.liveProbeLimit = 1
+        page.discoverModelCandidates = { _, _ in
+            ["first", "second"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            await gate.start(candidate)
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        let work = try XCTUnwrap(manager?.task)
+        agent = nil
+        XCTAssertNil(manager)
+        XCTAssertTrue(work.isCancelled)
+        await gate.finish("first", 0.12)
+        await work.value
+        let starts = await gate.starts
+        XCTAssertEqual(starts, ["first"])
+        XCTAssertNil(page.probeTask)
+    }
+
+    func testPendingSetupReopensBeforeFirstSelectionAndExplicitStopCancels() async throws {
+        let agent = AIAgent()
+        let settings = AppAgentEndpointSettings(baseURL: "https://draft.example", apiKey: "fixture")
+        let page = AppAgentSettingsViewController(settings: settings)
+        page.useModelProbes(of: agent)
+        page.appliesChangesImmediately = true
+        page.liveProbeLimit = 1
+        page.saveConfiguration = { _ in
+            XCTFail("No selection yet")
+            return false
+        }
+        let gate = ModelProbeGate()
+        page.discoverModelCandidates = { _, _ in
+            ["first", "second"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            await gate.start(candidate)
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        try await waitUntil {
+            await gate.isWaiting
+        }
+        try closeLivePage(page)
+        let reopened = AppAgentSettingsViewController(settings: .init(baseURL: settings.baseURL))
+        reopened.appliesChangesImmediately = true
+        reopened.useModelProbes(of: agent)
+        reopened.loadViewIfNeeded()
+        XCTAssertEqual(try liveAction(reopened).configuration?.title, "停止 0/2")
+        let work = try XCTUnwrap(agent.modelProbes.task)
+        weak var retired = agent.modelProbes
+        agent.stopModelProbes()
+        XCTAssertNil(retired)
+        XCTAssertTrue(work.isCancelled)
+        XCTAssertNil(agent.modelProbes.pendingSetup)
+        XCTAssertNil(agent.modelProbes.restore(settings))
+        await gate.finish("first", 0.3)
+        await work.value
+        XCTAssertNil(agent.modelProbes.restore(settings))
     }
 
     private func modelNames(_ controller: AppAgentSettingsViewController) -> [String] {
