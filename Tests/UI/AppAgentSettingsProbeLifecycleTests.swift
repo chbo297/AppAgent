@@ -67,11 +67,11 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             $0 is UITextField
         })
         XCTAssertEqual(page.numberOfSections(in: table(page)), 2)
-        page.discoverModelCandidates = { settings, _ in
+        page.pageProbe.discover = { settings, _ in
             XCTAssertEqual(settings.customHeaders["Cache-Control"], "no-cache")
             return [other, response, chat, chat]
         }
-        page.probeModelAvailability = { candidates, settings, report in
+        page.pageProbe.probe = { candidates, settings, report in
             XCTAssertEqual(candidates, [response, chat])
             XCTAssertEqual(settings.apiKey, "fixture-key")
             XCTAssertEqual(settings.customHeaders, ["X-Source": "fixture"])
@@ -107,10 +107,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let manual = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiCompletions)
         let page = imported(old)
         let gate = AvailabilityGate()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             [manual, old]
         }
-        page.probeModelAvailability = { candidates, _, report in
+        page.pageProbe.probe = { candidates, _, report in
             XCTAssertEqual(candidates, [old])
             await gate.probe(onResult: report)
         }
@@ -136,10 +136,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     func testImportDoesNotProbeWholeCatalogOrPreselectUnverifiedModel() async throws {
         let other = AppAgentModelCandidate(modelId: "other", apiProtocol: .openaiResponses)
         let page = imported()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             [other]
         }
-        page.probeModelAvailability = { _, _, _ in
+        page.pageProbe.probe = { _, _, _ in
             XCTFail("No matching recommendation")
         }
         page.viewDidAppear(false)
@@ -148,10 +148,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let save = try XCTUnwrap(page.navigationItem.rightBarButtonItem)
         XCTAssertFalse(save.isEnabled)
         let preferred = AppAgentModelCandidate(modelId: "preferred", apiProtocol: .openaiResponses)
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             [preferred]
         }
-        page.probeModelAvailability = { candidates, _, report in
+        page.pageProbe.probe = { candidates, _, report in
             XCTAssertEqual(candidates, [preferred])
             report(.init(candidate: preferred, isAvailable: true, toolCheck: .unconfirmed("not verified")))
         }
@@ -162,7 +162,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
 
     func testImportFailureIsRetryableAndDismissalDropsLateResult() async throws {
         let page = imported()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             throw AppAgentModelDiscovery.DiscoveryError.http(status: 401, body: "private body")
         }
         page.viewDidAppear(false)
@@ -175,7 +175,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertFalse(status.text?.contains("private body") == true)
         XCTAssertNil(page.presentedViewController)
         let gate = DiscoveryGate()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             try await gate.discover()
         }
         page.saveConfiguration = { _ in
@@ -209,8 +209,11 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     func testEditingEndpointDiscardsLateDiscoveryModels() async throws {
         let gate = DiscoveryGate()
         let controller = makeController()
-        controller.discoverModelCandidates = { _, _ in try await gate.discover() }
-        controller.probeModelAvailability = { _, _, _ in }
+        controller.pageProbe.discover = { _, _ in
+            try await gate.discover()
+        }
+        controller.pageProbe.probe = { _, _, _ in
+        }
         controller.runProbe(refetchList: true)
         let task = try XCTUnwrap(controller.probeTask)
         try await waitUntil { await gate.isWaiting }
@@ -230,7 +233,9 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     func testCancelDiscardsLateDiscoveryFailure() async throws {
         let gate = DiscoveryGate()
         let controller = makeController()
-        controller.discoverModelCandidates = { _, _ in try await gate.discover() }
+        controller.pageProbe.discover = { _, _ in
+            try await gate.discover()
+        }
         controller.runProbe(refetchList: true)
         let task = try XCTUnwrap(controller.probeTask)
         try await waitUntil { await gate.isWaiting }
@@ -246,13 +251,41 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertNil(controller.presentedViewController, "关闭后不能再弹出迟到的探查失败对话框")
     }
 
+    func testReleasingDraftEditorCancelsPageProbeBeforeNetworkReturns() async throws {
+        let gate = AvailabilityGate()
+        let candidate = AppAgentModelCandidate(modelId: "draft", apiProtocol: .openaiResponses)
+        weak var released: AppAgentSettingsViewController?
+        let task: Task<Void, Never>
+        do {
+            let page = makeController(models: [
+                .init(modelId: candidate.modelId, apiProtocol: candidate.apiProtocol)
+            ])
+            released = page
+            page.pageProbe.probe = { _, _, report in
+                await gate.probe(onResult: report)
+            }
+            page.runProbe(refetchList: false)
+            task = try XCTUnwrap(page.probeTask)
+            try await waitUntil {
+                await gate.isWaiting
+            }
+        }
+        await Task.yield()
+        XCTAssertNil(released)
+        XCTAssertTrue(task.isCancelled)
+        await gate.finish(.init(candidate: candidate, isAvailable: true))
+        await task.value
+    }
+
     func testEditingCredentialsDiscardsLateAvailabilityAndClearsOldStatus() async throws {
         let candidate = AppAgentModelCandidate(modelId: "existing-model", apiProtocol: .openaiCompletions)
         let gate = AvailabilityGate()
         let controller = makeController(models: [
             .init(modelId: candidate.modelId, apiProtocol: candidate.apiProtocol)
         ])
-        controller.probeModelAvailability = { _, _, report in await gate.probe(onResult: report) }
+        controller.pageProbe.probe = { _, _, report in
+            await gate.probe(onResult: report)
+        }
         controller.runProbe(refetchList: false)
         let task = try XCTUnwrap(controller.probeTask)
         try await waitUntil { await gate.isWaiting }
@@ -292,10 +325,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertFalse(keyField.isSecureTextEntry)
         XCTAssertEqual(keyField.text, "original-key")
 
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             try await gate.discover()
         }
-        controller.probeModelAvailability = { _, _, _ in
+        controller.pageProbe.probe = { _, _, _ in
             XCTFail("Cleared discovery must never begin availability requests")
         }
         controller.runProbe(refetchList: true)
@@ -329,7 +362,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         controller.clearConfiguration = {
             true
         }
-        controller.probeModelAvailability = { _, _, report in
+        controller.pageProbe.probe = { _, _, report in
             await gate.probe(onResult: report)
         }
         controller.runProbe(refetchList: false)
@@ -373,6 +406,33 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
     }
 
+    func testFailedImmediateSaveRestoresSelectionBeforeRetry() {
+        let page = AppAgentSettingsViewController(settings: .init(
+            baseURL: "https://gateway.example/v1", apiKey: "fixture",
+            enabledModels: [.init(modelId: "first", apiProtocol: .openaiResponses),
+                            .init(modelId: "second", apiProtocol: .openaiResponses)]
+        ))
+        page.appliesChangesImmediately = true
+        var attempts = 0
+        var published: [[String]] = []
+        page.saveConfiguration = { _ in
+            attempts += 1
+            return attempts == 2
+        }
+        page.onSave = {
+            published.append($0.enabledModels.map(\.modelId))
+        }
+        page.loadViewIfNeeded()
+        let list = table(page)
+        let first = IndexPath(row: 0, section: 1)
+        page.tableView(list, didSelectRowAt: first)
+        XCTAssertTrue(published.isEmpty)
+        XCTAssertEqual(modelNames(page), ["first", "second"])
+        page.tableView(list, didSelectRowAt: first)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(published, [["second"]])
+    }
+
     func testSavedModelsKeepFirstConfigurationPerProtocolWhenOpenedAndSaved() throws {
         let primary = AppAgentModelRef(
             modelId: "shared", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true
@@ -402,10 +462,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let controller = makeController(models: [primary, backup].map {
             AppAgentModelRef(modelId: $0.modelId, apiProtocol: $0.apiProtocol)
         })
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             [backup, chat, primary, chat, responses, responses]
         }
-        controller.probeModelAvailability = { candidates, _, _ in
+        controller.pageProbe.probe = { candidates, _, _ in
             XCTAssertEqual(candidates, [primary, backup])
         }
         for _ in 0..<2 {
@@ -415,7 +475,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             XCTAssertEqual(modelNames(controller), ["primary", "backup", "shared", "shared"])
         }
 
-        controller.probeModelAvailability = { candidates, _, report in
+        controller.pageProbe.probe = { candidates, _, report in
             XCTAssertEqual(candidates, [primary, backup, chat, responses])
             for candidate in candidates {
                 report(.init(candidate: candidate, isAvailable: true, firstTokenLatency: 0.1))
@@ -446,10 +506,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         // 用户将未选项拖到最前；重新探查应恢复已选置前，但保留 primary/fallback 顺序。
         controller.tableView(list, moveRowAt: IndexPath(row: 2, section: 1),
                              to: IndexPath(row: 0, section: 1))
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             candidates
         }
-        controller.probeModelAvailability = { _, _, report in
+        controller.pageProbe.probe = { _, _, report in
             // 回包顺序故意与耗时顺序不同；已选项即便失败，也不能被取消或降级。
             report(.init(candidate: candidates[2], isAvailable: true, firstTokenLatency: 2))
             report(.init(candidate: candidates[6], isAvailable: true, firstTokenLatency: 0.1))
@@ -481,10 +541,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             AppAgentModelCandidate(modelId: $0, apiProtocol: .openaiCompletions)
         }
         let controller = makeController()
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             candidates
         }
-        controller.probeModelAvailability = { _, _, report in
+        controller.pageProbe.probe = { _, _, report in
             report(.init(candidate: candidates[0], isAvailable: true, firstTokenLatency: 3))
             report(.init(candidate: candidates[2], isAvailable: false, failureReason: "offline"))
             report(.init(candidate: candidates[1], isAvailable: true, firstTokenLatency: 0.2))
@@ -573,14 +633,14 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             try invokeRegisteredAction(key, for: .editingChanged)
             let proto: APIProtocol = preset == .openAI ? .openaiResponses : .anthropicMessages
             let expectedURL = preset == .openAI ? "https://api.openai.com/v1" : "https://api.anthropic.com/v1"
-            controller.discoverModelCandidates = { settings, protocols in
+            controller.pageProbe.discover = { settings, protocols in
                 XCTAssertEqual(settings.baseURL, expectedURL)
                 XCTAssertEqual(settings.apiKey, "personal-fixture")
                 XCTAssertTrue(settings.customHeaders.isEmpty)
                 XCTAssertEqual(protocols, [proto])
                 return [.init(modelId: "discovered", apiProtocol: proto)]
             }
-            controller.probeModelAvailability = { _, _, _ in
+            controller.pageProbe.probe = { _, _, _ in
             }
             controller.runProbe(refetchList: true)
             await controller.probeTask?.value
@@ -652,10 +712,10 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let candidates = ids.map {
             AppAgentModelCandidate(modelId: $0, apiProtocol: .openaiResponses)
         }
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             candidates
         }
-        controller.probeModelAvailability = { _, _, _ in
+        controller.pageProbe.probe = { _, _, _ in
         }
         controller.runProbe(refetchList: true)
         await controller.probeTask?.value
@@ -704,22 +764,22 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let responses = AppAgentModelCandidate(modelId: "same", apiProtocol: .openaiResponses)
         let chat = AppAgentModelCandidate(modelId: "same", apiProtocol: .openaiCompletions)
         let controller = makeController(models: [.init(modelId: "same", apiProtocol: .openaiResponses)])
-        controller.discoverModelCandidates = { _, _ in
+        controller.pageProbe.discover = { _, _ in
             [responses, chat]
         }
-        controller.probeModelAvailability = { _, _, _ in
+        controller.pageProbe.probe = { _, _, _ in
         }
         controller.runProbe(refetchList: true)
         await controller.probeTask?.value
         try filter("chat", in: controller)
-        controller.probeModelAvailability = { candidates, _, report in
+        controller.pageProbe.probe = { candidates, _, report in
             XCTAssertEqual(candidates, [responses])
             report(.init(candidate: responses, isAvailable: true, firstTokenLatency: 0.2))
         }
         controller.runProbe(refetchList: false, selectedOnly: true)
         await controller.probeTask?.value
         let gate = AvailabilityGate()
-        controller.probeModelAvailability = { candidates, _, report in
+        controller.pageProbe.probe = { candidates, _, report in
             XCTAssertEqual(candidates, [chat])
             await gate.probe(onResult: report)
         }
@@ -773,7 +833,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         key.text = "fixture"
         try invokeRegisteredAction(key, for: .editingChanged)
         XCTAssertTrue(load.isEnabled)
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             throw AppAgentModelDiscovery.DiscoveryError.emptyResult
         }
         try invokeRegisteredAction(load)
@@ -782,7 +842,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertEqual(page.tableView(list, numberOfRowsInSection: 1), 0)
         XCTAssertEqual(page.tableView(list, viewForHeaderInSection: 1)?.accessibilityIdentifier, "appagent_load_error")
         XCTAssertTrue(load.isEnabled)
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             [.init(modelId: "sample", apiProtocol: .openaiResponses)]
         }
         page.probeLiveModel = { candidate, _ in
@@ -852,7 +912,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             XCTFail("No selection made")
             return false
         }
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             try await gate.discover()
         }
         page.loadViewIfNeeded()
@@ -872,7 +932,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertTrue(personal.isUserInteractionEnabled)
         personal.text = "personal-test-only"
         try invokeRegisteredAction(personal, for: .editingChanged)
-        page.discoverModelCandidates = { request, _ in
+        page.pageProbe.discover = { request, _ in
             XCTAssertTrue(request.customHeaders.isEmpty)
             XCTAssertEqual(request.apiKey, "personal-test-only")
             throw AppAgentModelDiscovery.DiscoveryError.emptyResult
@@ -914,7 +974,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             XCTFail("No model selected")
             return false
         }
-        page.discoverModelCandidates = { request, protocols in
+        page.pageProbe.discover = { request, protocols in
             XCTAssertEqual(request.apiKey, "fixture-key")
             XCTAssertEqual(request.customHeaders["X-Test"], "fixture")
             XCTAssertEqual(protocols, AppAgentModelDiscovery.defaultCandidateProtocols)
@@ -1026,7 +1086,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             $0 as? UIButton
         }.first)
         XCTAssertEqual(load.configuration?.title, "加载")
-        page.discoverModelCandidates = { settings, _ in
+        page.pageProbe.discover = { settings, _ in
             guard settings.apiKey == "new" else {
                 throw AppAgentModelDiscovery.DiscoveryError.emptyResult
             }
@@ -1074,7 +1134,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         key.text = "fixture"
         try invokeRegisteredAction(key, for: .editingChanged)
         let gate = ModelProbeGate()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             ["base", "model-3.5", "model-5.1"].map {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }
@@ -1109,7 +1169,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         page.saveConfiguration = { _ in
             true
         }
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             ids.map {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }
@@ -1209,7 +1269,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             saved = $0
             return true
         }
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             [.init(modelId: "same", apiProtocol: .openaiResponses),
              .init(modelId: "same", apiProtocol: .openaiCompletions),
              .init(modelId: "same", apiProtocol: .openaiResponses)]
@@ -1311,7 +1371,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
                 saved = $0
                 return true
             }
-            page.discoverModelCandidates = { _, _ in
+            page.pageProbe.discover = { _, _ in
                 ["v-4.0", "v-3.0", "v-2.0", "v-1.0"].map {
                     .init(modelId: $0, apiProtocol: .openaiResponses)
                 }
@@ -1348,7 +1408,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         let second = AppAgentSettingsViewController(settings: applied)
         second.appliesChangesImmediately = true
         second.useModelProbes(of: agent)
-        second.discoverModelCandidates = { _, _ in
+        second.pageProbe.discover = { _, _ in
             XCTFail("Reopen must reuse the catalog")
             return []
         }
@@ -1378,7 +1438,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         last.onSave = {
             restoredSelections.append($0)
         }
-        last.discoverModelCandidates = { _, _ in
+        last.pageProbe.discover = { _, _ in
             XCTFail("No automatic refresh")
             return []
         }
@@ -1391,7 +1451,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertEqual(modelNames(last), ["v-1.0", "v-2.0", "v-3.0", "v-4.0"])
         let row = last.tableView(table(last), cellForRowAt: IndexPath(row: 1, section: 1))
         XCTAssertEqual((row.editingAccessoryView as? UILabel)?.text, "100 ms")
-        last.discoverModelCandidates = { _, _ in
+        last.pageProbe.discover = { _, _ in
             ["v-4.0", "v-3.0", "v-2.0", "v-1.0", "new-6.0"].map {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }
@@ -1413,7 +1473,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         page.useModelProbes(of: try XCTUnwrap(agent))
         page.appliesChangesImmediately = true
         page.liveProbeLimit = 1
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             ["first", "second"].map {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }
@@ -1449,7 +1509,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             return false
         }
         let gate = ModelProbeGate()
-        page.discoverModelCandidates = { _, _ in
+        page.pageProbe.discover = { _, _ in
             ["first", "second"].map {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }

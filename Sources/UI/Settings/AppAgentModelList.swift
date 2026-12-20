@@ -66,6 +66,15 @@ struct AppAgentModelList {
         }
     }
 
+    func rank(of row: Row) -> Int? {
+        guard let order = row.selectionOrder else {
+            return nil
+        }
+        return rows.lazy.compactMap(\.selectionOrder).filter {
+            $0 < order
+        }.count
+    }
+
     private var nextSelectionOrder: Int {
         (rows.compactMap(\.selectionOrder).max() ?? -1) + 1
     }
@@ -119,6 +128,18 @@ struct AppAgentModelList {
         for index in rows.indices where !available.contains(rows[index].candidate) {
             rows[index].probe = .unavailable("未在当前列表中找到")
         }
+    }
+
+    func testCandidates(selectedOnly: Bool) -> [AppAgentModelCandidate] {
+        if selectedOnly {
+            return selectedRows.map(\.candidate)
+        }
+        if let matches {
+            return matches.map {
+                rows[$0].candidate
+            }
+        }
+        return rows.map(\.candidate)
     }
 
     mutating func startTesting(_ candidates: [AppAgentModelCandidate]) {

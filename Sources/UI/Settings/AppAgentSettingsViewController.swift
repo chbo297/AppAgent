@@ -2,8 +2,7 @@
 //  AppAgentSettingsViewController.swift
 //  AppAgentUI
 //
-//  官方服务预设与自定义网关共享宿主的端点配置。探测、选用及排序在草稿中进行，
-//  保存成功后才将默认和备选模型应用到会话。
+//  页面协调服务切换、目录加载及两种保存方式。连接草稿与模型选择由编辑器管理。
 //
 
 #if canImport(UIKit)
@@ -17,34 +16,28 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     /// 展示前开启。加载成功后，用户的选择和优先级变更立即写入并通过 onSave 通知宿主。
     public var appliesChangesImmediately = false
-    private var connectionExpanded = true
-    private var loadedConnection: AppAgentEndpointSettings?
-    private var appliedSettings: AppAgentEndpointSettings?
-    private let refreshButton = UIButton(type: .system)
-    private weak var summaryButton: UIButton?
-    /// 授权凭据只绑定初始的自定义接口。切换服务后，其他表单仍使用各自的草稿。
-    private var authorizedEndpoint: (id: String, name: String)?
+
+    // MARK: - 编辑状态
+
+    private var editor: AppAgentModelEditor
+    private var openRecentEndpoint = false
     private var autoLoadPending = false
-    private var usesAuthorizedEndpoint: Bool {
-        service == .custom && authorizedEndpoint?.id == draftID
-    }
+    private var connectionExpanded = true
+    private var loadingCatalog = false
+    private var statusMessage: String?
+    private var suggesting = false
+    private var importOptions: ImportOptions?
+
     private var readOnlyCredentials: Bool {
-        importOptions != nil || usesAuthorizedEndpoint
+        importOptions != nil || editor.authorizationName != nil
     }
 
     private var showsModels: Bool {
-        !appliesChangesImmediately || (canUseCatalog && !models.rows.isEmpty)
+        !appliesChangesImmediately || (editor.canUseCatalog && !editor.models.rows.isEmpty)
     }
+
     private var showsLoadError: Bool {
-        !showsModels && !isBusy && importStatus.text?.isEmpty == false
-    }
-    private var loadingCatalog = false
-    private var canUseCatalog: Bool {
-        guard let loadedConnection else {
-            return false
-        }
-        return loadedConnection.endpointID == draft.endpointID &&
-            loadedConnection.apiKey == draft.normalized.apiKey && loadedConnection.customHeaders == draft.customHeaders
+        !showsModels && !progress.running && statusMessage?.isEmpty == false
     }
 
     private struct ImportOptions {
@@ -67,52 +60,31 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private var importOptions: ImportOptions?
-    private let importStatus = UILabel()
-    private var suggesting = false
-    private var draft: AppAgentEndpointSettings
-    private var credentialBaseURL: String
-    private var service: AppAgentModelService
-    private var models: AppAgentModelList
-    private let modelSearch = UISearchTextField()
-    private let testSelectedButton = UIButton(type: .system)
-    private let testListButton = UIButton(type: .system)
-    private let modelsHeader = UIStackView()
-    private var probeTotal = 0
-    private var probeCompleted = 0
-    private var canResumeProbe = false
+    // MARK: - 页面控件
+
+    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+    private let servicePicker = AppAgentModelServicePicker()
+    private lazy var form = AppAgentModelConnectionForm(live: appliesChangesImmediately)
+    private lazy var listHeader = AppAgentModelListHeader(
+        live: appliesChangesImmediately, importing: importOptions != nil, size: traitCollection.preferredContentSizeCategory
+    )
     private var isHighlightingModel = false
     private var pendingProbeRefresh: Task<Void, Never>?
-    private var savedEndpoints: [AppAgentEndpointSettings]
-    private var draftID: String
-    private struct ServiceDraft {
-        let settings: AppAgentEndpointSettings
-        let models: AppAgentModelList
-        let loaded: AppAgentEndpointSettings?
-    }
-    // 同一个地址可以同时出现在只读授权入口和可编辑预设中，不能互用表单。
-    private struct DraftKey: Hashable {
-        let service: AppAgentModelService
-        let endpoint: String
-    }
-    private var drafts: [DraftKey: ServiceDraft] = [:]
 
-    private func serviceForEndpoint(_ endpoint: AppAgentEndpointSettings) -> AppAgentModelService {
-        authorizedEndpoint?.id == endpoint.endpointID ? .custom : .initial(for: endpoint)
+    private enum Section: Int, CaseIterable {
+        case endpoint, models, clear
     }
 
-    private var lastCustomID: String?
-    private let servicePicker = AppAgentModelServicePicker()
+    // MARK: - 页面任务和 Agent 订阅
 
-    /// 探查 / 实测进行中，避免重复触发。
-    private var isBusy = false
-    private var probeGeneration = UUID()
+    private var progress = AppAgentModelListHeader.Progress()
     private var pageTask: Task<Void, Never>?
+
     var probeTask: Task<Void, Never>? {
         if let pageTask {
             return pageTask
         }
-        guard appliesChangesImmediately, canUseCatalog, probes?.activeEndpoint == draft.endpointID else {
+        guard appliesChangesImmediately, editor.canUseCatalog, probes?.activeEndpoint == editor.draft.endpointID else {
             return nil
         }
         return probes?.task
@@ -131,40 +103,15 @@ public final class AppAgentSettingsViewController: UIViewController {
         probes = agent.modelProbes
     }
 
-    // Replaceable persistence operations keep failure tests away from real credentials.
+    // 可替换存储与网络操作，测试不接触实际凭据。
     var saveConfiguration: (AppAgentEndpointSettings) -> Bool = AppAgentSettingsStore.save
     var clearConfiguration: () -> Bool = AppAgentSettingsStore.clear
 
-    // 网络依赖可替换，测试可以准确控制迟到结果，不访问真实接口。
-    var discoverModelCandidates: @Sendable (AppAgentEndpointSettings, [APIProtocol]) async throws -> [AppAgentModelCandidate] = { settings, protocols in
-        try await AppAgentModelDiscovery.discoverCandidates(
-            baseURL: settings.baseURL, apiKey: settings.apiKey, candidateProtocols: protocols, customHeaders: settings.customHeaders
-        )
-    }
+    var pageProbe = AppAgentModelPageProbe()
     var liveProbeLimit: Int?
     var probeLiveModel: AppAgentModelProbeManager.Probe?
-    var probeModelAvailability: @Sendable (
-        [AppAgentModelCandidate], AppAgentEndpointSettings,
-        @escaping @Sendable (AppAgentModelAvailability) -> Void
-    ) async -> Void = { candidates, settings, onResult in
-        _ = await AppAgentModelDiscovery.probeAvailability(
-            candidates: candidates, baseURL: settings.baseURL, apiKey: settings.apiKey,
-            customHeaders: settings.customHeaders, contextWindow: settings.contextWindow,
-            maxTokens: settings.maxTokens, onResult: onResult
-        )
-    }
 
-    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let baseURLField = UITextField()
-    private let apiKeyField = UITextField()
-    private let probeButton = UIButton(type: .system)
-    private let apiKeyVisibilityButton = UIButton(type: .system)
-
-    private enum Section: Int, CaseIterable {
-        case endpoint, models, clear
-    }
-
-    private var openRecentEndpoint = false
+    // MARK: - 入口与生命周期
 
     public convenience init() {
         self.init(endpoints: AppAgentSettingsStore.savedEndpoints())
@@ -188,33 +135,13 @@ public final class AppAgentSettingsViewController: UIViewController {
     /// 快捷授权直接进入通用自定义接口表单。凭据由宿主管理，只读展示，首次显示自动加载。
     public convenience init(authorizedCustomEndpoint settings: AppAgentEndpointSettings, displayName: String) {
         self.init(settings: settings)
-        service = .custom
-        authorizedEndpoint = (draftID, displayName)
+        editor.authorize(name: displayName, otherEndpoints: AppAgentSettingsStore.savedEndpoints())
         autoLoadPending = true
-        savedEndpoints.append(contentsOf: AppAgentSettingsStore.savedEndpoints().filter {
-            !$0.endpointID.isEmpty && $0.endpointID != settings.endpointID
-        })
         appliesChangesImmediately = true
     }
 
     init(endpoints: [AppAgentEndpointSettings]) {
-        savedEndpoints = endpoints
-        var settings = endpoints.first ?? AppAgentEndpointSettings()
-
-        // 宿主移除当前接口后，编辑器仍能找回已保存的 OpenAI 草稿，点保存才启用。
-        if settings == AppAgentEndpointSettings(), let official = endpoints.first(where: { endpoint in
-            !endpoint.baseURL.isEmpty && AppAgentModelService.initial(for: endpoint) == .openAI
-        }) {
-            settings = official
-        }
-        service = .initial(for: settings)
-        draft = settings
-        if settings == AppAgentEndpointSettings() {
-            draft.baseURL = service.baseURL
-        }
-        credentialBaseURL = draft.baseURL
-        draftID = draft.endpointID
-        models = AppAgentModelList(settings)
+        editor = AppAgentModelEditor(endpoints: endpoints)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -228,47 +155,33 @@ public final class AppAgentSettingsViewController: UIViewController {
         title = "模型配置"
         view.backgroundColor = AppAgentAppearance.overlayBackground
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "取消", style: .plain, target: self, action: #selector(didTapCancel)
-        )
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "保存", style: .done, target: self, action: #selector(didTapSave)
-        )
-
         if appliesChangesImmediately {
             if !boundToAgent {
                 localProbes = AppAgentModelProbeManager()
                 probes = localProbes
             }
-            // 从通用设置进入时优先展示正在测速的接口。授权草稿仍按只读凭据处理。
-            if let pending = probes?.pendingSetup,
-               (openRecentEndpoint && (probes?.activeEndpoint == pending.settings.endpointID || !draft.hasUsableAPIKey))
-                || (!draft.hasUsableAPIKey && draft.endpointID == pending.settings.endpointID) {
-                draft = pending.settings
-                if let name = pending.authorizationName {
-                    authorizedEndpoint = (pending.settings.endpointID, name)
-                }
-            } else if openRecentEndpoint, let active = probes?.activeEndpoint,
-                      let saved = savedEndpoints.first(where: {
-                          $0.endpointID == active
-                      }) {
-                draft = saved
-            }
-            draftID = draft.endpointID
-            credentialBaseURL = draft.baseURL
-            service = serviceForEndpoint(draft)
-            models = AppAgentModelList(draft)
-            if !readOnlyCredentials, draft.isUsable {
-                loadedConnection = draft.normalized
-                appliedSettings = draft.normalized
-            }
+            editor.openRecent(active: probes?.activeEndpoint, pending: probes?.pendingSetup,
+                              preferRecent: openRecentEndpoint, importing: importOptions != nil)
             restoreLiveProbes()
-            connectionExpanded = loadedConnection == nil
+            connectionExpanded = editor.loaded == nil
+            let tap = UITapGestureRecognizer(target: self, action: #selector(endFieldEditing))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            view.addGestureRecognizer(tap)
+        }
+        configureNavigation()
+        configureConnection()
+        configureModelsHeader()
+        configureTable()
+        updateModelActions()
+    }
+
+    private func configureNavigation() {
+        if appliesChangesImmediately {
             let close = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(didTapCancel))
             close.accessibilityLabel = "关闭"
             navigationItem.leftBarButtonItem = close
-            navigationItem.rightBarButtonItem = nil
-            if !readOnlyCredentials, savedEndpoints.contains(where: \.hasUsableAPIKey) {
+            if !readOnlyCredentials, editor.hasSavedCredentials {
                 let clear = UIAction(title: "清除所有模型配置", image: UIImage(systemName: "trash"),
                                      attributes: .destructive) { [weak self] _ in
                     guard let self else {
@@ -281,18 +194,13 @@ public final class AppAgentSettingsViewController: UIViewController {
                 menu.accessibilityLabel = "更多操作"
                 navigationItem.rightBarButtonItem = menu
             }
-            refreshButton.setContentHuggingPriority(.required, for: .horizontal)
-            refreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-            refreshButton.setTitle(" 刷新模型列表", for: .normal)
-            refreshButton.setImage(UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)), for: .normal)
-            refreshButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-            refreshButton.tintColor = Self.connectionTint
-            refreshButton.accessibilityHint = "只更新列表，保留已选模型和顺序"
-            refreshButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
-            let tap = UITapGestureRecognizer(target: self, action: #selector(endFieldEditing))
-            tap.cancelsTouchesInView = false
-            tap.delegate = self
-            view.addGestureRecognizer(tap)
+        } else {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(
+                title: "取消", style: .plain, target: self, action: #selector(didTapCancel)
+            )
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "保存", style: .done, target: self, action: #selector(didTapSave)
+            )
         }
 
         // 仅当宿主注册了多个语音引擎时保留选择入口。
@@ -302,8 +210,25 @@ public final class AppAgentSettingsViewController: UIViewController {
             voice.accessibilityLabel = "语音识别"
             navigationItem.rightBarButtonItems = (navigationItem.rightBarButtonItems ?? []) + [voice]
         }
+    }
 
-        configureModelsHeader()
+    private func configureConnection() {
+        configureField(form.baseURLField, placeholder: "https://example.com/v1", secure: false)
+        form.baseURLField.clearButtonMode = .whileEditing
+        form.baseURLField.addTarget(self, action: #selector(baseURLChanged), for: .editingChanged)
+        form.baseURLField.addTarget(self, action: #selector(commitEndpointEdit), for: .editingDidEnd)
+
+        configureField(form.apiKeyField, placeholder: "输入 API Key", secure: true)
+        form.apiKeyField.addTarget(self, action: #selector(apiKeyChanged), for: .editingChanged)
+        form.probeButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
+        form.onToggle = { [weak self] in
+            self?.toggleConnection()
+        }
+        form.refreshButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
+        displayConnection()
+    }
+
+    private func configureTable() {
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.backgroundColor = .clear
         tableView.keyboardDismissMode = appliesChangesImmediately ? .onDrag : .interactive
@@ -313,13 +238,12 @@ public final class AppAgentSettingsViewController: UIViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 56
         tableView.sectionHeaderTopPadding = 0
-        servicePicker.onSelect = { [weak self] service in
-            self?.selectService(service)
+        servicePicker.onSelect = { [weak self] choice in
+            self?.selectService(choice)
         }
-        let custom = savedEndpoints.filter {
-            serviceForEndpoint($0) == .custom && (!appliesChangesImmediately || $0.hasUsableAPIKey)
-        }
-        servicePicker.setCustomEndpoints(custom)
+        servicePicker.setCustomEndpoints(editor.customEndpoints.filter {
+            !appliesChangesImmediately || $0.hasUsableAPIKey
+        })
         servicePicker.onSelectEndpoint = { [weak self] id in
             self?.selectService(.custom, endpointID: id)
         }
@@ -327,7 +251,7 @@ public final class AppAgentSettingsViewController: UIViewController {
             tableView.tableHeaderView = servicePicker
         }
         if appliesChangesImmediately {
-            tableView.tintColor = Self.connectionTint
+            tableView.tintColor = AppAgentModelServicePicker.blue
             tableView.separatorColor = AppAgentAppearance.inputBarBorder
         }
 
@@ -340,78 +264,16 @@ public final class AppAgentSettingsViewController: UIViewController {
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         ])
-
-        configureField(baseURLField, placeholder: "https://example.com/v1", secure: false)
-        baseURLField.keyboardType = .URL
-        baseURLField.text = draft.baseURL
-        baseURLField.addTarget(self, action: #selector(baseURLChanged), for: .editingChanged)
-        baseURLField.addTarget(self, action: #selector(commitEndpointEdit), for: .editingDidEnd)
-
-        configureField(apiKeyField, placeholder: "输入 API Key", secure: true)
-        if !readOnlyCredentials {
-            apiKeyField.text = draft.apiKey
-        }
-        apiKeyField.addTarget(self, action: #selector(apiKeyChanged), for: .editingChanged)
-
-        apiKeyField.clearButtonMode = .never
-        var probe = UIButton.Configuration.tinted()
-        probe.title = "获取列表并测试已选模型"
-        probe.image = UIImage(systemName: "waveform.path.ecg")
-        probe.imagePadding = 8
-        probe.baseForegroundColor = AppAgentAppearance.accent
-        probe.cornerStyle = .medium
-        if appliesChangesImmediately {
-            probe = .filled()
-            probe.title = "加载"
-            probe.baseBackgroundColor = AppAgentModelServicePicker.buttonBlue
-            probe.baseForegroundColor = .white
-            probe.cornerStyle = .fixed
-            probe.background.cornerRadius = 14
-            probe.imagePadding = 7
-            probeButton.configurationUpdateHandler = { button in
-                guard var config = button.configuration else {
-                    return
-                }
-                let active = button.isEnabled || config.showsActivityIndicator
-                config.background.backgroundColor = active ? AppAgentModelServicePicker.buttonBlue : AppAgentModelServicePicker.blue.withAlphaComponent(0.10)
-                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                    var result = attributes
-                    result.font = .preferredFont(forTextStyle: .headline)
-                    result.foregroundColor = active ? .white : AppAgentModelServicePicker.blue
-                    return result
-                }
-                button.configuration = config
-            }
-        }
-        probeButton.configuration = probe
-        probeButton.accessibilityIdentifier = "appagent_discover_models"
-        probeButton.addTarget(self, action: #selector(didTapProbe), for: .touchUpInside)
-        apiKeyVisibilityButton.accessibilityIdentifier = "appagent_toggle_api_key_visibility"
-        apiKeyVisibilityButton.addTarget(self, action: #selector(toggleAPIKeyVisibility), for: .touchUpInside)
-        apiKeyField.rightView = apiKeyVisibilityButton
-        updateAPIKeyVisibility()
-        NotificationCenter.default.addObserver(self, selector: #selector(concealAPIKey),
-                                               name: UIApplication.willResignActiveNotification, object: nil)
-        if readOnlyCredentials {
-            baseURLField.isUserInteractionEnabled = false
-            if !appliesChangesImmediately {
-                navigationItem.rightBarButtonItem?.isEnabled = !models.selectedRows.isEmpty
-            }
-        }
-        servicePicker.render(service)
-        if appliesChangesImmediately {
-            updateModelActions()
-        }
-        updateLoadButton()
+        servicePicker.render(editor.service)
     }
 
     private func updateLoadButton() {
         guard appliesChangesImmediately else {
             return
         }
-        let ready = draft.hasUsableBaseURL && draft.hasUsableAPIKey
-        probeButton.isEnabled = ready && !isBusy
-        probeButton.setNeedsUpdateConfiguration()
+        let ready = editor.draft.hasUsableBaseURL && editor.draft.hasUsableAPIKey
+        form.probeButton.isEnabled = ready && !progress.running
+        form.probeButton.setNeedsUpdateConfiguration()
     }
 
     @objc private func openVoiceSettings() {
@@ -421,10 +283,11 @@ public final class AppAgentSettingsViewController: UIViewController {
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // 快捷授权命中缓存时仍需把宿主提供的原选择应用一次，沿用首次拉取目录后的回调。
-        if usesAuthorizedEndpoint, !autoLoadPending, canUseCatalog, appliedSettings == nil, !models.selectedRows.isEmpty {
+        if editor.authorizationName != nil, !autoLoadPending, editor.canUseCatalog,
+           editor.applied == nil, !editor.models.selectedRows.isEmpty {
             applySelection()
         }
-        guard (autoLoadPending && usesAuthorizedEndpoint) || importOptions?.started == false else {
+        guard (autoLoadPending && editor.authorizationName != nil) || importOptions?.started == false else {
             return
         }
         autoLoadPending = false
@@ -449,53 +312,23 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func selectService(_ selected: AppAgentModelService, endpointID: String? = nil) {
-        guard selected != service || endpointID != nil else {
-            return
-        }
-        let requestedID = endpointID ?? (selected == .custom ? lastCustomID : nil)
-        let saved = savedEndpoints.first { endpoint in
-            serviceForEndpoint(endpoint) == selected
-                && (requestedID == nil || requestedID == endpoint.endpointID)
-                && !endpoint.baseURL.isEmpty
-        }
-        let id = requestedID ?? saved?.endpointID ?? selected.baseURL
-        guard selected != service || id != draftID else {
+        guard let target = editor.destination(selected, endpointID: endpointID) else {
             return
         }
         view.endEditing(true)
         // 取消页面发起的目录请求，解除对旧服务测速的订阅。
         cancelProbe()
         updateProbeControls(false)
-        if models.matches != nil || appliesChangesImmediately {
+        if editor.models.matches != nil || appliesChangesImmediately {
             sortModelRows(byLatency: true)
         }
-        drafts[DraftKey(service: service, endpoint: draftID)] = ServiceDraft(
-            settings: currentSettings(), models: models, loaded: loadedConnection
-        )
-        if service == .custom {
-            lastCustomID = draftID
-        }
-        service = selected
-        draftID = id
-        let initial = saved ?? AppAgentEndpointSettings(baseURL: selected.baseURL)
-        let cached = drafts[DraftKey(service: selected, endpoint: id)]
-        draft = cached?.settings ?? initial
-        models = cached?.models ?? AppAgentModelList(initial)
+        editor.select(target)
         resetModelSearch()
-        credentialBaseURL = draft.baseURL
-        baseURLField.text = draft.baseURL
-        baseURLField.isUserInteractionEnabled = !readOnlyCredentials
-        apiKeyField.text = readOnlyCredentials ? nil : draft.apiKey
-        concealAPIKey()
+        displayConnection()
         if appliesChangesImmediately {
-            if let cached {
-                loadedConnection = cached.loaded
-            } else {
-                loadedConnection = saved?.isUsable == true && !usesAuthorizedEndpoint ? saved?.normalized : nil
-            }
-            importStatus.text = nil
+            statusMessage = nil
             restoreLiveProbes()
-            connectionExpanded = !canUseCatalog || models.rows.isEmpty
+            connectionExpanded = !editor.canUseCatalog || editor.models.rows.isEmpty
             updateModelActions()
         }
         servicePicker.render(selected)
@@ -504,7 +337,7 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        concealAPIKey()
+        form.concealAPIKey()
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             invalidateProbe()
         }
@@ -519,7 +352,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - 连接表单
 
     private func configureField(_ field: UITextField, placeholder: String, secure: Bool) {
         field.placeholder = placeholder
@@ -528,16 +361,13 @@ public final class AppAgentSettingsViewController: UIViewController {
         field.textColor = AppAgentAppearance.primaryText
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
-        field.clearButtonMode = .whileEditing
         field.isSecureTextEntry = secure
         field.returnKeyType = .done
         field.delegate = self
     }
 
-    private func currentSettings() -> AppAgentEndpointSettings {
-        var settings = draft
-        settings.enabledModels = models.enabledModels
-        return settings
+    private func displayConnection() {
+        form.display(address: editor.draft.baseURL, editableKey: readOnlyCredentials ? nil : editor.draft.apiKey)
     }
 
     private func showAlert(_ title: String, _ message: String) {
@@ -546,27 +376,21 @@ public final class AppAgentSettingsViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    private static var connectionTint: UIColor {
-        AppAgentModelServicePicker.blue
-    }
-
     @objc private func endFieldEditing() {
         view.endEditing(true)
     }
 
-    @objc private func toggleConnection() {
+    private func toggleConnection() {
         view.endEditing(true)
-        if connectionExpanded && !canUseCatalog && importOptions == nil {
+        if connectionExpanded && !editor.canUseCatalog && importOptions == nil {
             // 收起未加载的输入时恢复原凭据，避免把草稿用于下一次测速。
-            guard let previous = loadedConnection else {
+            guard editor.loaded != nil else {
                 return
             }
             invalidateProbe(reloadRows: false)
-            draft = previous
-            credentialBaseURL = draft.baseURL
-            baseURLField.text = draft.baseURL
-            apiKeyField.text = draft.apiKey
-            importStatus.text = nil
+            editor.revertConnection()
+            displayConnection()
+            statusMessage = nil
             restoreLiveProbes()
         }
         // 展开和收起仅改变连接表单，保留当前模型、搜索条件和进行中的测速。
@@ -575,188 +399,84 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     private func setConnectionExpanded(_ expanded: Bool) {
         connectionExpanded = expanded
-        concealAPIKey()
+        form.concealAPIKey()
         tableView.reloadData()
         view.setNeedsLayout()
     }
 
     private var connectionSummary: String {
-        appliedSettings == currentSettings().normalized && !models.selectedRows.isEmpty
-            ? "已生效 · \(models.rows.count) 个模型" : "已加载 \(models.rows.count) 个模型"
+        editor.applied == editor.settings && !editor.models.selectedRows.isEmpty
+            ? "已生效 · \(editor.models.rows.count) 个模型" : "已加载 \(editor.models.rows.count) 个模型"
     }
 
     private var needsConnectionHeader: Bool {
-        !connectionExpanded || loadedConnection != nil || importOptions != nil ||
-            (service == .custom && !servicePicker.endpointsButton.isHidden)
-    }
-
-    private func connectionHeader() -> UIView {
-        let stack = UIStackView()
-        stack.alignment = .center
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = .init(top: 10, leading: 0, bottom: 10, trailing: 0)
-        let name = usesAuthorizedEndpoint ? (authorizedEndpoint?.name ?? service.title) : service.title
-        if connectionExpanded && loadedConnection == nil {
-            let title = UILabel()
-            title.text = usesAuthorizedEndpoint ? name : "接口设置"
-            title.font = .preferredFont(forTextStyle: .headline)
-            title.textColor = AppAgentAppearance.primaryText
-            stack.addArrangedSubview(title)
-        } else {
-            let heading = UIButton(type: .system)
-            var config = UIButton.Configuration.plain()
-            config.title = name
-            if !connectionExpanded {
-                summaryButton = heading
-                config.subtitle = connectionSummary
-            }
-            config.image = UIImage(systemName: connectionExpanded ? "chevron.down" : "chevron.right")
-            config.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .semibold)
-            config.imagePadding = 8
-            config.contentInsets = .init(top: 6, leading: 0, bottom: 6, trailing: 0)
-            config.baseForegroundColor = Self.connectionTint
-            config.titleAlignment = .leading
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                var result = attributes
-                result.font = .preferredFont(forTextStyle: .headline)
-                return result
-            }
-            config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                var result = attributes
-                result.font = .preferredFont(forTextStyle: .footnote)
-                result.foregroundColor = AppAgentAppearance.secondaryText
-                return result
-            }
-            heading.configuration = config
-            heading.contentHorizontalAlignment = .leading
-            heading.accessibilityIdentifier = "appagent_connection_settings"
-            heading.accessibilityValue = connectionExpanded ? "已展开" : "已收起"
-            heading.accessibilityHint = connectionExpanded ? "收起连接设置" : "展开连接设置"
-            heading.addTarget(self, action: #selector(toggleConnection), for: .touchUpInside)
-            stack.addArrangedSubview(heading)
-        }
-        if !connectionExpanded {
-            stack.addArrangedSubview(refreshButton)
-        } else if service == .custom && importOptions == nil {
-            stack.addArrangedSubview(servicePicker.endpointsButton)
-        }
-        return stack
+        !connectionExpanded || editor.loaded != nil || importOptions != nil ||
+            (editor.service == .custom && !servicePicker.endpointsButton.isHidden)
     }
 
     @discardableResult
     private func applySelection() -> Bool {
-        guard appliesChangesImmediately, canUseCatalog else {
+        guard appliesChangesImmediately, editor.canUseCatalog else {
             return false
         }
-        let settings = currentSettings().normalized
-        guard settings.isUsable || (settings.enabledModels.isEmpty && appliedSettings?.endpointID == settings.endpointID) else {
+        let settings = editor.settings
+        guard settings.isUsable || (settings.enabledModels.isEmpty && editor.applied?.endpointID == settings.endpointID) else {
             return false
         }
-        if settings == appliedSettings {
+        if settings == editor.applied {
             return true
         }
         guard saveConfiguration(settings) else {
             showAlert("配置未生效", "无法保存模型配置，请重试。")
             return false
         }
-        appliedSettings = settings
-        loadedConnection = settings
+        editor.didSave(settings)
         probes?.prioritize(settings, saved: true)
-        summaryButton?.configuration?.subtitle = connectionSummary
-        savedEndpoints.removeAll {
-            $0.endpointID == settings.endpointID
-        }
-        savedEndpoints.insert(settings, at: 0)
-        servicePicker.setCustomEndpoints(savedEndpoints.filter {
-            serviceForEndpoint($0) == .custom
-        })
+        form.updateSummary(connectionSummary)
+        servicePicker.setCustomEndpoints(editor.customEndpoints)
         onSave?(settings)
         return true
     }
 
-    // MARK: - Field / nav actions
-
-    @objc private func toggleAPIKeyVisibility() {
-        guard !readOnlyCredentials, apiKeyField.hasText else {
-            return
-        }
-        let selection = apiKeyField.selectedTextRange
-        apiKeyField.isSecureTextEntry.toggle()
-        if let selection {
-            apiKeyField.selectedTextRange = selection
-        }
-        updateAPIKeyVisibility()
-    }
-
-    @objc private func concealAPIKey() {
-        apiKeyField.isSecureTextEntry = true
-        updateAPIKeyVisibility()
-    }
-
-    private func updateAPIKeyVisibility() {
-        let hidden = apiKeyField.isSecureTextEntry
-        apiKeyField.rightViewMode = apiKeyField.hasText && !readOnlyCredentials ? .always : .never
-        // 图标表示当前状态，读屏提示点按动作。缩小图标时保留原有触控范围。
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: hidden ? "eye.slash" : "eye")
-        config.preferredSymbolConfigurationForImage = .init(pointSize: 14, weight: .regular)
-        config.baseForegroundColor = AppAgentAppearance.secondaryText.withAlphaComponent(0.8)
-        // UITextField 按按钮的拟合尺寸布局，内边距同时为小图标提供触控空间。
-        config.contentInsets = .init(top: 16, leading: 40, bottom: 16, trailing: 12)
-        apiKeyVisibilityButton.configuration = config
-        apiKeyVisibilityButton.accessibilityLabel = hidden ? "显示 API Key" : "隐藏 API Key"
-        apiKeyVisibilityButton.accessibilityValue = hidden ? "已隐藏" : "已显示"
-    }
+    // MARK: - 修改凭据、保存与清除
 
     @objc private func baseURLChanged() {
-        let value = baseURLField.text ?? ""
-        guard value != draft.baseURL else {
+        let value = form.baseURLField.text ?? ""
+        guard value != editor.draft.baseURL else {
             return
         }
-        if let loadedConnection {
-            probes?.stop(loadedConnection.endpointID)
-        }
-        draft.baseURL = value
-        if appliesChangesImmediately {
-            importStatus.text = nil
-        }
+        editor.editBaseURL(value)
         resetModelSearch()
-        invalidateProbe()
+        connectionChanged()
     }
 
     @objc private func commitEndpointEdit() {
-        defer {
-            credentialBaseURL = draft.baseURL
-        }
-        guard let previous = URLComponents(string: credentialBaseURL), previous.host != nil else {
-            return
-        }
-        let next = URLComponents(string: draft.baseURL)
-        if previous.scheme?.lowercased() != next?.scheme?.lowercased()
-            || previous.host?.lowercased() != next?.host?.lowercased() || previous.port != next?.port {
-            draft.customHeaders = [:]
-            draft.apiKey = ""
-            apiKeyField.text = ""
-            concealAPIKey()
+        if editor.commitAddress() {
+            form.apiKeyField.text = ""
+            form.concealAPIKey()
             updateLoadButton()
         }
     }
 
     @objc private func apiKeyChanged() {
-        let value = apiKeyField.text ?? ""
-        guard value != draft.apiKey else {
+        let value = form.apiKeyField.text ?? ""
+        guard value != editor.draft.apiKey else {
             return
         }
-        if let loadedConnection {
-            probes?.stop(loadedConnection.endpointID)
-        }
-        let wasEmpty = draft.apiKey.isEmpty
-        draft.apiKey = value
+        let wasEmpty = editor.draft.apiKey.isEmpty
+        editor.editAPIKey(value)
         if value.isEmpty || wasEmpty {
-            concealAPIKey()
+            form.concealAPIKey()
+        }
+        connectionChanged()
+    }
+
+    private func connectionChanged() {
+        if let loaded = editor.loaded {
+            probes?.stop(loaded.endpointID)
         }
         if appliesChangesImmediately {
-            importStatus.text = nil
+            statusMessage = nil
         }
         invalidateProbe()
     }
@@ -768,7 +488,7 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     @objc private func didTapSave() {
         commitEndpointEdit()
-        let settings = currentSettings().normalized
+        let settings = editor.settings
         guard settings.hasUsableBaseURL else {
             showAlert("接口地址无效", "请填写 HTTP(S) 接口根地址，不含账号、查询参数或片段。")
             return
@@ -818,23 +538,11 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
         probes?.reset()
         let settings = AppAgentEndpointSettings()
-        loadedConnection = nil
-        appliedSettings = nil
-        drafts.removeAll()
-        savedEndpoints.removeAll()
-        lastCustomID = nil
-        draftID = ""
+        editor.clear()
         servicePicker.setCustomEndpoints([])
-        service = .custom
-        servicePicker.render(service)
-        draft = settings
-        credentialBaseURL = ""
-        models = AppAgentModelList(settings)
+        servicePicker.render(editor.service)
         resetModelSearch()
-        baseURLField.text = ""
-        apiKeyField.text = ""
-        apiKeyField.isSecureTextEntry = true
-        updateAPIKeyVisibility()
+        form.display(address: "", editableKey: "")
         tableView.reloadData()
         onSave?(settings)
         dismiss(animated: true)
@@ -843,135 +551,26 @@ public final class AppAgentSettingsViewController: UIViewController {
     // MARK: - 模型筛选与优先级
 
     private func configureModelsHeader() {
-        let title = UILabel()
-        title.text = "模型优先级"
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.adjustsFontForContentSizeCategory = true
-        title.textColor = AppAgentAppearance.primaryText
-        title.accessibilityTraits = .header
-        title.numberOfLines = 0
-
-        let actions = UIStackView(arrangedSubviews: [testSelectedButton, testListButton])
-        actions.spacing = 16
-        for button in [testSelectedButton, testListButton] {
-            button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-            button.titleLabel?.adjustsFontForContentSizeCategory = true
-            button.tintColor = AppAgentAppearance.accent
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        }
-        testListButton.accessibilityIdentifier = "appagent_test_list"
-        testSelectedButton.accessibilityIdentifier = "appagent_test_selected"
-        testListButton.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
-        testSelectedButton.addTarget(self, action: #selector(didTapTestSelected), for: .touchUpInside)
-
-        let heading = UIStackView(arrangedSubviews: [title, actions])
-        let large = traitCollection.preferredContentSizeCategory >= .extraExtraLarge
-        heading.axis = large ? .vertical : .horizontal
-        heading.alignment = large ? .leading : .center
-        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
-            actions.axis = .vertical
-            actions.alignment = .leading
-            actions.spacing = 0
-        }
-        heading.spacing = 8
-        configureField(modelSearch, placeholder: "搜索模型名称或协议", secure: false)
-        modelSearch.accessibilityIdentifier = "appagent_model_search"
-        modelSearch.accessibilityLabel = "搜索模型名称或协议"
-        modelSearch.accessibilityHint = "可连续勾选多个模型，清空搜索后按勾选顺序置顶"
-        modelSearch.clearButtonMode = .always
-        modelSearch.spellCheckingType = .no
-        modelSearch.addTarget(self, action: #selector(modelSearchChanged), for: .editingChanged)
-        modelSearch.addTarget(self, action: #selector(revealModelSearch), for: .editingDidBegin)
-        modelSearch.addTarget(self, action: #selector(endModelSearchEditing), for: .editingDidEnd)
-        let searchHeight = modelSearch.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
-        searchHeight.priority = .defaultHigh
-        searchHeight.isActive = true
-
-        modelsHeader.axis = .vertical
-        modelsHeader.isLayoutMarginsRelativeArrangement = true
-        modelsHeader.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2)
-        modelsHeader.addArrangedSubview(heading)
-        if importOptions != nil || appliesChangesImmediately {
-            importStatus.font = .preferredFont(forTextStyle: .subheadline)
-            importStatus.adjustsFontForContentSizeCategory = true
-            importStatus.textColor = AppAgentAppearance.secondaryText
-            importStatus.numberOfLines = 0
-            importStatus.accessibilityIdentifier = "appagent_import_status"
-            modelsHeader.addArrangedSubview(importStatus)
-            modelsHeader.setCustomSpacing(8, after: importStatus)
-        }
-        if appliesChangesImmediately {
-            modelsHeader.setCustomSpacing(8, after: heading)
-        }
-        modelsHeader.addArrangedSubview(modelSearch)
-        updateModelActions()
+        listHeader.testListButton.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
+        listHeader.testSelectedButton.addTarget(self, action: #selector(didTapTestSelected), for: .touchUpInside)
+        configureField(listHeader.search, placeholder: "搜索模型名称或协议", secure: false)
+        listHeader.search.addTarget(self, action: #selector(modelSearchChanged), for: .editingChanged)
+        listHeader.search.addTarget(self, action: #selector(revealModelSearch), for: .editingDidBegin)
+        listHeader.search.addTarget(self, action: #selector(endModelSearchEditing), for: .editingDidEnd)
     }
 
     private func updateModelActions() {
-        let count = models.rows.lazy.filter(\.enabled).count
         if appliesChangesImmediately {
             updateLoadButton()
-            importStatus.isHidden = importStatus.text?.isEmpty != false
-            modelSearch.isHidden = models.rows.isEmpty
-            testSelectedButton.isHidden = true
-            testListButton.isHidden = models.rows.isEmpty && !isBusy
-            testListButton.isEnabled = isBusy || canUseCatalog
-            refreshButton.isEnabled = !isBusy
-            updateListButton()
-            return
+            form.refreshButton.isEnabled = !progress.running
+        } else if importOptions != nil {
+            navigationItem.rightBarButtonItem?.isEnabled = editor.models.rows.contains(where: \.enabled)
         }
-        if importOptions != nil {
-            navigationItem.rightBarButtonItem?.isEnabled = count > 0
-        }
-        modelSearch.isHidden = models.rows.isEmpty
-        testSelectedButton.isHidden = isBusy || count == 0 || (models.matches == nil && count == models.rows.count)
-        testSelectedButton.setTitle("测试已选 (\(count))", for: .normal)
-        testListButton.isHidden = !isBusy && models.rows.isEmpty
-        testListButton.isEnabled = isBusy || models.visibleModelCount > 0
-        updateListButton()
-    }
-
-    private func updateListButton() {
-        let action: String
-        if isBusy {
-            action = probeTotal > 0 ? "停止 \(probeCompleted)/\(probeTotal)" : "停止"
-        } else if appliesChangesImmediately {
-            action = canResumeProbe ? "继续测速" : "测速"
-        } else if let matches = models.matches {
-            action = matches.isEmpty ? "无匹配项" : "测试这 \(matches.count) 项"
-        } else {
-            action = "测试全部"
-        }
-        if appliesChangesImmediately {
-            var config = UIButton.Configuration.plain()
-            config.title = action
-            config.baseForegroundColor = AppAgentAppearance.secondaryText
-            config.image = UIImage(systemName: isBusy ? "stop.fill" : "speedometer")
-            config.preferredSymbolConfigurationForImage = .init(pointSize: 13, weight: .regular)
-            config.imagePadding = 4
-            config.contentInsets = .init(top: 0, leading: 10, bottom: 0, trailing: 2)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                var result = attributes
-                result.font = .preferredFont(forTextStyle: .subheadline)
-                return result
-            }
-            testListButton.configuration = config
-        } else {
-            testListButton.setTitle(action, for: .normal)
-        }
-        if isBusy {
-            testListButton.accessibilityHint = "保留已经完成的测试结果"
-        } else if canResumeProbe {
-            testListButton.accessibilityHint = "只测速未完成的模型"
-        } else {
-            testListButton.accessibilityHint = appliesChangesImmediately ? "对完整模型列表测速，保留已选和顺序" : nil
-        }
+        listHeader.render(editor.models, message: statusMessage, loaded: editor.canUseCatalog, progress: progress)
     }
 
     private func resetModelSearch() {
-        modelSearch.text = nil
+        listHeader.search.text = nil
         rebuildMatches()
     }
 
@@ -979,7 +578,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         tableView.layoutIfNeeded()
         let header = tableView.rectForHeader(inSection: Section.models.rawValue)
         let top = header.minY - tableView.adjustedContentInset.top
-        if modelSearch.isFirstResponder {
+        if listHeader.search.isFirstResponder {
             // 结果变少时仍为输入框留出滚动空间，避免输入期间随列表高度跳动。
             let extra = max(0, top + tableView.bounds.height - tableView.contentSize.height)
             if abs(tableView.contentInset.bottom - extra) > 0.5 {
@@ -995,13 +594,13 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     @objc private func modelSearchChanged() {
-        guard modelSearch.markedTextRange == nil else {
+        guard listHeader.search.markedTextRange == nil else {
             return
         }
         cancelRowReorderIfNeeded()
-        let wasFiltering = models.matches != nil
+        let wasFiltering = editor.models.matches != nil
         rebuildMatches()
-        if wasFiltering && models.matches == nil {
+        if wasFiltering && editor.models.matches == nil {
             sortModelRows(byLatency: true)
         }
         refreshModels()
@@ -1009,20 +608,20 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func rebuildMatches() {
-        models.filter(modelSearch.text ?? "", keepingOrder: appliesChangesImmediately)
+        editor.models.filter(listHeader.search.text ?? "", keepingOrder: appliesChangesImmediately)
     }
 
     private func refreshModels() {
         updateModelActions()
         let section = Section.models.rawValue
-        guard modelSearch.isFirstResponder else {
+        guard listHeader.search.isFirstResponder else {
             tableView.reloadSections(IndexSet(integer: section), with: .none)
             return
         }
 
         // 输入时仅更换结果行，保留搜索框、输入法和光标。
         let old = tableView.numberOfRows(inSection: section)
-        let new = models.visibleModelCount + 1
+        let new = editor.models.visibleModelCount + 1
         let changed = tableView.indexPathsForVisibleRows?.filter {
             $0.section == section && $0.row < min(old, new)
         } ?? []
@@ -1048,13 +647,13 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     @objc private func didTapRetest() {
-        if isBusy {
+        if progress.running {
             if appliesChangesImmediately && !loadingCatalog {
-                probes?.stop(draft.endpointID)
-                importStatus.text = "已停止，保留已完成的结果。"
+                probes?.stop(editor.draft.endpointID)
+                statusMessage = "已停止，保留已完成的结果。"
             } else {
                 cancelProbe()
-                importStatus.text = appliesChangesImmediately ? nil : "已停止检测。可重新获取列表或手动选择模型。"
+                statusMessage = appliesChangesImmediately ? nil : "已停止检测。可重新获取列表或手动选择模型。"
             }
             setBusy(false)
         } else {
@@ -1066,18 +665,10 @@ public final class AppAgentSettingsViewController: UIViewController {
         runProbe(refetchList: false, selectedOnly: true)
     }
 
-    private func catalogRequest(_ settings: AppAgentEndpointSettings) -> AppAgentEndpointSettings {
-        var request = settings
-        if readOnlyCredentials {
-            request.customHeaders["Cache-Control"] = "no-cache"
-        }
-        return request
-    }
-
     func runProbe(refetchList: Bool, selectedOnly: Bool = false) {
         view.endEditing(true)
         commitEndpointEdit()
-        let settings = currentSettings().normalized
+        let settings = editor.settings
         guard settings.hasUsableBaseURL else {
             showAlert("接口地址无效", "请填写 HTTP(S) 接口根地址，不含账号、查询参数或片段。")
             return
@@ -1086,120 +677,147 @@ public final class AppAgentSettingsViewController: UIViewController {
             showAlert("信息不完整", "请先填写 API Key。")
             return
         }
-        guard !isBusy else {
+        guard !progress.running else {
             return
         }
-        if appliesChangesImmediately {
-            runLiveProbe(settings, refetchList: refetchList)
-            return
-        }
-        probeTotal = 0
-        probeCompleted = 0
-
-        // 点击时固定本轮候选，切换关键词不会改变已提交的测试范围。
-        cancelRowReorderIfNeeded()
-        if models.matches == nil {
-            sortModelRows(byLatency: false)
-        }
-        let targets: [AppAgentModelCandidate]
-        if refetchList || selectedOnly {
-            targets = models.selectedRows.map(\.candidate)
-        } else if let matches = models.matches {
-            targets = matches.map {
-                models.rows[$0].candidate
+        let live = appliesChangesImmediately
+        if live {
+            pendingProbeRefresh?.cancel()
+            pendingProbeRefresh = nil
+            statusMessage = refetchList ? "正在加载模型列表…" : nil
+            if !refetchList {
+                resumeOrStartProbes(settings)
+                return
             }
-        } else {
-            targets = models.rows.map(\.candidate)
         }
-        suggesting = false
-        if importOptions != nil {
-            importStatus.text = refetchList ? "正在获取模型列表…" : "正在测试所选范围，可随时停止。"
-        }
+        let targets = live ? [] : draftTargets(refetchList: refetchList, selectedOnly: selectedOnly)
+        loadingCatalog = live && refetchList
+        progress.total = 0
+        progress.completed = 0
         setBusy(true)
-        let generation = UUID()
-        probeGeneration = generation
-        let discover = discoverModelCandidates
-        let protocols = service.protocols
-        let request = catalogRequest(settings)
 
-        pageTask = Task { @MainActor [weak self] in
+        let protocols = editor.service.protocols
+        let bypassCache = readOnlyCredentials
+        pageTask = Task { @MainActor [weak self, pageProbe] in
             var pending = targets
             if refetchList {
                 do {
-                    let candidates = try await discover(request, protocols)
-                    guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
-                    self.cancelRowReorderIfNeeded()
-                    self.models.merge(candidates)
-                    if let options = self.importOptions, !options.userSelected, targets.isEmpty {
-                        pending = options.suggestions(in: candidates)
-                        self.suggesting = !pending.isEmpty
-                        self.models.prioritize(pending)
-                    }
-                    self.rebuildMatches()
-                    self.refreshModels()
-                } catch {
-                    guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
-                    self.pageTask = nil
-                    if self.importOptions != nil {
-                        self.importStatus.text = Self.importFailure(error)
-                        self.setBusy(false)
+                    let catalog = try await pageProbe.catalog(for: settings, protocols: protocols, bypassCache: bypassCache)
+                    guard !Task.isCancelled else {
                         return
                     }
-                    self.setBusy(false)
-                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                    self.promptManualAdd(afterFailure: message)
+                    if live {
+                        guard !catalog.isEmpty else {
+                            throw AppAgentModelDiscovery.DiscoveryError.emptyResult
+                        }
+                        let work = self?.applyLiveCatalog(catalog, settings: settings)
+                        await work?.value
+                        return
+                    }
+                    pending = self?.mergeDraftCatalog(catalog, targets: targets) ?? []
+                } catch {
+                    if !Task.isCancelled {
+                        self?.catalogFailed(error)
+                    }
                     return
                 }
             }
-            guard !Task.isCancelled, let self, self.probeGeneration == generation else { return }
-            if self.importOptions != nil, !pending.isEmpty {
-                self.importStatus.text = self.suggesting
-                    ? "正在测试推荐模型，可随时改选或停止。" : "正在测试模型，可随时改选或停止。"
-                self.probeButton.configuration?.title = "正在测试模型…"
-            }
-            await self.testRows(pending, settings: settings, generation: generation)
-            guard !Task.isCancelled, self.probeGeneration == generation else { return }
-            self.cancelRowReorderIfNeeded()
-            if self.models.matches == nil {
-                self.sortModelRows(byLatency: true)
-            }
-            if self.importOptions != nil {
-                if self.suggesting && self.models.selectedRows.isEmpty {
-                    self.importStatus.text = "推荐模型未通过验证，请选择其他模型。"
-                } else if self.models.selectedRows.isEmpty {
-                    self.importStatus.text = "请选择模型，可先测试再保存。"
-                } else if !self.suggesting {
-                    self.importStatus.text = "首个已选模型为默认模型，确认后点「保存」。"
+            if !pending.isEmpty && !Task.isCancelled {
+                self?.beginDraftTesting(pending)
+                for await result in pageProbe.results(for: pending, settings: settings) {
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    self?.applyAvailability(result)
                 }
             }
-            self.suggesting = false
-            self.pageTask = nil
-            self.setBusy(false)
+            if !Task.isCancelled {
+                self?.finishDraftTesting()
+            }
         }
+    }
+
+    // MARK: - 手动保存和授权导入
+
+    private func draftTargets(refetchList: Bool, selectedOnly: Bool) -> [AppAgentModelCandidate] {
+        // 点击时固定本轮候选，切换关键词不会改变已提交的测试范围。
+        cancelRowReorderIfNeeded()
+        if editor.models.matches == nil {
+            sortModelRows(byLatency: false)
+        }
+        suggesting = false
+        if importOptions != nil {
+            statusMessage = refetchList ? "正在获取模型列表…" : "正在测试所选范围，可随时停止。"
+        }
+        return editor.models.testCandidates(selectedOnly: refetchList || selectedOnly)
+    }
+
+    private func mergeDraftCatalog(_ catalog: [AppAgentModelCandidate], targets: [AppAgentModelCandidate])
+        -> [AppAgentModelCandidate] {
+        cancelRowReorderIfNeeded()
+        editor.models.merge(catalog)
+        var pending = targets
+        if let options = importOptions, !options.userSelected, targets.isEmpty {
+            pending = options.suggestions(in: catalog)
+            suggesting = !pending.isEmpty
+            editor.models.prioritize(pending)
+        }
+        rebuildMatches()
+        refreshModels()
+        return pending
+    }
+
+    private func beginDraftTesting(_ candidates: [AppAgentModelCandidate]) {
+        if importOptions != nil {
+            statusMessage = suggesting
+                ? "正在测试推荐模型，可随时改选或停止。" : "正在测试模型，可随时改选或停止。"
+            form.probeButton.configuration?.title = "正在测试模型…"
+        }
+        cancelRowReorderIfNeeded()
+        progress.total = candidates.count
+        editor.models.startTesting(candidates)
+        refreshModels()
+    }
+
+    private func finishDraftTesting() {
+        cancelRowReorderIfNeeded()
+        if editor.models.matches == nil {
+            sortModelRows(byLatency: true)
+        }
+        if importOptions != nil {
+            if suggesting && editor.models.selectedRows.isEmpty {
+                statusMessage = "推荐模型未通过验证，请选择其他模型。"
+            } else if editor.models.selectedRows.isEmpty {
+                statusMessage = "请选择模型，可先测试再保存。"
+            } else if !suggesting {
+                statusMessage = "首个已选模型为默认模型，确认后点「保存」。"
+            }
+        }
+        suggesting = false
+        pageTask = nil
+        setBusy(false)
     }
 
     // MARK: - 即时配置。目录请求随页面取消，测速由 Agent 管理。
 
     private func restoreLiveProbes() {
-        let settings = draft.normalized
+        let settings = editor.draft.normalized
         guard settings.hasUsableAPIKey, let snapshot = probes?.restore(settings) else {
             return
         }
         autoLoadPending = false
-        loadedConnection = settings
-        models = AppAgentModelList(settings)
-        models.merge(snapshot.catalog)
+        editor.restoreCatalog(snapshot, for: settings)
         observeLiveProbes(settings)
         receive(snapshot, restoring: true)
-        if models.selectedRows.isEmpty {
-            importStatus.text = "请选择模型，选中后立即生效。"
+        if editor.models.selectedRows.isEmpty {
+            statusMessage = "请选择模型，选中后立即生效。"
         }
     }
 
     private func observeLiveProbes(_ settings: AppAgentEndpointSettings) {
         let endpoint = settings.endpointID
         probes?.observe(observationID) { [weak self] id, snapshot in
-            guard id == endpoint, let self, self.canUseCatalog, !self.loadingCatalog else {
+            guard id == endpoint, let self, self.editor.canUseCatalog, !self.loadingCatalog else {
                 return
             }
             guard let snapshot else {
@@ -1211,10 +829,10 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func receive(_ snapshot: ModelProbeSnapshot, restoring: Bool = false) {
-        probeTotal = snapshot.catalog.count
-        probeCompleted = snapshot.results.count
-        canResumeProbe = snapshot.paused
-        models.apply(snapshot)
+        progress.total = snapshot.catalog.count
+        progress.completed = snapshot.results.count
+        progress.paused = snapshot.paused
+        editor.models.apply(snapshot)
         updateProbeControls(snapshot.running)
         if restoring {
             sortModelRows(byLatency: true)
@@ -1225,45 +843,12 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private func runLiveProbe(_ settings: AppAgentEndpointSettings, refetchList: Bool) {
-        pendingProbeRefresh?.cancel()
-        pendingProbeRefresh = nil
-        importStatus.text = refetchList ? "正在加载模型列表…" : nil
-        if !refetchList {
-            if probes?.restore(settings) == nil {
-                probes?.updateCatalog(models.rows.map(\.candidate), settings: settings, saved: appliedSettings == settings)
-            }
-            observeLiveProbes(settings)
-            startLiveProbes(settings, resume: canResumeProbe)
-            return
+    private func resumeOrStartProbes(_ settings: AppAgentEndpointSettings) {
+        if probes?.restore(settings) == nil {
+            probes?.updateCatalog(editor.models.rows.map(\.candidate), settings: settings, saved: editor.applied == settings)
         }
-
-        let generation = UUID()
-        probeGeneration = generation
-        loadingCatalog = true
-        probeTotal = 0
-        probeCompleted = 0
-        setBusy(true)
-        let discover = discoverModelCandidates
-        let protocols = service.protocols
-        let request = catalogRequest(settings)
-        pageTask = Task { @MainActor [weak self] in
-            let result: Result<[AppAgentModelCandidate], Error>
-            do {
-                let candidates = try await discover(request, protocols)
-                guard !candidates.isEmpty else {
-                    throw AppAgentModelDiscovery.DiscoveryError.emptyResult
-                }
-                result = .success(candidates)
-            } catch {
-                result = .failure(error)
-            }
-            guard !Task.isCancelled, self?.probeGeneration == generation else {
-                return
-            }
-            let work = self?.applyLiveCatalog(result, settings: settings, generation: generation)
-            await work?.value
-        }
+        observeLiveProbes(settings)
+        startLiveProbes(settings, resume: progress.paused)
     }
 
     @discardableResult
@@ -1271,62 +856,64 @@ public final class AppAgentSettingsViewController: UIViewController {
         probes?.start(settings, resume: resume, limit: liveProbeLimit, probe: probeLiveModel)
     }
 
-    private func applyLiveCatalog(_ result: Result<[AppAgentModelCandidate], Error>,
-                                  settings: AppAgentEndpointSettings, generation: UUID) -> Task<Void, Never>? {
-        let firstLoad = loadedConnection == nil
+    private func applyLiveCatalog(_ candidates: [AppAgentModelCandidate],
+                                  settings: AppAgentEndpointSettings) -> Task<Void, Never>? {
+        let firstLoad = editor.loaded == nil
         defer {
-            if probeGeneration == generation {
+            if !Task.isCancelled {
                 pageTask = nil
                 loadingCatalog = false
-                setBusy(probes?.activeEndpoint == settings.endpointID && canUseCatalog)
+                setBusy(probes?.activeEndpoint == settings.endpointID && editor.canUseCatalog)
             }
         }
-        do {
-            let candidates = try result.get()
-            cancelRowReorderIfNeeded()
-            let previousModels = models
-            let previous = loadedConnection
-            if let previous, previous.endpointID != settings.endpointID {
-                models = AppAgentModelList(.init())
-            }
-            models.refreshCatalog(candidates)
-            loadedConnection = settings
-            if !models.selectedRows.isEmpty && !applySelection() {
-                loadedConnection = previous
-                models = previousModels
-                importStatus.text = "未能应用，原配置未变。"
-                return nil
-            }
-            loadingCatalog = false
-            importStatus.text = models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
-            sortModelRows(byLatency: true)
-            rebuildMatches()
-            setConnectionExpanded(false)
-            let applied = currentSettings().normalized
-            probes?.updateCatalog(models.rows.map(\.candidate), settings: applied, saved: appliedSettings == applied,
-                                  authorizationName: usesAuthorizedEndpoint ? authorizedEndpoint?.name : nil)
-            observeLiveProbes(applied)
-            if firstLoad {
-                return startLiveProbes(applied, resume: false)
-            }
-            if let snapshot = probes?.restore(applied) {
-                receive(snapshot)
-            }
+        cancelRowReorderIfNeeded()
+        let previous = editor
+        editor.loadCatalog(candidates, for: settings)
+        if !editor.models.selectedRows.isEmpty && !applySelection() {
+            editor = previous
+            statusMessage = "未能应用，原配置未变。"
             return nil
-        } catch {
+        }
+        loadingCatalog = false
+        statusMessage = editor.models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
+        sortModelRows(byLatency: true)
+        rebuildMatches()
+        setConnectionExpanded(false)
+        let applied = editor.settings
+        probes?.updateCatalog(editor.models.rows.map(\.candidate), settings: applied, saved: editor.applied == applied,
+                              authorizationName: editor.authorizationName)
+        observeLiveProbes(applied)
+        if firstLoad {
+            return startLiveProbes(applied, resume: false)
+        }
+        if let snapshot = probes?.restore(applied) {
+            receive(snapshot)
+        }
+        return nil
+    }
+
+    private func catalogFailed(_ error: Error) {
+        pageTask = nil
+        loadingCatalog = false
+        if appliesChangesImmediately {
             switch error as? AppAgentModelDiscovery.DiscoveryError {
             case .http(401, _), .http(403, _):
-                importStatus.text = readOnlyCredentials
+                statusMessage = readOnlyCredentials
                     ? "无法访问模型，请重新授权。" : "无法加载，请检查 API Key 和访问权限。"
             case .emptyResult:
-                importStatus.text = "未找到可用模型，请检查接口权限。"
+                statusMessage = "未找到可用模型，请检查接口权限。"
             case .timeout, .transport:
-                importStatus.text = "连接失败，请检查网络后重试。"
+                statusMessage = "连接失败，请检查网络后重试。"
             default:
-                importStatus.text = "未能加载模型列表，请重试。"
+                statusMessage = "未能加载模型列表，请重试。"
             }
-            return nil
+        } else if importOptions != nil {
+            statusMessage = Self.importFailure(error)
+        } else {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            promptManualAdd(afterFailure: message)
         }
+        setBusy(false)
     }
 
     // 按住、滚动或拖动时不改变行号。结果继续回填、队列继续补位，松手后一次更新可见行。
@@ -1350,7 +937,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         sortModelRows(byLatency: true)
         rebuildMatches()
         let paths = tableView.indexPathsForVisibleRows?.filter {
-            $0.section == Section.models.rawValue && $0.row < models.visibleModelCount
+            $0.section == Section.models.rawValue && $0.row < editor.models.visibleModelCount
         } ?? []
         guard !paths.isEmpty else {
             return
@@ -1369,31 +956,36 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private func didChooseModel() {
+    /// 勾选、手动添加和拖动共用一次提交。即时保存失败时恢复操作前的列表。
+    @discardableResult
+    private func changeSelection(_ change: (inout AppAgentModelList) -> Void) -> Bool {
+        let before = editor.models
+        change(&editor.models)
         if appliesChangesImmediately {
-            importStatus.text = models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
-            return
+            guard applySelection() else {
+                editor.models = before
+                return false
+            }
+            statusMessage = editor.models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
+        } else if importOptions != nil {
+            importOptions?.userSelected = true
+            suggesting = false
+            statusMessage = editor.models.selectedRows.isEmpty ? "请选择要使用的模型。" : "已按你的选择更新，确认后点「保存」。"
         }
-        guard importOptions != nil else {
-            return
-        }
-        importOptions?.userSelected = true
-        suggesting = false
-        importStatus.text = models.selectedRows.isEmpty ? "请选择要使用的模型。" : "已按你的选择更新，确认后点「保存」。"
+        return true
     }
 
     private func cancelProbe(clearResults: Bool = false) {
         isHighlightingModel = false
         pendingProbeRefresh?.cancel()
         pendingProbeRefresh = nil
-        canResumeProbe = false
+        progress.paused = false
         suggesting = false
         loadingCatalog = false
-        probeGeneration = UUID()
         probes?.detach(observationID)
         pageTask?.cancel()
         pageTask = nil
-        models.stopTesting(clearResults: clearResults)
+        editor.models.stopTesting(clearResults: clearResults)
     }
 
     private func invalidateProbe(reloadRows: Bool = true) {
@@ -1409,54 +1001,23 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
     }
 
-    private func testRows(
-        _ candidates: [AppAgentModelCandidate], settings: AppAgentEndpointSettings, generation: UUID
-    ) async {
-        guard !candidates.isEmpty else {
-            return
-        }
-        cancelRowReorderIfNeeded()
-        probeTotal = candidates.count
-        models.startTesting(candidates)
-        refreshModels()
-
-        let (stream, continuation) = AsyncStream<AppAgentModelAvailability>.makePair()
-        let availability = probeModelAvailability
-        let probe = Task.detached {
-            await availability(candidates, settings) { continuation.yield($0) }
-            continuation.finish()
-        }
-        await withTaskCancellationHandler {
-            for await result in stream {
-                guard !Task.isCancelled, probeGeneration == generation else { break }
-                applyAvailability(result)
-            }
-        } onCancel: {
-            probe.cancel()
-            continuation.finish()
-        }
-        // 取消不等待可能尚未退出的网络任务，迟到输出已被关闭的 stream 隔离。
-        if Task.isCancelled { return }
-        await probe.value
-    }
-
     private func applyAvailability(_ result: AppAgentModelAvailability) {
         cancelRowReorderIfNeeded()
-        guard let index = models.record(result) else {
+        guard let index = editor.models.record(result) else {
             return
         }
-        probeCompleted += 1
-        updateListButton()
-        if suggesting, result.isAvailable, case .verified = result.toolCheck, models.selectedRows.isEmpty {
-            models.toggle(index)
-            importStatus.text = "已预选通过验证的模型，可改选或直接保存。"
-            if models.matches == nil {
+        progress.completed += 1
+        listHeader.updateProgress(progress, matches: editor.models.matches)
+        if suggesting, result.isAvailable, case .verified = result.toolCheck, editor.models.selectedRows.isEmpty {
+            editor.models.toggle(index)
+            statusMessage = "已预选通过验证的模型，可改选或直接保存。"
+            if editor.models.matches == nil {
                 sortModelRows(byLatency: false)
             }
             refreshModels()
             return
         }
-        let row = models.matches == nil ? index : models.matches?.firstIndex(of: index)
+        let row = editor.models.matches == nil ? index : editor.models.matches?.firstIndex(of: index)
         if let row {
             let path = IndexPath(row: row, section: Section.models.rawValue)
             if tableView.cellForRow(at: path) != nil {
@@ -1471,20 +1032,20 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func updateProbeControls(_ busy: Bool) {
-        isBusy = busy
-        probeButton.isEnabled = !busy
+        progress.running = busy
+        form.probeButton.isEnabled = !busy
         if appliesChangesImmediately {
             updateLoadButton()
-            probeButton.configuration?.showsActivityIndicator = busy && loadingCatalog
-            probeButton.configuration?.title = busy && loadingCatalog ? "加载中…" : "加载"
-            refreshButton.isEnabled = !busy
+            form.probeButton.configuration?.showsActivityIndicator = busy && loadingCatalog
+            form.probeButton.configuration?.title = busy && loadingCatalog ? "加载中…" : "加载"
+            form.refreshButton.isEnabled = !busy
             return
         }
-        probeButton.configuration?.showsActivityIndicator = busy
+        form.probeButton.configuration?.showsActivityIndicator = busy
         if importOptions != nil {
-            probeButton.configuration?.title = busy ? "正在连接…" : "刷新列表并测试已选模型"
+            form.probeButton.configuration?.title = busy ? "正在连接…" : "刷新列表并测试已选模型"
         } else {
-            probeButton.configuration?.title = busy ? "正在检测…" : "获取列表并测试已选模型"
+            form.probeButton.configuration?.title = busy ? "正在检测…" : "获取列表并测试已选模型"
         }
         cancelRowReorderIfNeeded()
     }
@@ -1501,14 +1062,14 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     /// 已选项保持用户优先级；其余可用项按首 token 耗时升序，缺少耗时或失败项置后。
     private func sortModelRows(byLatency: Bool) {
-        models.sort(byLatency: byLatency, live: appliesChangesImmediately)
+        editor.models.sort(byLatency: byLatency, live: appliesChangesImmediately)
     }
 
     /// 探查失败、或接口没列出想用的模型时，手动补一条（需指定协议）。
     private func promptManualAdd(afterFailure message: String?) {
         let title = message == nil ? "手动添加模型" : "探查失败"
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        let suggestedID = models.matches?.isEmpty == true ? modelSearch.text : nil
+        let suggestedID = editor.models.matches?.isEmpty == true ? listHeader.search.text : nil
         alert.addTextField {
             $0.text = suggestedID
             $0.placeholder = "模型 id，如 gpt-4o"
@@ -1516,12 +1077,14 @@ public final class AppAgentSettingsViewController: UIViewController {
             $0.autocorrectionType = .no
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        for proto in service.protocols {
+        for proto in editor.service.protocols {
             let action = UIAlertAction(
-                title: service == .custom ? "添加（\(AppAgentModelList.protocolDisplayName(proto))）" : "添加模型", style: .default
+                title: editor.service == .custom ? "添加（\(AppAgentModelList.protocolDisplayName(proto))）" : "添加模型", style: .default
             ) { [weak self, weak alert] _ in
                 let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let self = self, let text = text, !text.isEmpty else { return }
+                guard let self = self, let text = text, !text.isEmpty else {
+                    return
+                }
                 self.addManualRow(modelId: text, apiProtocol: proto)
             }
             alert.addAction(action)
@@ -1530,21 +1093,18 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func addManualRow(modelId: String, apiProtocol: APIProtocol) {
-        let before = models
-        models.select(.init(modelId: modelId, apiProtocol: apiProtocol))
-        if appliesChangesImmediately && !applySelection() {
-            models = before
+        guard changeSelection({
+            $0.select(.init(modelId: modelId, apiProtocol: apiProtocol))
+        }) else {
             return
         }
         if appliesChangesImmediately {
-            probeTotal = models.rows.count
+            progress.total = editor.models.rows.count
         }
-        didChooseModel()
         resetModelSearch()
         sortModelRows(byLatency: appliesChangesImmediately)
         refreshModels()
     }
-
 }
 
 extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
@@ -1555,8 +1115,8 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
 
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
-        case .endpoint: return connectionExpanded ? (service == .custom ? 3 : 2) : 0
-        case .models: return showsModels ? models.visibleModelCount + 1 : 0 // +1 = 手动添加
+        case .endpoint: return connectionExpanded ? (editor.service == .custom ? 3 : 2) : 0
+        case .models: return showsModels ? editor.models.visibleModelCount + 1 : 0 // +1 = 手动添加
         case .clear: return 1
         }
     }
@@ -1584,7 +1144,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
                     return nil
                 }
                 let error = UILabel()
-                error.text = importStatus.text
+                error.text = statusMessage
                 error.font = .preferredFont(forTextStyle: .subheadline)
                 error.textColor = AppAgentAppearance.errorText
                 error.numberOfLines = 0
@@ -1592,27 +1152,15 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
                 return error
             }
             updateModelActions()
-            return modelsHeader
+            return listHeader
         }
-        if appliesChangesImmediately {
-            return needsConnectionHeader ? connectionHeader() : nil
+        if appliesChangesImmediately && !needsConnectionHeader {
+            return nil
         }
-        let header = UIStackView()
-        header.isLayoutMarginsRelativeArrangement = true
-        header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 2, bottom: 8, trailing: 2)
-        header.alignment = .center
-        let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .headline)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = AppAgentAppearance.primaryText
-        label.accessibilityTraits = .header
-        label.numberOfLines = 0
-        label.text = "连接信息"
-        header.addArrangedSubview(label)
-        if service == .custom && importOptions == nil {
-            header.addArrangedSubview(servicePicker.endpointsButton)
-        }
-        return header
+        let endpoints = editor.service == .custom && importOptions == nil ? servicePicker.endpointsButton : nil
+        return form.header(expanded: connectionExpanded, loaded: editor.loaded != nil,
+                           name: editor.service.title, authorization: editor.authorizationName,
+                           summary: connectionSummary, endpoints: endpoints)
     }
 
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
@@ -1628,7 +1176,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
                 return "点「保存」后启用，取消将保留原配置。"
             }
             let hint: String
-            switch service {
+            switch editor.service {
             case .openAI: hint = "使用 OpenAI API Key 连接 api.openai.com。"
             case .claude: hint = "使用 Anthropic Console 的 API Key，连接 api.anthropic.com。"
             case .custom: hint = "支持兼容网关。"
@@ -1638,7 +1186,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             if importOptions != nil {
                 return nil
             }
-            return models.rows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "首个已选模型为默认模型。清空搜索后，可拖动调整优先级。"
+            return editor.models.rows.isEmpty ? "探测后选择要使用的模型，也可以手动添加。" : "首个已选模型为默认模型。清空搜索后，可拖动调整优先级。"
         case .clear:
             return nil
         }
@@ -1647,119 +1195,16 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section)! {
         case .endpoint:
-            if service == .custom && indexPath.row == 0 {
-                return fieldCell(baseURLField, title: "接口地址")
-            }
-            if indexPath.row == (service == .custom ? 1 : 0) {
-                if readOnlyCredentials {
-                    if appliesChangesImmediately {
-                        let mask = UITextField()
-                        mask.text = "••••••••    已授权"
-                        mask.isUserInteractionEnabled = false
-                        return fieldCell(mask, title: "API Key")
-                    }
-                    // 导入密钥只留在草稿里，固定遮罩既不泄露长度也不进入可复制的文本框。
-                    let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-                    cell.backgroundColor = AppAgentAppearance.inputBarBackground
-                    cell.selectionStyle = .none
-                    cell.textLabel?.text = "API Key"
-                    cell.detailTextLabel?.text = draft.hasUsableAPIKey ? "••••••••  已填入" : "未填入"
-                    cell.accessibilityLabel = draft.hasUsableAPIKey ? "API Key 已填入" : "API Key 未填入"
-                    return cell
-                }
-                return fieldCell(apiKeyField, title: "API Key")
-            }
-            let cell = UITableViewCell()
-            cell.selectionStyle = .none
-            cell.backgroundColor = AppAgentAppearance.inputBarBackground
-            cell.contentView.addSubview(probeButton)
-            probeButton.translatesAutoresizingMaskIntoConstraints = false
-            let margins = cell.contentView.layoutMarginsGuide
-            NSLayoutConstraint.activate([
-                probeButton.topAnchor.constraint(equalTo: margins.topAnchor),
-                probeButton.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
-                probeButton.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
-                probeButton.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
-                probeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: appliesChangesImmediately ? 50 : 44)
-            ])
-            return cell
+            return form.cell(row: indexPath.row, custom: editor.service == .custom,
+                             hasKey: editor.draft.hasUsableAPIKey, width: view.bounds.width)
         case .models:
-            if indexPath.row == models.visibleModelCount {
-                let empty = models.matches?.isEmpty == true
-                let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-                cell.detailTextLabel?.text = empty ? "没有匹配的模型，试试其他关键词" : nil
-                cell.backgroundColor = AppAgentAppearance.inputBarBackground
-                cell.imageView?.image = UIImage(systemName: "plus.circle")
-                cell.imageView?.tintColor = AppAgentAppearance.accent
-                cell.textLabel?.text = "手动添加模型"
-                cell.textLabel?.textColor = AppAgentAppearance.accent
-                return cell
+            if indexPath.row == editor.models.visibleModelCount {
+                return AppAgentModelCell.addModel(noMatches: editor.models.matches?.isEmpty == true)
             }
-            let index = models.matches?[indexPath.row] ?? indexPath.row
-            let row = models.rows[index]
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-            cell.backgroundColor = AppAgentAppearance.inputBarBackground
-            cell.imageView?.image = UIImage(systemName: row.enabled ? "checkmark.circle.fill" : "circle")
-            cell.imageView?.tintColor = row.enabled ? AppAgentAppearance.accent : AppAgentAppearance.placeholderText
-            cell.textLabel?.text = row.candidate.modelId
-            cell.textLabel?.textColor = AppAgentAppearance.primaryText
-            cell.textLabel?.numberOfLines = 1
-            cell.textLabel?.lineBreakMode = .byTruncatingMiddle
-            let priority: String?
-            if row.enabled {
-                let first = models.rows.lazy.compactMap(\.selectionOrder).min()
-                priority = first == row.selectionOrder ? "默认" : "备选"
-            } else {
-                priority = nil
-            }
-            if appliesChangesImmediately {
-                cell.textLabel?.font = .preferredFont(forTextStyle: .headline)
-                let proto = AppAgentModelList.protocolDisplayName(row.candidate.apiProtocol)
-                var details = [priority, proto].compactMap {
-                    $0
-                }
-                var timing: String?
-                switch row.probe {
-                case .untested: details.append("待测速")
-                case .testing: details.append("测速中…")
-                case .unavailable(let reason): details.append("不可用（\(reason)）")
-                case .available(let result):
-                    switch result.toolCheck {
-                    case .verified: details.append("工具可用")
-                    case .unconfirmed(let reason): details.append("工具未验证（\(reason)）")
-                    case .untested: break
-                    }
-                    if let latency = result.firstTokenLatency, latency.isFinite, latency >= 0 {
-                        timing = String(format: "%.0f ms", latency * 1000)
-                    }
-                }
-                if let timing {
-                    let speed = UILabel()
-                    speed.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-                    speed.textColor = AppAgentAppearance.secondaryText
-                    speed.text = timing
-                    speed.sizeToFit()
-                    cell.editingAccessoryView = speed
-                }
-                cell.detailTextLabel?.textColor = row.failed ? AppAgentAppearance.errorText : AppAgentAppearance.secondaryText
-                cell.detailTextLabel?.text = details.joined(separator: " · ")
-            } else {
-                cell.detailTextLabel?.attributedText = Self.statusLine(for: row, priority: priority)
-            }
-            cell.detailTextLabel?.numberOfLines = 0
-            cell.detailTextLabel?.lineBreakMode = .byTruncatingTail
-            cell.accessibilityLabel = [row.candidate.modelId, priority, Self.statusText(for: row),
-                                       row.enabled ? "已启用" : "未启用"].compactMap {
-                $0
-            }.joined(separator: "，")
-            cell.showsReorderControl = self.tableView(tableView, canMoveRowAt: indexPath)
-            if appliesChangesImmediately && row.enabled, let rank = models.selectedRows.firstIndex(where: {
-                $0.candidate == row.candidate
-            }) {
-                cell.imageView?.image = UIImage(systemName: "\(rank + 1).circle.fill") ?? UIImage(systemName: "checkmark.circle.fill")
-                cell.imageView?.tintColor = Self.connectionTint
-            }
-            return cell
+            let row = editor.models.rows[editor.models.matches?[indexPath.row] ?? indexPath.row]
+            return AppAgentModelCell.make(row: row, rank: editor.models.rank(of: row),
+                                          live: appliesChangesImmediately,
+                                          movable: self.tableView(tableView, canMoveRowAt: indexPath))
         case .clear:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.backgroundColor = AppAgentAppearance.inputBarBackground
@@ -1768,90 +1213,6 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             cell.accessibilityIdentifier = "appagent_clear_model_configuration"
             return cell
         }
-    }
-
-    /// 「● 协议 · 状态」一行：圆点用颜色表达实测结果。
-    private static func statusLine(for row: AppAgentModelList.Row, priority: String?) -> NSAttributedString {
-        let line = NSMutableAttributedString(
-            string: "● ", attributes: [.foregroundColor: statusColor(for: row.probe)]
-        )
-        line.append(NSAttributedString(
-            string: [priority, statusText(for: row)].compactMap {
-                $0
-            }.joined(separator: " · "), attributes: [.foregroundColor: AppAgentAppearance.secondaryText]
-        ))
-        return line
-    }
-
-    private static func statusColor(for state: AppAgentModelList.ProbeState) -> UIColor {
-        switch state {
-        case .untested: return .systemGray
-        case .testing: return .systemOrange
-        case .available: return .systemGreen
-        case .unavailable: return .systemRed
-        }
-    }
-
-    private static func statusText(for row: AppAgentModelList.Row) -> String {
-        let proto = AppAgentModelList.protocolDisplayName(row.candidate.apiProtocol)
-        switch row.probe {
-        case .untested: return "\(proto) · 未实测"
-        case .testing: return "\(proto) · 实测中…"
-        case .available(let result):
-            let toolStatus: String
-            switch result.toolCheck {
-            case .untested:
-                toolStatus = "工具未测"
-            case .verified:
-                toolStatus = "工具已验证"
-            case .unconfirmed(let reason):
-                toolStatus = "工具未验证（\(reason)）"
-            }
-            let timing = result.firstTokenLatency.map { seconds in
-                " · 首 token \(String(format: "%.2f", seconds))s"
-            } ?? ""
-            return "\(proto) · 文本可用 · \(toolStatus)\(timing)"
-        case .unavailable(let reason): return "\(proto) · 不可用（\(reason)）"
-        }
-    }
-
-    /// 接口地址和密钥共用上方标题、下方输入框。
-    private func fieldCell(_ field: UITextField, title: String) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.backgroundColor = AppAgentAppearance.inputBarBackground
-        cell.selectionStyle = .none
-
-        let titleLabel = UILabel()
-        titleLabel.text = title
-        titleLabel.font = .preferredFont(forTextStyle: appliesChangesImmediately ? .subheadline : .caption1)
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.textColor = appliesChangesImmediately ? AppAgentAppearance.primaryText : AppAgentAppearance.secondaryText
-        if appliesChangesImmediately {
-            if let placeholder = field.placeholder {
-                field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: AppAgentAppearance.placeholderText])
-            }
-            if field !== baseURLField {
-                cell.separatorInset = UIEdgeInsets(top: 0, left: view.bounds.width * 2, bottom: 0, right: 0)
-            }
-        }
-        field.accessibilityLabel = title
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        field.translatesAutoresizingMaskIntoConstraints = false
-        cell.contentView.addSubview(titleLabel)
-        cell.contentView.addSubview(field)
-        NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
-            titleLabel.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 12),
-            field.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            field.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
-            field.topAnchor.constraint(equalTo: titleLabel.bottomAnchor),
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            field.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -6)
-        ])
-        field.textAlignment = .natural
-        return cell
     }
 
     // 按下到松开期间固定行顺序，避免刚测完的候选移动到手指下方。
@@ -1873,29 +1234,26 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         guard Section(rawValue: indexPath.section) == .models else {
             return
         }
-        if appliesChangesImmediately && (!canUseCatalog || (isBusy && loadingCatalog)) {
+        if appliesChangesImmediately && (!editor.canUseCatalog || (progress.running && loadingCatalog)) {
             showAlert("请先加载模型列表", "加载成功后即可选择模型。")
             return
         }
-        if indexPath.row == models.visibleModelCount {
+        if indexPath.row == editor.models.visibleModelCount {
             view.endEditing(true)
             promptManualAdd(afterFailure: nil)
             return
         }
-        let index = models.matches?[indexPath.row] ?? indexPath.row
-        let before = models
-        let selecting = !models.rows[index].enabled
-        models.toggle(index)
+        let index = editor.models.matches?[indexPath.row] ?? indexPath.row
+        let selecting = !editor.models.rows[index].enabled
+        guard changeSelection({
+            $0.toggle(index)
+        }) else {
+            return
+        }
         if appliesChangesImmediately {
-            if !applySelection() {
-                models = before
-                return
-            }
             sortModelRows(byLatency: true)
             rebuildMatches()
-        }
-        didChooseModel()
-        if !appliesChangesImmediately && selecting && models.matches == nil {
+        } else if selecting && editor.models.matches == nil {
             sortModelRows(byLatency: false)
         }
         refreshModels()
@@ -1904,52 +1262,55 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     // MARK: - 拖拽调整优先级（常驻编辑态，勾选仍走点击）
 
     public func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-        models.matches == nil && indexPath.section == Section.models.rawValue && indexPath.row < models.rows.count
+        editor.models.matches == nil && indexPath.section == Section.models.rawValue && indexPath.row < editor.models.rows.count
     }
 
-    public func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle { .none }
+    public func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .none
+    }
 
-    public func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { false }
+    public func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        false
+    }
 
     public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-        guard models.matches == nil, indexPath.section == Section.models.rawValue, models.rows.indices.contains(indexPath.row) else {
+        guard editor.models.matches == nil, indexPath.section == Section.models.rawValue, editor.models.rows.indices.contains(indexPath.row) else {
             return false
         }
-        return !appliesChangesImmediately || (canUseCatalog && !loadingCatalog && models.rows[indexPath.row].enabled && models.selectedRows.count > 1)
+        return !appliesChangesImmediately || (editor.canUseCatalog && !loadingCatalog && editor.models.rows[indexPath.row].enabled && editor.models.selectedRows.count > 1)
     }
 
     public func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposed: IndexPath) -> IndexPath {
-        guard models.matches == nil else {
+        guard editor.models.matches == nil else {
             return sourceIndexPath
         }
         if appliesChangesImmediately {
             guard self.tableView(tableView, canMoveRowAt: sourceIndexPath) else {
                 return sourceIndexPath
             }
-            let last = models.selectedRows.count - 1
+            let last = editor.models.selectedRows.count - 1
             let destination = proposed.section < Section.models.rawValue ? 0 : min(proposed.row, last)
             return IndexPath(row: proposed.section > Section.models.rawValue ? last : destination, section: Section.models.rawValue)
         }
         guard proposed.section == Section.models.rawValue else {
-            return IndexPath(row: max(0, models.rows.count - 1), section: Section.models.rawValue)
+            return IndexPath(row: max(0, editor.models.rows.count - 1), section: Section.models.rawValue)
         }
-        return IndexPath(row: min(proposed.row, models.rows.count - 1), section: Section.models.rawValue)
+        return IndexPath(row: min(proposed.row, editor.models.rows.count - 1), section: Section.models.rawValue)
     }
 
     public func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
-        guard models.matches == nil, models.rows.indices.contains(sourceIndexPath.row) else {
+        guard editor.models.matches == nil, editor.models.rows.indices.contains(sourceIndexPath.row) else {
             return
         }
         guard self.tableView(tableView, canMoveRowAt: sourceIndexPath) else {
             return
         }
-        let before = models
-        didChooseModel()
-        let dest = min(destinationIndexPath.row, (appliesChangesImmediately ? models.selectedRows.count : models.rows.count) - 1)
-        models.move(from: sourceIndexPath.row, to: dest)
-        if appliesChangesImmediately && !applySelection() {
-            models = before
+        let count = appliesChangesImmediately ? editor.models.selectedRows.count : editor.models.rows.count
+        let destination = min(destinationIndexPath.row, count - 1)
+        changeSelection {
+            $0.move(from: sourceIndexPath.row, to: destination)
         }
+        updateModelActions()
         DispatchQueue.main.async { [weak self] in
             guard let self else {
                 return
@@ -1968,10 +1329,8 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
         textField.resignFirstResponder()
         return true
     }
-
-
-
 }
+
 extension AppAgentSettingsViewController: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var current = touch.view

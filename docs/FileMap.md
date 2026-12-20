@@ -208,8 +208,12 @@
 | `UI/ChatMessageAssembler.swift` | 把 wire 记录组装成用户视角的对话列表（按 turnID 归属，工具往返收进过程区） |
 | `UI/AppAgentMarkdown.swift` | agent 回复的 markdown 渲染（块级规整 + 系统解析器 + 字号派生） |
 | `UI/SessionSidebar/` | 会话列表与废纸篓 |
-| `UI/Settings/AppAgentSettingsViewController.swift` | 设置页和各服务的编辑草稿，绑定 Core 探测进度 |
-| `UI/Settings/AppAgentModelList.swift` | 本页模型选择、筛选、排序与测速状态展示 |
+| `UI/Settings/AppAgentSettingsViewController.swift` | 协调页面生命周期、选择提交和 Agent 测速订阅 |
+| `UI/Settings/AppAgentModelEditor.swift` | 按服务和端点隔离草稿，区分输入、已加载和已生效的配置 |
+| `UI/Settings/AppAgentModelPageProbe.swift` | 页面目录请求、草稿测速结果流与取消 |
+| `UI/Settings/AppAgentModelList.swift` | 模型选择、筛选、排序和实测状态 |
+| `UI/Settings/AppAgentModelConnectionForm.swift` | 连接表单、密钥遮罩和展开状态展示 |
+| `UI/Settings/AppAgentModelListHeader.swift`、`UI/Settings/AppAgentModelCell.swift` | 搜索和测速操作区、模型行与辅助朗读 |
 | `UI/ChatFailure.swift` | 将 Core 的 `TurnFailure` 转为本地化提示和操作 |
 | `UI/Workspace/WorkspaceSlotLayout.swift` | 网页矩形到原生绘制面和可见区域的换算 |
 | `UI/Settings/AppAgentModelServicePicker.swift` | OpenAI、Claude 和自定义接口的预设与选择控件 |
