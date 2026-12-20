@@ -183,6 +183,19 @@ extension AISession {
         }
     }
 
+    /// True only when this tool's own result is still selected. A host may yield its preview after opening a page.
+    public var isCurrentWorkspaceResultSelected: Bool {
+        workspaceLock.lock()
+        defer {
+            workspaceLock.unlock()
+        }
+        guard let runID = AIAgentTurnRecord.executingRunID, let draft = workspaceDraft else {
+            return false
+        }
+        return draft.runID == runID && selectedWorkspaceRunID == runID && draft.detached == nil
+            && draft.hasWorkspaceContent && !draft.keepHidden
+    }
+
     var isEditingDisplayedWorkspace: Bool {
         workspaceLock.lock()
         defer {

@@ -559,6 +559,25 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertEqual(session.workspace.h5.files["index.html"], "panel")
     }
 
+    func testOnlySelectedWorkspaceResultCanYieldToHost() throws {
+        let session = AISession(id: "selected-workspace")
+        let turn = session.addUserMessage("New result")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+            try session.updateWorkspace {
+                $0.h5.files["index.html"] = "result"
+                $0.isShown = true
+            }
+            XCTAssertTrue(session.isCurrentWorkspaceResultSelected)
+            session.setWorkspaceVisibilityPreference(false)
+            XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+    }
+
     func testSwitchViewWithoutTriggerOffersExistingWorkspaceWithoutTakingFocus() async throws {
         let tool = AppAgentWorkspaceTool()
         let session = AISession(id: "workspace-button-fallback")
