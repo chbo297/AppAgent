@@ -215,12 +215,14 @@ enum AppAgentWorkspaceBridgeScript {
                 value: value => {
                     const geometryChanged = !layout || layout.epoch !== value.epoch
                         || layout.active !== value.active || layout.hasSlot !== value.hasSlot
+                        || layout.binding !== value.binding || layout.slot !== value.slot
                         || layout.width !== value.width || layout.height !== value.height;
                     layout = value;
                     if (!value.active) {
                         clearToast();
                     }
                     updateSheetLayout(value);
+                    measureSlotAnchor();
                     syncTouchMonitoring(geometryChanged);
                     announceLayout();
                 },
@@ -303,6 +305,88 @@ public enum AppAgentWorkspaceTouchBridge {
             const scrollQuietPeriod = 120;
             const draggingSheets = new Set();
             const settlingSheetAnimations = new Set();
+            // Shared with saved pages. Only opted-in Workspace bindings report geometry.
+            let previousSlotReport = "";
+            let slotFrame = 0;
+            let slotRevision = 0;
+            let observedSlot = null;
+            const slotResize = new ResizeObserver(() => touchContentChanged());
+            function measureSlotAnchor() {
+                const enabled = layout?.active && layout.hasSlot && layout.supportsDOMAnchor;
+                const anchors = enabled ? document.querySelectorAll("[data-appagent-slot]") : [];
+                const node = anchors.length === 1 ? anchors[0] : null;
+                if (node !== observedSlot) {
+                    slotResize.disconnect();
+                    observedSlot = node;
+                    if (node) {
+                        slotResize.observe(node);
+                    }
+                }
+                if (!enabled) {
+                    previousSlotReport = "";
+                    return;
+                }
+                const width = window.innerWidth;
+                const height = window.innerHeight;
+                const report = {
+                    type: "slotLayout", epoch: layout.epoch, binding: layout.binding,
+                    slot: layout.slot, viewport: [width, height], mode: "full"
+                };
+                if (anchors.length) {
+                    report.mode = "invalid";
+                    if (node && node.dataset.appagentSlot === layout.slot) {
+                        report.mode = "hidden";
+                        const box = node.getBoundingClientRect();
+                        const shifted = touchViewportShifted();
+                        let left = Math.max(0, box.left);
+                        let top = Math.max(0, box.top);
+                        let right = Math.min(width, box.right);
+                        let bottom = Math.min(height, box.bottom);
+                        for (let el = node; el; el = el.parentElement) {
+                            const css = getComputedStyle(el);
+                            if (css.visibility !== "visible" || Number(css.opacity) === 0 || shifted) {
+                                right = left;
+                                break;
+                            }
+                            if (el === node || (css.overflowX === "visible" && css.overflowY === "visible")) {
+                                continue;
+                            }
+                            const parent = el.getBoundingClientRect();
+                            if (css.overflowX !== "visible") {
+                                left = Math.max(left, parent.left + el.clientLeft);
+                                right = Math.min(right, parent.left + el.clientLeft + el.clientWidth);
+                            }
+                            if (css.overflowY !== "visible") {
+                                top = Math.max(top, parent.top + el.clientTop);
+                                bottom = Math.min(bottom, parent.top + el.clientTop + el.clientHeight);
+                            }
+                        }
+                        if (right > left && bottom > top) {
+                            report.mode = "anchor";
+                            report.frame = [box.left, box.top, box.width, box.height];
+                            report.clip = [left, top, right - left, bottom - top];
+                        }
+                    }
+                }
+                const key = JSON.stringify(report);
+                if (key !== previousSlotReport) {
+                    previousSlotReport = key;
+                    report.revision = ++slotRevision;
+                    post(report);
+                }
+            }
+            function scheduleSlotAnchor() {
+                if (slotFrame || !touchMonitoring || !layout?.supportsDOMAnchor) {
+                    return;
+                }
+                slotFrame = requestAnimationFrame(() => {
+                    slotFrame = 0;
+                    measureSlotAnchor();
+                    if (observedSlot && motions > 0) {
+                        scheduleSlotAnchor();
+                    }
+                });
+            }
             function touchViewportShifted() {
                 const viewport = window.visualViewport;
                 return viewport && (viewport.offsetLeft !== 0 || viewport.offsetTop !== 0
@@ -508,6 +592,7 @@ public enum AppAgentWorkspaceTouchBridge {
                 });
             }
             function touchContentChanged() {
+                scheduleSlotAnchor();
                 glassLayout.schedule();
                 if (!touchMonitoring || manual) {
                     return;
@@ -555,6 +640,7 @@ public enum AppAgentWorkspaceTouchBridge {
                 }
             }
             function touchScrolled() {
+                scheduleSlotAnchor();
                 glassLayout.schedule();
                 if (!manual) {
                     revokeTouchRegions();
@@ -562,6 +648,7 @@ public enum AppAgentWorkspaceTouchBridge {
                 }
             }
             function touchViewportChanged() {
+                scheduleSlotAnchor();
                 glassLayout.schedule();
                 revokeTouchRegions();
                 if (manual && !viewportLayoutFrame) {
@@ -610,6 +697,8 @@ public enum AppAgentWorkspaceTouchBridge {
                         glassLayout.clear();
                         touchContentObserver.disconnect();
                         touchSizeObserver.disconnect();
+                        cancelAnimationFrame(slotFrame);
+                        slotFrame = 0;
                         cancelAnimationFrame(touchMeasureFrame);
                         cancelAnimationFrame(viewportLayoutFrame);
                         clearTimeout(scrollTimer);

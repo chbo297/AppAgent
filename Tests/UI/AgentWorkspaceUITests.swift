@@ -594,22 +594,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let image = try XCTUnwrap(stable)
         XCTAssertLessThanOrEqual(image.size.width * image.scale, 320)
 
-        func centerColor(_ image: UIImage) throws -> [UInt8] {
-            let pixels = try XCTUnwrap(image.cgImage)
-            let center = try XCTUnwrap(pixels.cropping(to: CGRect(x: pixels.width / 2, y: pixels.height / 2,
-                                                                 width: 1, height: 1)))
-            var rgba = [UInt8](repeating: 0, count: 4)
-            try rgba.withUnsafeMutableBytes { bytes in
-                let buffer = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                                     bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                                        | CGBitmapInfo.byteOrder32Big.rawValue))
-                buffer.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            }
-            return rgba
-        }
-
-        let fallback = try centerColor(image)
+        let fallback = try sampleColor(image)
         XCTAssertGreaterThan(fallback[2], fallback[0], "UIKit slots draw at composition time")
 
         slot.snapshot = UIGraphicsImageRenderer(size: webImage.size).image { context in
@@ -620,7 +605,7 @@ final class AgentWorkspaceUITests: XCTestCase {
             slot.snapshot = nil
             return webImage
         }
-        let native = try centerColor(XCTUnwrap(frozen))
+        let native = try sampleColor(XCTUnwrap(frozen))
         XCTAssertGreaterThan(native[0], native[2], "Host images must be acquired before WebKit returns")
 
         // A same-page update during the WebKit callback invalidates both images.
@@ -857,6 +842,104 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertTrue(surface.isUserInteractionEnabled)
         paint(next, items: [])
         XCTAssertNil(surface.superview)
+    }
+
+    private func sampleColor(_ image: UIImage, at point: CGPoint? = nil) throws -> [UInt8] {
+        let pixels = try XCTUnwrap(image.cgImage)
+        let point = point ?? CGPoint(x: image.size.width / 2, y: image.size.height / 2)
+        let center = try XCTUnwrap(pixels.cropping(to: CGRect(x: point.x * image.scale, y: point.y * image.scale,
+                                                             width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let buffer = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                                    | CGBitmapInfo.byteOrder32Big.rawValue))
+            buffer.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return rgba
+    }
+
+    func testDOMAnchorClipsNativeTouchesAndSnapshotWhileScrolling() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        try session.updateWorkspace { data in
+            data.isShown = true
+            data.h5.files["index.html"] = """
+            <section id="clip" style="position:absolute;left:40px;top:180px;width:200px;height:140px;overflow:hidden">
+                <div data-appagent-slot="canvas" style="width:240px;height:200px"></div>
+                <button style="position:absolute;top:40px;left:20px;width:60px;height:44px">Edit</button>
+            </section>
+            """
+            data.slots["canvas"] = .init(isShown: true)
+        }
+        let host = WorkspaceExtensionSpy()
+        host.slots = [.init(name: "canvas", summary: "Canvas", supportsDOMAnchor: true)]
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        ui.workspace.configure(host: host)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = ui.viewController
+        window.isHidden = false
+        defer {
+            ui.hide()
+            ui.workspace.tearDown()
+            window.isHidden = true
+        }
+        ui.show()
+        window.layoutIfNeeded()
+        let container = try XCTUnwrap(ui.viewController.children.compactMap { child in
+            child as? AppAgentWorkspaceContainerVC
+        }.first)
+        let page = try XCTUnwrap(container.currentChild)
+        let slot = try XCTUnwrap(page.slotView as? WorkspaceSlotSpy)
+        let web = try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { view in
+            view as? WKWebView
+        }.first)
+        func hitsSlot(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            page.view.hitTest(CGPoint(x: x, y: y), with: nil) === slot.view
+        }
+        func waitForFrame(_ frame: CGRect) async throws {
+            for _ in 0..<250 {
+                if slot.view.frame == frame, hitsSlot(180, 250) {
+                    return
+                }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTFail("Expected \(frame), got \(slot.view.frame), \(page.touchStatus())")
+        }
+        slot.view.backgroundColor = .blue
+        try await waitForFrame(CGRect(x: 40, y: 180, width: 240, height: 200))
+        XCTAssertFalse(hitsSlot(85, 240), "H5 button")
+        XCTAssertFalse(hitsSlot(250, 250), "Clipped edge")
+        XCTAssertFalse(hitsSlot(20, 250), "Outside the anchor")
+        _ = try await web.evaluateJavaScript("document.getElementById('clip').scrollTop = 50; null")
+        try await waitForFrame(CGRect(x: 40, y: 130, width: 240, height: 200))
+        XCTAssertEqual(slot.safeAreas.last?.top, 50)
+        XCTAssertEqual(slot.safeAreas.last?.bottom, 10)
+        XCTAssertFalse(hitsSlot(180, 155))
+        let capture = await page.captureImage(for: session, maxPixelWidth: 1024, isStillPresented: {
+            true
+        })
+        let image = try XCTUnwrap(capture)
+        let inside = try sampleColor(image, at: CGPoint(x: 180, y: 250))
+        let outside = try sampleColor(image, at: CGPoint(x: 180, y: 155))
+        XCTAssertGreaterThan(Int(inside[2]) - Int(inside[0]), 150)
+        XCTAssertLessThan(abs(Int(outside[2]) - Int(outside[0])), 40)
+        host.slots = [.init(name: "canvas", summary: "Canvas")]
+        ui.workspace.configure(host: host)
+        try await waitForFrame(page.view.bounds)
+        host.slots = [.init(name: "canvas", summary: "Canvas", supportsDOMAnchor: true)]
+        ui.workspace.configure(host: host)
+        try await waitForFrame(CGRect(x: 40, y: 130, width: 240, height: 200))
+        _ = try await web.evaluateJavaScript("document.getElementById('clip').hidden = true; null")
+        for _ in 0..<250 where slot.safeAreas.last?.top != slot.view.bounds.height {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(slot.safeAreas.last?.top, slot.view.bounds.height)
+        XCTAssertFalse(hitsSlot(180, 250))
+        _ = try await web.evaluateJavaScript("document.getElementById('clip').remove(); null")
+        try await waitForFrame(page.view.bounds)
+        XCTAssertEqual(slot.bindCount, 1)
     }
 
     func testSlotCommandsEventsAndStaleBindingInWebKit() async throws {

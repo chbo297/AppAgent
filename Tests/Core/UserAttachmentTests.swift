@@ -194,6 +194,31 @@ final class UserAttachmentTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path), "不是 stage 建的目录不该被清掉")
     }
 
+    func testPickerPreservesHolesInTransparentPNG() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 12, height: 12, bitsPerComponent: 8, bytesPerRow: 48,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 2, y: 2, width: 8, height: 8))
+        context.clear(CGRect(x: 4, y: 4, width: 4, height: 4))
+        let png = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let result = try XCTUnwrap(AttachmentImageProcessing.prepareAttachment(from: png as Data, name: "ring.jpg"))
+        XCTAssertEqual(result.attachment.name, "ring.png")
+        XCTAssertEqual(result.attachment.mediaType, "image/png")
+        XCTAssertEqual(result.attachment.image?.base64, result.data.base64EncodedString())
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 12, height: 12))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(pixels[3], 0)
+        XCTAssertEqual(pixels[48 * 3 + 4 * 3 + 3], 255)
+        XCTAssertEqual(pixels[48 * 6 + 4 * 6 + 3], 0)
+    }
+
     func testPhotoIsDownscaledToLongEdgeLimit() throws {
         let width = 3_000
         let height = 2_000
@@ -217,5 +242,7 @@ final class UserAttachmentTests: XCTestCase {
         let output = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
         XCTAssertEqual(max(output.width, output.height), AttachmentImageProcessing.maximumPixelSize)
         XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+        let photo = try XCTUnwrap(AttachmentImageProcessing.prepareAttachment(from: jpeg, name: "photo.jpg"))
+        XCTAssertEqual(photo.attachment.mediaType, "image/jpeg")
     }
 }

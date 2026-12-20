@@ -508,7 +508,26 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
             }
         }
+        function inspectSlotBackground() {
+            if (!layout.hasSlot) {
+                return;
+            }
+            // Hit testing ignores pointer-events:none, but a solid background still covers the native view.
+            const anchor = document.querySelector("[data-appagent-slot]");
+            for (let node = anchor || document.body; node; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                const image = style.backgroundImage;
+                const solidGradient = image.includes("gradient(") && !image.includes("rgba(") && !image.includes("transparent");
+                if ((style.backgroundColor.startsWith("rgb(") || solidGradient) && Number(style.opacity) === 1 &&
+                    style.display !== "contents" && style.backgroundClip !== "text") {
+                    const label = node === anchor ? "Slot anchor" : node.localName;
+                    warnings.add(label+" background may hide the native slot. Keep the slot area transparent and color only panels.");
+                    return;
+                }
+            }
+        }
         function inspectLayout() {
+            inspectSlotBackground();
             inspectControls();
             const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a," + glassSelector;
             let remaining = 512;

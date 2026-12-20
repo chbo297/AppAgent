@@ -214,6 +214,49 @@ extension H5Tests {
     }
 
     static func webKitTests() {
+        run("slot/anchor tracks CSS, clipping, removal and invalid declarations") {
+            let browser = try H5Browser(content: page("""
+                <section style="position:fixed;top:40px;left:20px;width:160px;height:90px;overflow:hidden">
+                    <div id="box" data-appagent-slot="canvas" style="width:200px;height:120px"></div>
+                </section>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({active:true, hasSlot:true, epoch:2, slot:"canvas",
+                    binding:"current", supportsDOMAnchor:true, width:400, height:800}); null
+                """)
+            @MainActor func last() -> [String: Any] {
+                browser.messages(ofType: "slotLayout").last ?? [:]
+            }
+            try browser.wait("initial clipped anchor") {
+                last()["clip"] as? [Int] == [20, 40, 160, 90]
+            }
+            try require(last()["frame"] as? [Int] == [20, 40, 200, 120])
+            try require(last()["binding"] as? String == "current")
+            _ = try browser.evaluate("box.style.width='80px'; null")
+            try browser.wait("resize") {
+                last()["clip"] as? [Int] == [20, 40, 80, 90]
+            }
+            _ = try browser.evaluate("""
+                window.__appAgentWorkspaceLayout({active:true, hasSlot:true, epoch:3, slot:"canvas",
+                    binding:"rebound", supportsDOMAnchor:true, width:400, height:800}); null
+                """)
+            try browser.wait("same rectangle reported for the new binding") {
+                last()["binding"] as? String == "rebound" && last()["epoch"] as? Int == 3
+            }
+            for (action, mode) in [("box.after(box.cloneNode())", "invalid"),
+                                   ("document.querySelectorAll('[data-appagent-slot]')[1].remove()", "anchor"),
+                                   ("box.hidden=true", "hidden"), ("box.dataset.appagentSlot='other'", "invalid"),
+                                   ("box.remove()", "full")] {
+                _ = try browser.evaluate(action + "; null")
+                try browser.wait(mode) {
+                    last()["mode"] as? String == mode
+                }
+            }
+        }
         run("controls/system symbols, host isolation and optional tab behavior") {
             var requested: [String] = []
             let images = AppAgentWorkspaceImageSchemeHandler { name in
@@ -514,6 +557,26 @@ extension H5Tests {
                 """)
             _ = try browser.evaluate("panel.dataset.appagentSheetMaterial = 'plain'; null")
             try browser.assertJS("getComputedStyle(panel).borderTopWidth === '2px'")
+        }
+
+        run("verify/opaque slot backgrounds warn even when touches pass through") {
+            let anchor = #"<div data-appagent-slot="canvas" style="height:300px"></div>"#
+            for html in ["<style>body{background:#101628}</style>",
+                         "<style>body{background:linear-gradient(navy,black)}</style>" + anchor,
+                         "<section style='background:navy;pointer-events:none'>" + anchor + "</section>",
+                         "<style>[data-appagent-slot]{background:white}</style>" + anchor] {
+                let result = try verify(html, steps: [], slot: true)
+                let warnings = result.objectValue?["layoutWarnings"]?.arrayValue ?? []
+                let warnsAboutVisibility = warnings.contains {
+                    $0.stringValue?.contains("hide the native slot") == true
+                }
+                try require(warnsAboutVisibility && result.objectValue?["passed"] == .bool(true), "\(result)")
+            }
+            let panels = "<style>body{background:linear-gradient(navy,transparent)}</style><header style='background:navy'>Header</header>" + anchor
+            let visible = try verify(panels, steps: [], slot: true)
+            try require(visible.objectValue?["layoutWarnings"] == nil, "\(visible)")
+            let standalone = try verify("<style>body{background:navy}</style>", steps: [])
+            try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
         run("verify/glass flags opaque controls and duplicate decoration, respects plain surfaces") {

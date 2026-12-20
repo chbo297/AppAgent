@@ -13,10 +13,10 @@
 #if canImport(UIKit)
 import UIKit
 
-/// 插槽视图：宿主放在工作区页面 H5 下方的原生视图。插槽铺满整个页面（含状态栏、刘海、底部输入栏下面），同一时间只显示一个。
+/// 插槽视图：宿主放在工作区页面 H5 下方的原生视图。插槽默认铺满页面，开启 supportsDOMAnchor 后可由页面指定矩形，同一时间只显示一个。
 ///
 /// 每个 AgentUI 的每个插槽名只有一个视图：SDK 第一次需要时向宿主要一次，之后哪个页面在前台就 `bind` 给哪个页面，
-/// 切会话只换数据。SDK 负责把它铺满页面、决定触摸给 H5 还是给它。视图里画什么、怎么操作，是宿主自己的事。
+/// 切会话只换数据。SDK 负责设置位置、尺寸和裁剪、决定触摸给 H5 还是给它。视图里画什么、怎么操作，是宿主自己的事。
 ///
 /// 安全区：插槽能画满整屏，但四边有一部分被挡住或不适合放内容——顶部状态栏 / 刘海、横屏时左右的刘海与圆角、
 /// 底部系统手势区。SDK 经 `safeAreaDidChange(_:)` 告诉插槽这四边各占多少；
@@ -24,7 +24,7 @@ import UIKit
 @MainActor
 public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
 
-    /// 视图本体。SDK 直接写 frame 铺满页面，不加约束。
+    /// 视图本体。SDK 直接写 frame，不加约束。
     var view: UIView {
         get
     }
@@ -57,7 +57,7 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 不再使用（功能关闭、内存告警）：释放视图占用的资源。
     func dispose()
 
-    /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区（状态栏、刘海、横屏左右、底部手势区）。
+    /// 插槽四边被挡住的宽度（pt，视图自身坐标）：系统安全区及矩形裁剪区域。
     /// 挂上页面后、视图尺寸或安全区变化（旋转、分屏）时调用，调用时视图 frame 已是新尺寸。默认不处理。
     func safeAreaDidChange(_ insets: UIEdgeInsets)
 

@@ -21,6 +21,9 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     /// 在模型读取此插槽的手册时提供。nil 表示没有额外要求。
     public let designGuide: String?
 
+    /// Opt in to a single rectangular DOM anchor. Without an anchor the view fills the canvas.
+    public let supportsDOMAnchor: Bool
+
     /// Names and payload descriptions shared by generated pages and the host allowlist.
     public let commands: [String: String]
     public let events: [String: String]
@@ -54,7 +57,7 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     let overview: Topic
     let topics: [String: Topic]
 
-    public init(name: String, summary: String, designGuide: String? = nil,
+    public init(name: String, summary: String, designGuide: String? = nil, supportsDOMAnchor: Bool = false,
                 commands: [String: String] = [:], events: [String: String] = [:], topics: [String: Topic] = [:]) {
         overview = Topic(summary, detail: "", commands: commands, events: events)
         self.topics = topics.filter { key, _ in
@@ -78,6 +81,7 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
         self.name = name
         self.summary = summary
         self.designGuide = designGuide
+        self.supportsDOMAnchor = supportsDOMAnchor
     }
 }
 
@@ -132,7 +136,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             For H5 read guide=h5. Reuse prior reads. Pair reads with independent lookups.
             """
         if !slots.isEmpty {
-            description += "\nUse the slot’s host tool directly if it displays the result. For bindings read guide=<slot>."
+            description += "\nUse write(target=<slot>) for a native view alone or include files to add H5. Read guide=<slot> for layout and interaction."
             description += "\nNative slots:"
             for slot in slots {
                 description += "\n- \(slot.name): \(slot.summary)"
@@ -147,6 +151,18 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         }
         for slot in slots {
             var guide = slot.summary
+            if slot.supportsDOMAnchor {
+                guide += """
+
+                The native view fills the page by default. To size and position it with CSS, use one anchor:
+                <div data-appagent-slot="\(slot.name)" style="height:40vh"></div>
+                Keep the anchor, its ancestors (including html and body) and the slot area transparent.
+                Put backgrounds on panels only. Keep scrollable controls outside for native gestures.
+                Touch pass-through does not prove visibility. Check a workspace screenshot if overlays may hide the slot.
+                Only axis-aligned rectangles are supported. Hidden, empty, duplicate or mismatched anchors
+                hide the view. Inspect live.touch.slotLayout for the frame and visible clip.
+                """
+            }
             if !slot.commands.isEmpty && !slot.events.isEmpty {
                 guide += "\nFor shared items, link selection both ways by stable ID. Keep independent controls separate."
             }
@@ -174,7 +190,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             Submit host data changes only on explicit request via hostApp.requestChanges and check receipts.
             """
         parameters = Tool.Schema(properties: [
-            "op": .string(description: "verify checks H5 interactions. switch_view selects a result or chat.", enumValues: Self.operations),
+            "op": .string(description: "verify checks H5 interactions. switch_view to chat expands chat only. hide_layer without target hides Workspace.", enumValues: Self.operations),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
             "steps": .array(description: "Isolated DOM checks. Syntax in h5.verify.",
                             items: .object(), maxItems: 8),
@@ -511,8 +527,17 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     private func apply(_ op: String, arguments: [String: JSONValue], to workspace: inout SessionWorkspace) throws {
         switch op {
         case "write":
+            if arguments["files"] == nil, let name = arguments["target"]?.stringValue, slotNames.contains(name) {
+                guard arguments["state"] == nil, arguments["steps"] == nil, arguments["replace_all"] == nil else {
+                    throw SessionWorkspaceError("H5 options require files")
+                }
+                try setLayer(name, shown: true, in: &workspace)
+                workspace.h5.isShown = false
+                workspace.title = arguments["title"]?.stringValue ?? workspace.title
+                return
+            }
             guard case .object(let raw)? = arguments["files"] else {
-                throw SessionWorkspaceError("write requires files")
+                throw SessionWorkspaceError("write requires files or a native slot target")
             }
             var files: [String: String] = arguments["replace_all"] == .bool(true) ? [:] : workspace.h5.files
             for (path, value) in raw {

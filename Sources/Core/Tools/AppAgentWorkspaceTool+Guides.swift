@@ -15,18 +15,18 @@ extension AppAgentWorkspaceTool {
     static let h5Guides: [String: String] = {
         let components = [
             Topic("sheet", "Bottom Sheet", """
-                Drag with continuous scrolling. A field fades the top. Use "floating" for inset glass. Page tabs outside.
+                Drag with continuous scrolling. Keep page tabs outside.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
                 Summary stays when collapsed. Put attached fields, titles or filters here.
-                Full width. A field or glass header fades the top. Use "fade" or "rounded" (field inside).
+                Full width by default. A field or glass header fades the top. Use "fade" or "rounded" (field inside).
                 data-appagent-sheet="floating" gives an inset glass panel with controls inside:
                 <summary><div data-aa-field>…</div><button data-appagent-glass>…</button></summary>
                 Optional --aa-sheet-inset, --aa-sheet-bottom, --aa-header-inset, --aa-header-gap,
                 border-radius, --aa-fade (length), --aa-sheet-color (fade fill).
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
                 Put page navigation (h5.tabbar) beside the sheet. No manual heights or drag handlers.
-                Style with CSS (e.g. border-radius). data-appagent-sheet="attached" sits flush at the bottom.
+                data-appagent-sheet="attached" sits flush at the bottom.
                 The first sheet uses viewport layout without a slot or when the slot prefers it. To choose the
                 main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
                 scrolling and scrolls to the top before collapsing. Inertia continues across the boundary.
@@ -41,24 +41,24 @@ extension AppAgentWorkspaceTool {
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
                 """),
             Topic("floating", "Floating Buttons · Liquid Glass", """
-                <button data-aa-floating>…</button> or group in <div data-aa-floating>. Add data-aa-above to follow a sheet.
+                <button data-aa-floating>…</button> or <div data-aa-floating>…</div> for a group.
                 """, detail: """
                 Place over a transparent area of the native slot. Use CSS for position, --aa-button-size
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
-                data-aa-above follows a sheet (optional ID, --aa-gap:12px). For page-wide tools above sheets use data-aa-layer="page".
+                Add data-aa-above to follow a sheet (optional ID, --aa-gap:12px). For page-wide tools above sheets use data-aa-layer="page".
                 Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
                 Shared glass has no divider. iOS 26 adds press feedback, older systems blur.
                 Customize shape, size or tint directly. Only data-aa-floating="plain" replaces glass.
                 The material owns fill, blur, border and shadow. Keep ordinary button actions.
                 """),
             Topic("field", "Search / Input Bar", """
-                Glass <div data-aa-field>…</div> wraps an input or search button plus actions.
+                <div data-aa-field>…</div> wraps an input or search button with actions.
                 """, detail: """
                 Add trailing buttons as siblings. Use alone or in summary. Glass adapts to its container.
                 Style with --aa-height (52px), --aa-radius, --aa-tint, --aa-gap or data-aa-field="plain".
                 """),
             Topic("glass", "Glass", """
-                Other surfaces: data-appagent-glass. Groups: data-appagent-glass="interactive".
+                data-appagent-glass on a surface, data-appagent-glass="interactive" on a button group.
                 """, detail: """
                 Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
                 group alone, with ordinary button or aa-tab children and their own click handlers.
@@ -73,8 +73,8 @@ extension AppAgentWorkspaceTool {
                 or --aa-icon-size. Use src for local artwork or name="host:assetName" for an available
                 host image. Images keep their colors. Missing images set data-aa-missing.
                 """),
-            Topic("label", "Icon + Text", "Use <aa-label icon=\"house\">…</aa-label> alone or inside a button.", detail: """
-                Inline by default. Add vertical to stack. Use --aa-gap and --aa-icon-size or supply
+            Topic("label", "Icon + Text", "<aa-label icon=\"house\">…</aa-label>", detail: """
+                Use alone or inside a button. Inline by default. Add vertical to stack. Use --aa-gap and --aa-icon-size or supply
                 artwork as a child with slot="icon".
                 """)
         ]
@@ -106,8 +106,7 @@ extension AppAgentWorkspaceTool {
         ]
         let topics = [
             Topic("workspace", "Files & views", """
-                Write index.html and related files together. No network. Use trigger=preview
-                  to show progress. Update in place with edit or set_state. Preserve choices and flag partial results.
+                Write index.html and local assets together. No network. Use edit for files or set_state for data. Label partial results.
                 """, detail: """
                 Relative files only. index.html up to 1 MiB, css/js/json/svg up to 512 KiB each, 128 files
                 and 4 MiB total. write merges within the current result unless replace_all. clear_h5 only
@@ -122,24 +121,10 @@ extension AppAgentWorkspaceTool {
                 Restore chat with target=chatPanel trigger=now. In H5 await appAgent.workspace.switchView(target)
                 and check ok or code. For workspace the second argument can set fullscreen to true.
                 """),
-            Topic("verify", "Checks", """
-                Test key interactions with steps on write/edit or verify (isolated DOM).
-                  Check a real change. Native effects require receipts. Capture on request or for visual uncertainty.
-                """, detail: """
-                Use visible H5. Each step needs an action, unique CSS target and an expected result.
-                Example step: action=tap, target="#more", observe="#panel", property=visible, equals=true.
-                Actions: tap, dragUp, dragDown, scroll (bring target into view), input (commit string value),
-                type (before commit), assert. Scroll offscreen targets into view first.
-                Observe target or set observe to another selector. property is text, value, valid, checked,
-                open, visible, height, top, aria-current, aria-selected or aria-expanded. Set equals to the final
-                value (array in DOM order for multiple matches) or change to increase, decrease or different.
-                Use assert with equals for unchanged conditions. Exercise the final action, not just its menu.
-                requiresDevice needs a native receipt. Fix failed DOM steps. Checks never roll back content.
-                """),
             Topic("layout", "Layout & touch", """
-                Use a scrollable full page without a slot. Over a slot, transparent areas
-                  pass touches through. Check live.touch.passesToSlot before claiming the slot is draggable.
-                  Respect safe areas. data-appagent-avoid-toggle clears an overlapping top-left row.
+                Respect safe areas. Use data-appagent-avoid-toggle on overlapping top-left rows.
+                  Allow scrolling without a slot. Leave transparent, non-scrolling space for slot gestures.
+                  Check live.touch.passesToSlot before claiming drag support.
                 """, detail: """
                 Use fluid widths (center long text up to about 640px). With no reference use system type
                 and one accent. Allow wrapping and usable touch targets. Standalone number inputs enforce min/max on change.
@@ -154,24 +139,37 @@ extension AppAgentWorkspaceTool {
                 or polygons with a points array of 3–256 [x,y] pairs. [] passes nothing. Resize clears
                 manual regions and emits appagent:layout. appAgent.workspace.useAutoTouchRegions() restores auto.
                 """),
-            Topic("state", "State", "Supply verified state with write. Read appAgent.workspace.state[key] as text.", detail: """
-                Bind incremental results to the same view. set_state updates without reloading and sends
+            Topic("state", "State", "Read appAgent.workspace.state[key] as text on load and on window’s appagent:state event.", detail: """
+                Supply verified state with write. set_state updates without reloading and sends
                 appagent:state on window with the new state in event.detail. In H5 use
                 appAgent.workspace.setState(key, value) with a string or null to delete. JSON.stringify
                 objects. Use nonempty keys up to 256 bytes and at most 128 KiB total.
                 """),
             Topic("actions", "App actions", """
-                Keep local actions in the DOM. For registered actions await hostApp.invoke(name, args).
-                  Check ok and show errors inline. For data changes use only hostApp.requestChanges(name, args)
-                  on explicit submit. Check per-item receipts, reload verified data and keep drafts on cancel or failure.
+                Keep local actions in the DOM. For registered reads or navigation await hostApp.invoke(name, args).
+                  For data changes use only hostApp.requestChanges(name, args) on explicit submit.
+                  Check ok and per-item receipts. Show errors inline. Keep drafts on cancel or failure.
                 """, detail: """
                 Pass a JSON object. invoke and requestChanges share one in-flight call. Await ok and result
-                or error. The default invoke timeout is 12 s. Use invoke for reads and opening App pages.
+                or error. After changes reload verified data. The default invoke timeout is 12 s.
                 Accepted page opens reveal the App and minimize chat. hostApp.send(name, args) returns only
                 whether the request was sent. Use it only when no result is needed. Never use send or invoke
                 to bypass native confirmation of data changes.
                 """),
-            Topic("demo", "Demos", "Use samples only for requested demos. Label each 示例 and keep sample actions local.", detail: """
+            Topic("verify", "Checks", """
+                Test key outcomes with steps on write/edit or verify. DOM checks are isolated. Confirm native effects with receipts.
+                """, detail: """
+                Use visible H5. Each step needs an action, unique CSS target and an expected result.
+                Example step: action=tap, target="#more", observe="#panel", property=visible, equals=true.
+                Actions: tap, dragUp, dragDown, scroll (bring target into view), input (commit string value),
+                type (before commit), assert. Scroll offscreen targets into view first.
+                Observe target or set observe to another selector. property is text, value, valid, checked,
+                open, visible, height, top, aria-current, aria-selected or aria-expanded. Set equals to the final
+                value (array in DOM order for multiple matches) or change to increase, decrease or different.
+                Use assert with equals for unchanged conditions. Exercise the final action, not just its menu.
+                requiresDevice needs a native receipt. Fix failed DOM steps. Checks never roll back content.
+                """),
+            Topic("demo", "Demos", "Only use samples for requested demos. Label each 示例 and keep sample actions local.", detail: """
                 Keep samples out of real recommendations. Keep general App actions and local interactions
                 working. Show 演示中暂未接入 inline for unfinished controls. Mention the demo in the reply.
                 """)
@@ -182,18 +180,18 @@ extension AppAgentWorkspaceTool {
         })
         guides["h5"] = """
             For design references or requirements documents load design-to-page.
+            Read only needed topics with workspace read guide=<bracketed key>.
+
+            PAGE
+            Use responsive layouts, clear hierarchy, native controls and legible colors suited to the task.
+            \(topics.map(\.summary).joined(separator: "\n"))
 
             COMPONENTS
-            Glass by default on floating controls, fields and tabs. Tint with --aa-tint. Build beyond components.
-            Options: workspace read guide=<bracketed key>.
+            Floating controls, fields and floating tabs use glass by default.
             \(components.map(\.summary).joined(separator: "\n"))
 
             MORE COMPONENTS
             \(moreComponents.map(\.summary).joined(separator: "\n"))
-
-            PAGE
-            Use responsive layouts, clear hierarchy and native controls.
-            \(topics.map(\.summary).joined(separator: "\n"))
             """
         return guides
     }()
