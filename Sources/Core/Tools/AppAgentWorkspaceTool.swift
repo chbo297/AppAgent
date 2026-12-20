@@ -14,7 +14,7 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     /// 1-32 个小写字母、数字或下划线，例如 `map`。
     public let name: String
 
-    /// 这个插槽放的是什么、内容用哪个工具操作，一两句话。
+    /// 用一两句话说明适合展示的结果和负责展示的工具。布局与绑定细节放在 designGuide。
     public let summary: String
 
     /// 这个插槽显示时，盖在上面的 H5 该怎么设计（布局、交互、与插槽视图的配合）。
@@ -129,10 +129,10 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         self.slots = slots
         self.hostGuide = hostGuide
         var description = """
-            Present H5, native slots or both. For custom pages read guide=h5 for built-ins and usage.
-            Add guide=<slot> for slot bindings. Reuse prior reads. Pair reads with independent lookups.
+            For H5 read guide=h5. Reuse prior reads. Pair reads with independent lookups.
             """
         if !slots.isEmpty {
+            description += "\nUse the slot’s host tool directly if it displays the result. For bindings read guide=<slot>."
             description += "\nNative slots:"
             for slot in slots {
                 description += "\n- \(slot.name): \(slot.summary)"

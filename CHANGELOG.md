@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 结果呈现按可视化效果选择。单项结果也优先使用合适的宿主工具、原生插槽或 Workspace 组件，多项推荐默认使用 Workspace。
+
 - 回复里的主要操作短链接紧邻工作区状态图标，图标、文字和箭头垂直居中对齐，两处保留独立点击区域。带摘要或缩略图的卡片仍单独展示。（Codex）
 
 - 宿主可用 `ChatActionContent(isPrimary: true)` 为本轮保留主要结果入口。同级取最后一次成功操作，后续普通操作不覆盖主要入口。（Codex）
