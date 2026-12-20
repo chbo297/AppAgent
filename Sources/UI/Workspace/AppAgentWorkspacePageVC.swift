@@ -392,8 +392,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
     }
 
-    /// 插槽视图不用约束，跟随 canvas 显式写 frame：有的宿主视图只在 `setFrame:` 里重建绘制面
-    /// （如地图引擎），Auto Layout 走 setBounds/setCenter 不会触发，视图会停在创建时的尺寸。
+    /// 插槽视图不用约束，跟随 canvas 显式写 frame：有的宿主视图只在 `setFrame:` 里重建绘制面。
+    /// Auto Layout 走 setBounds/setCenter 不会触发，视图会停在创建时的尺寸。
     private func layoutSlotView() {
         guard let slotView else {
             return
@@ -578,7 +578,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         ])
         self.webView = webView
         if boundDescriptor?.supportsDOMAnchor == true {
-            slotLayout = .hidden("pending")
+            slotLayout = .pending
         }
         layoutSlotView()
         schemeHandler = handler
@@ -650,7 +650,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
             // A host may change its layout capability without replacing the document or binding.
             captureRevision &+= 1
-            slotLayout = supportsAnchor ? .hidden("pending") : nil
+            slotLayout = supportsAnchor ? .pending : nil
             webView.invalidateTouchPolicy()
         }
         if isNewMount, isWorkspaceActive {
@@ -804,7 +804,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             performSlotCommand(body, callID: callID)
             return
         }
-        // 首帧可能在画布变为可见之前到达。材质只参与本页布局，不执行宿主动作。
+        // 这里只接收当前页面和插槽绑定的布局，不执行宿主动作。
         if type == "slotLayout", isWorkspaceActive, isPageReady {
             guard boundDescriptor?.supportsDOMAnchor == true,
                   body["slot"] as? String == slotName, let binding = slotChannel?.id,
@@ -816,7 +816,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             let next = WorkspaceSlotLayout.resolve(body, in: canvas.bounds)
             if (slotLayout ?? .full(canvas.bounds)) != next {
                 captureRevision &+= 1
-                slotLayout = next.mode == "full" ? nil : next
+                slotLayout = next.mode == .full ? nil : next
                 layoutSlotView()
             }
             return
@@ -856,43 +856,25 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
               let viewport = body["viewport"] as? [String: NSNumber],
               let width = viewport["width"]?.doubleValue,
               let height = viewport["height"]?.doubleValue,
-              let rawRects = body["rects"] as? [[NSNumber]],
-              rawRects.count <= 64 else {
+              let regions = AppAgentWorkspaceUIPolicy.decodeRegions(body) else {
             webView.touchPolicyActive = false
             return
         }
-
-        // blocks 只有自动穿透模式会带；polygons 是页面手动上报的多边形区域。
-        let rawBlocks = body["blocks"] as? [[NSNumber]] ?? []
-        let rawPolygons = body["polygons"] as? [[[NSNumber]]] ?? []
-        let rects = Self.rects(rawRects)
-        let blocks = Self.rects(rawBlocks)
-        let polygons = rawPolygons.compactMap { points -> [CGPoint]? in
-            let converted = points.compactMap { pair -> CGPoint? in
-                pair.count == 2 ? CGPoint(x: pair[0].doubleValue, y: pair[1].doubleValue) : nil
-            }
-            return converted.count == points.count ? converted : nil
-        }
-        let polygonsValid = polygons.count == rawPolygons.count
-            && (body["polygons"] == nil || body["polygons"] is [[[NSNumber]]])
-        guard rects.count == rawRects.count,
-              blocks.count == rawBlocks.count,
-              polygonsValid,
-              webView.touchPolicy.accept(
-                epoch: epoch,
-                revision: revision,
-                viewport: CGSize(width: width, height: height),
-                rects: rects,
-                polygons: polygons,
-                blocks: blocks
-              ) else {
+        let (rects, blocks, polygons) = regions
+        guard webView.touchPolicy.accept(
+            epoch: epoch,
+            revision: revision,
+            viewport: CGSize(width: width, height: height),
+            rects: rects,
+            polygons: polygons,
+            blocks: blocks
+        ) else {
             if webView.firstRejectedAt == nil {
                 webView.firstRejectedAt = ProcessInfo.processInfo.systemUptime
             }
-            let reason = rects.count != rawRects.count || blocks.count != rawBlocks.count || !polygonsValid
-                ? "invalidShape" : webView.touchPolicy.rejection ?? "unknown"
+            let reason = webView.touchPolicy.rejection ?? "unknown"
             Logger.info("AppAgentWorkspace", "touch regions rejected: reason=\(reason) epoch=\(epoch) revision=\(revision) "
-                + "viewport=\(Int(width))x\(Int(height)) native=\(Int(webView.bounds.width))x\(Int(webView.bounds.height))")
+                + "viewport=\(width)x\(height) native=\(Int(webView.bounds.width))x\(Int(webView.bounds.height))")
             webView.touchPolicyActive = false
             return
         }
@@ -916,38 +898,17 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         let policy = webView.touchPolicy
         let layout = slotLayout ?? .full(canvas.bounds)
-        func coordinates(_ rect: CGRect) -> JSONValue {
-            .array([rect.minX, rect.minY, rect.width, rect.height].map { value in
-                .number(Double(value))
-            })
-        }
         let passing = webView.touchPolicyActive && webView.hasSlot && !webView.slotClip.isEmpty
             && (!policy.regions.isEmpty || !policy.polygons.isEmpty)
         return .object([
             "slot": .bool(webView.hasSlot),
-            "slotLayout": webView.hasSlot ? .object([
-                "mode": .string(layout.mode),
-                "frame": coordinates(layout.frame),
-                "clip": coordinates(layout.clip)
-            ]) : .null,
+            "slotLayout": webView.hasSlot ? layout.status : .null,
             "mode": .string(webView.touchMode),
             "passesToSlot": .bool(passing),
             "regions": .number(Double(policy.regions.count)),
             "polygons": .number(Double(policy.polygons.count)),
             "blocks": .number(Double(policy.blocks.count))
         ])
-    }
-
-    private static func rects(_ raw: [[NSNumber]]) -> [CGRect] {
-        raw.compactMap { values -> CGRect? in
-            guard values.count == 4 else {
-                return nil
-            }
-            return CGRect(x: values[0].doubleValue,
-                          y: values[1].doubleValue,
-                          width: values[2].doubleValue,
-                          height: values[3].doubleValue)
-        }
     }
 
     // MARK: - 截图
@@ -969,7 +930,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         let deadline = ProcessInfo.processInfo.systemUptime + 2.5
         if wait {
             // 等到页面绑定后固定取图目标。之后换页、换绑都丢弃结果。
-            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted || slotLayout?.mode == "pending")) {
+            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted || slotLayout?.mode == .pending)) {
                 guard isStillPresented(), isWorkspaceActive, !Task.isCancelled,
                       ProcessInfo.processInfo.systemUptime < deadline else {
                     return nil
@@ -1529,8 +1490,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let webView else {
             return
         }
-        if slotLayout?.mode == "anchor", webView.bounds.size != webView.touchPolicy.nativeSize {
-            slotLayout = .hidden("pending")
+        if slotLayout?.mode == .anchor, webView.bounds.size != webView.touchPolicy.nativeSize {
+            slotLayout = .pending
             captureRevision &+= 1
             layoutSlotView()
         }

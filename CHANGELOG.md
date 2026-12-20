@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 独立管理原生插槽布局状态，网页上报的触摸区域格式错误或超限时停用本次触摸穿透。
+
 - 会话恢复时复用模型仍能看到的工具与操作指南。指南更新或历史回执移除后重新下发。
 
 - Workspace 原生插槽可通过 `supportsDOMAnchor` 允许网页用 CSS 设置位置和尺寸。触摸和截图只覆盖可见部分，未声明锚点的页面继续全幅显示。

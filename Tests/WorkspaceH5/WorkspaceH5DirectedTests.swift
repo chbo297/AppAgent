@@ -61,6 +61,11 @@ enum H5Tests {
                 throw H5TestFailure(description: "Invalid slot message")
             }
             let layout = WorkspaceSlotLayout.resolve(body, in: bounds)
+            try require(layout.status["mode"] == .string("anchor"))
+            try require(layout.status["clip"] == .array([.number(0), .number(30), .number(110), .number(50)]))
+            try require(WorkspaceSlotLayout.pending.status["mode"] == .string("pending"))
+            try require(WorkspaceSlotLayout.resolve(["mode": "hidden"], in: bounds) == .hidden)
+            try require(WorkspaceSlotLayout.resolve(["mode": "unexpected"], in: bounds) == .invalid)
             try require(layout.frame == CGRect(x: -10, y: 20, width: 120, height: 60), "frame")
             try require(layout.clip == CGRect(x: 0, y: 30, width: 110, height: 50), "clip")
             body["frame"] = [10, 64, 300.25, 200.25] as [CGFloat]
@@ -219,6 +224,25 @@ enum H5Tests {
             try require(policy.regions.isEmpty)
             try require(!policy.accept(epoch: policy.epoch, revision: 9_007_199_254_740_992,
                                        viewport: size, rects: [region]))
+        }
+        run("touch/reject malformed or excessive bridge regions before conversion") {
+            let rect: [NSNumber] = [0, 0, 20, 30]
+            let triangle: [[NSNumber]] = [[0, 0], [2, 0], [1, 1]]
+            var body: [String: Any] = ["rects": [rect]]
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body)?.blocks.isEmpty == true)
+            body["blocks"] = "invalid"
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body) == nil)
+            body["blocks"] = Array(repeating: rect, count: 65)
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body) == nil)
+            body["blocks"] = [rect]
+            body["polygons"] = Array(repeating: triangle, count: 63)
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body)?.polygons.count == 63)
+            body["polygons"] = Array(repeating: triangle, count: 64)
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body) == nil)
+            body["polygons"] = [Array(repeating: triangle[0], count: 257)]
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body) == nil)
+            body["polygons"] = [triangle, [[1, 1], [2], [3, 3]]]
+            try require(AppAgentWorkspaceUIPolicy.decodeRegions(body) == nil)
         }
         run("touch/64 regions accepted, 65 rejected atomically") {
             var policy = try seeded()
