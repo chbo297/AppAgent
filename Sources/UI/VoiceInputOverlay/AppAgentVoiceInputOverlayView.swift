@@ -37,6 +37,8 @@ final class AppAgentVoiceInputOverlayView: UIView {
     private static let backgroundFadeDuration: TimeInterval = 0.06
     private static let overlayDismissDuration: TimeInterval = 0.1
     private static let bottomPanelEntranceDuration: TimeInterval = 0.06
+    /// 输入栏底边到窗口底边的距离，包含底部安全区。
+    private static let maximumDockedBottomGap: CGFloat = 120
     private static let bottomPanelTopRevealHeight = AppAgentVoiceArcMetrics.bottomArcSideYOffset
     private static let isHitTestingDebugLoggingEnabled = false
     private static let backgroundBottomColor = UIColor.black.withAlphaComponent(0.54)
@@ -652,9 +654,9 @@ final class AppAgentVoiceInputOverlayView: UIView {
         let barTop = inputBarFrame?.minY ?? (restingBottom - AppAgentInputBarMetrics.barHeight)
         let panelTop = AppAgentGeometry.clamp(barTop - Self.bottomPanelTopRevealHeight, bounds.minY, bounds.maxY)
         let barBottom = inputBarFrame?.maxY ?? restingBottom
-        let isRaised = restingBottom - barBottom > 0.5
+        let isRaised = bounds.maxY - barBottom > Self.maximumDockedBottomGap
 
-        // 仅贴底时覆盖安全区，抬高后面板和发送热区一起止于输入栏底边。
+        // 面板和发送热区共用下沿，超过贴底范围时一起止于输入栏底边。
         let panelBottom = isRaised ? barBottom : bounds.maxY
         let frame = CGRect(
             x: bounds.minX,

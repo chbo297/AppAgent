@@ -22,11 +22,20 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
         XCTAssertEqual(bottomPanel.frame.maxY, overlay.bounds.maxY, accuracy: 0.5)
         XCTAssertEqual(overlay.releaseAction(for: pressPoint), .send)
 
-        controller.hostReservedBottomHeight = 96
+        controller.hostReservedBottomHeight = 120
+        controller.view.layoutIfNeeded()
+        let dockedBar = controller.inputBar.frame
+        XCTAssertEqual(overlay.bounds.maxY - dockedBar.maxY, 120, accuracy: 0.01)
+        XCTAssertEqual(bottomPanel.frame.minY + arcDepth, dockedBar.minY, accuracy: 0.5)
+        XCTAssertEqual(bottomPanel.frame.maxY, overlay.bounds.maxY, accuracy: 0.5)
+        XCTAssertEqual(overlay.releaseAction(for: pressPoint), .send)
+        XCTAssertEqual(overlay.releaseAction(for: CGPoint(x: 2, y: overlay.bounds.maxY - 1)), .send)
+
+        controller.hostReservedBottomHeight = 121
         controller.view.layoutIfNeeded()
         let raisedBar = controller.inputBar.frame
         let raisedPress = CGPoint(x: raisedBar.midX, y: raisedBar.midY)
-        XCTAssertEqual(initialBar.minY - raisedBar.minY, 96, accuracy: 0.5)
+        XCTAssertEqual(overlay.bounds.maxY - raisedBar.maxY, 121, accuracy: 0.01)
         XCTAssertEqual(bottomPanel.frame.minY + arcDepth, raisedBar.minY, accuracy: 0.5)
         XCTAssertEqual(bottomPanel.frame.maxY, raisedBar.maxY, accuracy: 0.5)
         XCTAssertEqual(overlay.releaseAction(for: raisedPress), .send)
@@ -42,9 +51,23 @@ final class AppAgentVoiceInputOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.releaseAction(for: raisedPress), .edit)
     }
 
-    func testSmallLiftPreservesTallBarAndKeepsBottomEdgeStableOnExit() {
+    func testRaisedTallBarKeepsBottomEdgeStableOnExit() {
         let overlay = AppAgentVoiceInputOverlayView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let bar = CGRect(x: 12, y: 708, width: 366, height: 116)
+#if !targetEnvironment(macCatalyst)
+        let window = UIWindow(frame: overlay.bounds)
+        let controller = UIViewController()
+        controller.view = overlay
+        controller.additionalSafeAreaInsets.bottom = 34
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+        }
+        overlay.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(overlay.safeAreaInsets.bottom, 34)
+#endif
+        let barHeight: CGFloat = 116
+        let bar = CGRect(x: 12, y: overlay.bounds.maxY - 121 - barHeight, width: 366, height: barHeight)
         overlay.inputBarFrame = bar
         let press = CGPoint(x: bar.midX, y: bar.maxY - 1)
         overlay.show(startLocation: press, animated: false)
