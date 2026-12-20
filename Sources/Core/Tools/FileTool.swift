@@ -506,11 +506,11 @@ public struct FileTool: ToolProtocol {
                         break scan
                     }
                 }
-                if line.lowercased().contains(loweredPattern) {
+                if let match = line.range(of: pattern, options: .caseInsensitive) {
                     matches.append(.object([
                         "uri": .string(resource.logicalURI(for: relative)),
                         "line": .number(Double(lineNumber + 1)),
-                        "content": .string(String(line.prefix(500)))
+                        "content": .string(searchPreview(line, match: match))
                     ]))
                 }
             }
@@ -524,6 +524,24 @@ public struct FileTool: ToolProtocol {
             result["hint"] = .string("Time budget reached. Results are incomplete. Narrow the directory before retrying.")
         }
         return .json(.object(result))
+    }
+
+    // 压缩脚本常只有一行。保留命中处的上下文，用省略号标出裁剪边界。
+    private func searchPreview(_ line: String, match: Range<String.Index>) -> String {
+        let limit = 500
+        guard line.prefix(limit + 1).count > limit else {
+            return line
+        }
+        let length = line[match].prefix(limit).count
+        let before = max(0, (limit - 2 - length) / 2)
+        let start = line.index(match.lowerBound, offsetBy: -before, limitedBy: line.startIndex) ?? line.startIndex
+        let prefix = start == line.startIndex ? "" : "…"
+        let remaining = limit - prefix.count
+        let tail = line[start...]
+        if tail.prefix(remaining + 1).count <= remaining {
+            return prefix + tail
+        }
+        return prefix + tail.prefix(remaining - 1) + "…"
     }
 
     private func write(

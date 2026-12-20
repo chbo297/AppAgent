@@ -84,7 +84,7 @@ final class WebInspectViewTests: XCTestCase {
         }
     }
 
-    private func page() async throws -> Page {
+    private func page(url: String = "https://webinspect.invalid/") async throws -> Page {
         let scene = UIApplication.shared.connectedScenes.compactMap { scene in
             scene as? UIWindowScene
         }.first { scene in
@@ -97,7 +97,7 @@ final class WebInspectViewTests: XCTestCase {
             window = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         }
         let page = Page(window: window)
-        page.web.loadHTMLString(Self.html, baseURL: URL(string: "https://webinspect.invalid/"))
+        page.web.loadHTMLString(Self.html, baseURL: URL(string: url))
         do {
             try await eventually(attempts: 1500) {
                 page.loaded && !page.web.isLoading
@@ -162,6 +162,36 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertNotNil(UUID(uuidString: anotherID))
     }
 
+    func testLongPageURLDoesNotCrowdOutDOM() async throws {
+        let path = "https://webinspect.invalid/chat/index.html"
+        let page = try await page(url: path + "?payload=" + String(repeating: "x", count: 3000))
+        defer {
+            page.close()
+        }
+        let targets = await page.provider.targets(context: page.context)
+        let summary = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 30, context: page.context)
+        let detail = await page.provider.domQuery(webviewId: page.id, selector: "#target", path: nil, context: page.context)
+        for output in [targets, summary, detail] {
+            XCTAssertTrue(output.contains("url=" + path + "…"), output)
+            XCTAssertFalse(output.contains("payload="))
+        }
+        XCTAssertFalse(detail.contains("documentURL="))
+    }
+
+    func testDOMQueryReadsNestedTextInOrder() async throws {
+        let page = try await page()
+        defer {
+            page.close()
+        }
+        try await js("""
+            document.getElementById('target').innerHTML =
+                '<p>距<strong>车站</strong>约 9 米<span hidden>隐藏文本</span></p>';
+            """, in: page.web)
+        let detail = await page.provider.domQuery(webviewId: page.id, selector: "#target", path: nil, context: page.context)
+        XCTAssertTrue(detail.contains(#"innerText="距车站约 9 米""#), detail)
+        XCTAssertFalse(detail.contains("隐藏文本"))
+    }
+
     func testDOMPathsAttributesAndIframeShadowBoundaries() async throws {
         let page = try await page()
         defer {
@@ -174,6 +204,7 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertTrue(detail.contains("path=1/frame/0"), detail)
         XCTAssertTrue(detail.contains("\"data-fixture\":\"iframe\""), detail)
         XCTAssertTrue(detail.contains("owner-document layout viewport"), detail)
+        XCTAssertTrue(detail.contains("documentURL="), detail)
         let shadow = await page.provider.domQuery(webviewId: page.id, selector: nil, path: "2/shadow/0", context: page.context)
         XCTAssertTrue(shadow.contains("button#shadow-button"), shadow)
         let closed = await page.provider.domQuery(webviewId: page.id, selector: nil, path: "3/shadow/0", context: page.context)

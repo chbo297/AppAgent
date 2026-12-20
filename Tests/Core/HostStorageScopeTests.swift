@@ -260,6 +260,31 @@ final class HostStorageScopeTests: XCTestCase {
         }
     }
 
+    func testSearchPreviewKeepsMatchInMinifiedSource() async throws {
+        let padding = String(repeating: "中🐾", count: 500)
+        try seed("bundle.js", content: "unrelated\ngetLocation()\n\(padding)obj.getLocation(x)\(padding)\n\(padding)getLocation")
+        let tool = FileTool(registry: FileResourceRegistry(agentWorkspaceURL: root))
+        let result = json(try await tool.execute(arguments: [
+            "op": .string("search"), "uri": .string("agent://workspace/bundle.js"),
+            "pattern": .string("getlocation")
+        ], session: session()))
+        let matches = try XCTUnwrap(result["matches"]?.arrayValue)
+        XCTAssertEqual(matches.compactMap {
+            $0["line"]?.numberValue
+        }, [2, 3, 4])
+        let snippets = matches.compactMap {
+            $0["content"]?.stringValue
+        }
+        XCTAssertEqual(snippets.first, "getLocation()")
+        XCTAssertTrue(snippets.contains {
+            $0.contains("obj.getLocation(x)")
+        })
+        XCTAssertTrue(snippets.last?.hasSuffix("getLocation") == true)
+        XCTAssertTrue(snippets.allSatisfy {
+            $0.count <= 500
+        })
+    }
+
     func testHostSearchAndRevealHonorStoragePolicy() async throws {
         try seed("Documents/AppAgent/sessions/session.json", content: "needle sdk")
         try seed("Documents/AppAgent/files/work.txt", content: "needle work")

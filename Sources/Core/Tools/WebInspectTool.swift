@@ -238,7 +238,7 @@ extension WebInspectTool {
         SEE WHAT IT RENDERS
         - dom_summary (path?, maxNodes?): meaningful nodes only (text, interactive, has id, large \
         enough); big subtrees collapse to "⊞ N nodes" with the path to expand.
-        - dom_query (selector | path): one node in detail: box model, key computed styles, scrollWidth \
+        - dom_query (selector | path): one node: nested text preview, box model, styles, scrollWidth \
         vs clientWidth, ancestor chain and the ancestor that limits the width ("why is it not full \
         width").
         - why_hidden (selector | path): display / visibility / opacity / zero size / clipped by an \

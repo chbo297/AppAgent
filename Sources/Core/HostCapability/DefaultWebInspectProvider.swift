@@ -226,6 +226,16 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
         }
     }
 
+    // 与探针 A.pageURL 一致。仅缩短输出，实例寻址仍使用 webviewId。
+    private static func displayURL(_ url: String) -> String {
+        guard url.utf8.count > 512 else {
+            return url
+        }
+        return String(url.prefix(512).prefix {
+            $0 != "?" && $0 != "#"
+        }) + "…"
+    }
+
     // MARK: - WebInspectProvider
 
     @MainActor
@@ -255,7 +265,7 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
             parts.append("host=\(hostName)")
             parts.append("loading=\(view.isLoading)")
             parts.append("title=\(view.title ?? "-")")
-            parts.append("url=\(view.url?.absoluteString ?? "-")")
+            parts.append("url=\(Self.displayURL(view.url?.absoluteString ?? "-"))")
             lines.append(parts.joined(separator: " "))
         }
         return lines.joined(separator: "\n")
@@ -746,8 +756,11 @@ A.walk = function (el, depth, lines, count, maxNodes) {
         A.walk(el.children[i], depth + 1, lines, count, maxNodes);
     }
 };
+A.pageURL = function (url) {
+    return url.length <= 512 ? url : url.slice(0, 512).split(/[?#]/, 1)[0] + '…';
+};
 A.head = function () {
-    return 'url=' + location.href + ' readyState=' + document.readyState
+    return 'url=' + A.pageURL(location.href) + ' readyState=' + document.readyState
         + ' viewport=' + window.innerWidth + 'x' + window.innerHeight
         + ' dpr=' + (window.devicePixelRatio || 1)
         + ' scroll=' + Math.round(window.scrollX) + ',' + Math.round(window.scrollY);
@@ -787,7 +800,7 @@ A.query = function (sel, path) {
     }
     out.push('attributes=' + JSON.stringify(attrs));
     out.push('coordinateSpace: CSS px in owner-document layout viewport; rect is getBoundingClientRect, not screen pt'
-        + '; documentURL=' + el.ownerDocument.URL);
+        + (el.ownerDocument === document ? '' : '; documentURL=' + A.pageURL(el.ownerDocument.URL)));
     out.push('rect=' + A.rectOf(el) + ' flags=[' + A.flags(el).join(',') + ']');
     out.push('client=' + el.clientWidth + 'x' + el.clientHeight
         + ' scroll=' + el.scrollWidth + 'x' + el.scrollHeight
@@ -816,7 +829,16 @@ A.query = function (sel, path) {
     }
     out.push('ancestors: ' + chain.join('  <  '));
     out.push('width-constraining-ancestor: ' + (narrow || '(none — every ancestor spans the viewport)'));
-    out.push('children=' + el.children.length + ' text="' + A.text(el) + '"');
+    var direct = A.text(el);
+    out.push('children=' + el.children.length + ' text="' + direct + '"');
+    // Keep the reading order of inline descendants without repeating it on every summary node.
+    if (el.children.length && el.getClientRects().length && cs.visibility === 'visible') {
+        var rendered = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (rendered && rendered !== direct) {
+            var preview = rendered.length > 240 ? rendered.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '') + '…' : rendered;
+            out.push('innerText=' + JSON.stringify(preview));
+        }
+    }
     return out.join('\n');
 };
 
