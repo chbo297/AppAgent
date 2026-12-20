@@ -162,6 +162,100 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertNotNil(UUID(uuidString: anotherID))
     }
 
+    func testVisibleHostTargetReadsOnlyTheSelectedPage() async throws {
+        let page = try await page()
+        defer {
+            page.close()
+        }
+        let provider = page.provider
+        let target = try provider.withVisibleTarget(webviewId: page.id, context: page.context) { target, view in
+            XCTAssertTrue(view === page.web)
+            XCTAssertEqual(target.id, page.id)
+            XCTAssertEqual(target.url, view.url)
+            XCTAssertTrue(target.isVisible)
+            XCTAssertFalse(target.isLoading)
+            return target
+        }
+        let actual = try await provider.domSummary(for: target, maxNodes: 80)
+        let expected = await provider.domSummary(webviewId: page.id, path: nil, maxNodes: 80, context: page.context)
+        XCTAssertEqual(actual, expected)
+        XCTAssertThrowsError(try provider.withVisibleTarget(webviewId: UUID().uuidString, context: page.context) { _, _ in
+            XCTFail("Unknown ID selected a default view")
+        })
+        XCTAssertThrowsError(try provider.withVisibleTarget(webviewId: page.id, context: .init(sceneIdentifier: "other")) { _, _ in
+            XCTFail("Wrong scene")
+        })
+        page.web.isHidden = true
+        XCTAssertThrowsError(try provider.withVisibleTarget(webviewId: page.id, context: page.context) { _, _ in
+            XCTFail("Hidden target")
+        })
+        page.web.isHidden = false
+        try await js("history.pushState({}, '', '/second')", in: page.web)
+        do {
+            _ = try await provider.domSummary(for: target)
+            XCTFail("Stale snapshot accepted")
+        } catch {
+            XCTAssertEqual(error as? WebInspectError, .pageChanged)
+        }
+        HostInspectionUIKit.markAppAgentOwned(page.window)
+        XCTAssertThrowsError(try provider.withVisibleTarget(webviewId: page.id, context: page.context) { _, _ in
+            XCTFail("Target left the host scope")
+        })
+    }
+
+    func testBoundedDOMReadTimeoutCancellationAndLateCallback() async throws {
+        let provider = DefaultWebInspectProvider()
+        var held: CheckedContinuation<String, Never>?
+        do {
+            _ = try await provider.boundedDOMRead(timeoutNanoseconds: 20_000_000) {
+                await withCheckedContinuation { continuation in
+                    held = continuation
+                }
+            }
+            XCTFail("Stalled read succeeded")
+        } catch {
+            XCTAssertEqual(error as? WebInspectError, .timeout)
+        }
+        do {
+            _ = try await provider.boundedDOMRead {
+                "unexpected"
+            }
+            XCTFail("A second read started before WebKit returned")
+        } catch {
+            XCTAssertEqual(error as? WebInspectError, .busy)
+        }
+        held?.resume(returning: "late")
+        held = nil
+        try await eventually {
+            !provider.domReadInFlight
+        }
+        let task = Task {
+            try await provider.boundedDOMRead {
+                await withCheckedContinuation { continuation in
+                    held = continuation
+                }
+            }
+        }
+        try await eventually {
+            held != nil
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled read succeeded")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        held?.resume(returning: "discard")
+        try await eventually {
+            !provider.domReadInFlight
+        }
+        let next = try await provider.boundedDOMRead {
+            "new page"
+        }
+        XCTAssertEqual(next, "new page")
+    }
+
     func testLongPageURLDoesNotCrowdOutDOM() async throws {
         let path = "https://webinspect.invalid/chat/index.html"
         let page = try await page(url: path + "?payload=" + String(repeating: "x", count: 3000))

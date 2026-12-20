@@ -53,7 +53,11 @@ enum WebInspectVisibility {
         var rect = view.convert(view.bounds, to: window).intersection(window.bounds)
         var opacity: CGFloat = 1
         var current: UIView? = view
+        let ownership = HostInspectionContext(scope: context.scope)
         while let node = current {
+            guard HostInspectionUIKit.canTraverse(node, context: ownership) else {
+                return false
+            }
             opacity *= node.alpha
             if node.isHidden || opacity <= 0.01 {
                 return false

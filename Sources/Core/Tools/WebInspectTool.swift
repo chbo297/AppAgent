@@ -137,14 +137,7 @@ public struct WebInspectTool: ToolProtocol {
     /// provider 的失败以 sentinel 字符串返回，这里翻译成工具错误——否则模型会把
     /// "(no web view found)" 当成「页面里什么都没有」继续往下推。
     private func output(_ text: String) -> Tool.Output {
-        let failurePrefixes = [
-            "(no web view", "(no node", "(no element", "(webview not found",
-            "JS error:", "Inspection denied:", "Failed to "
-        ]
-        let isFailure = failurePrefixes.contains(where: { prefix in
-            text.hasPrefix(prefix)
-        })
-        return isFailure ? .error(text) : .text(text)
+        WebInspectError.providerFailure(text) == nil ? .text(text) : .error(text)
     }
 
     public func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {

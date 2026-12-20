@@ -92,3 +92,39 @@ public extension WebInspectProvider {
         "Inspection denied: console capture is not supported by this web provider."
     }
 }
+
+/// Keep the text protocol compatible with existing providers. Native callers can
+/// distinguish target changes, timeouts and provider errors without parsing it.
+public enum WebInspectError: LocalizedError, Sendable, Equatable {
+    case targetUnavailable
+    case pageChanged
+    case busy
+    case timeout
+    case provider(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .targetUnavailable:
+            return "Inspection denied: target is missing or not visible. Refresh targets."
+        case .pageChanged:
+            return "Inspection denied: page changed during inspection."
+        case .busy:
+            return "The previous DOM query is still running."
+        case .timeout:
+            return "DOM query timed out."
+        case .provider(let message):
+            return message
+        }
+    }
+
+    static func providerFailure(_ text: String) -> WebInspectError? {
+        let failurePrefixes = [
+            "(no web view", "(no node", "(no element", "(webview not found",
+            "JS error:", "Inspection denied:", "Failed to "
+        ]
+        let isFailure = failurePrefixes.contains(where: { prefix in
+            text.hasPrefix(prefix)
+        })
+        return isFailure ? .provider(text) : nil
+    }
+}

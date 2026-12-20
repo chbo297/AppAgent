@@ -22,7 +22,8 @@ import ObjectiveC.runtime
 public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sendable {
 
     public static let shared = DefaultWebInspectProvider()
-    private let environment: WebInspectEnvironment
+    let environment: WebInspectEnvironment
+    @MainActor var domReadInFlight = false
 
     public init() {
         environment = .live
@@ -133,19 +134,21 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
 
     /// 没给 id 时取「已上屏且面积最大」的容器：预加载池里的实例没上屏，不该被当成用户在看的页面。
     @MainActor
-    private func resolveTarget(_ webviewId: String?, context: HostInspectionContext) throws -> WKWebView? {
+    func resolveTarget(_ webviewId: String?, context: HostInspectionContext) throws -> WKWebView? {
+        // An ID can outlive its original scene. Recheck ownership even on a registry hit.
+        if let webviewId, let view = Self.registry[webviewId]?.view {
+            guard environment.includes(view, context: context) else {
+                throw UIKitInspectionError.outsideScope
+            }
+            _ = identifier(for: view)
+            return view
+        }
         let candidates = try allWebViews(context: context)
         for view in candidates {
             _ = identifier(for: view)
         }
         if let webviewId {
-            guard let view = Self.registry[webviewId]?.view else {
-                return nil
-            }
-            guard environment.includes(view, context: context) else {
-                throw UIKitInspectionError.outsideScope
-            }
-            return view
+            return Self.registry[webviewId]?.view
         }
         let visible = candidates.filter { view in
             WebInspectVisibility.isVisible(view, context: context, environment: environment)
@@ -252,20 +255,21 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
         var lines: [String] = []
         for view in views {
             let id = identifier(for: view)
+            let target = WebInspectTarget(view, id: id, context: context, environment: environment)
             let frame = view.convert(view.bounds, to: nil)
             let host = Self.owningController(view)
             var parts: [String] = []
             parts.append(id)
-            parts.append(WebInspectVisibility.isVisible(view, context: context, environment: environment) ? "onscreen" : "offscreen")
+            parts.append(target.isVisible ? "onscreen" : "offscreen")
             parts.append("rect=\(Int(frame.origin.x)),\(Int(frame.origin.y)),\(Int(frame.width)),\(Int(frame.height))")
-            parts.append("class=\(String(describing: type(of: view)))")
+            parts.append("class=\(target.containerType)")
             let hostName = host.map { controller in
                 String(describing: type(of: controller))
             } ?? "-"
             parts.append("host=\(hostName)")
-            parts.append("loading=\(view.isLoading)")
-            parts.append("title=\(view.title ?? "-")")
-            parts.append("url=\(Self.displayURL(view.url?.absoluteString ?? "-"))")
+            parts.append("loading=\(target.isLoading)")
+            parts.append("title=\(target.title ?? "-")")
+            parts.append("url=\(Self.displayURL(target.url?.absoluteString ?? "-"))")
             lines.append(parts.joined(separator: " "))
         }
         return lines.joined(separator: "\n")
