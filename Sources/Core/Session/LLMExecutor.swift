@@ -966,6 +966,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 sourceMessages: state.currentMessages,
                 defersHistoricalScreenshots: session.executionPolicy.defersHistoricalScreenshots
             )
+            if state.iteration == 1 {
+                Self.restoreToolGuides(in: state.providerMessages, session: session)
+            }
             if let compressor = self.compressor,
                let contextWindow = state.provider.modelSpec(for: state.modelId)?.contextWindow,
                compressor.estimateTokens(messages: state.providerMessages)
@@ -1862,6 +1865,44 @@ public final class LLMExecutor: @unchecked Sendable {
             isError: result.isError
         ))
         return (outcome.0, content, outcome.2)
+    }
+
+    // Reuse only the exact current guide still visible to the model. A restored session
+    // may have different tools, updated instructions or a compacted history.
+    static func restoreToolGuides(in messages: [AIAgentMessage], session: AISession) {
+        var delivered = Set<AISession.DeliveredGuide>()
+        var calls = [String: AIAgentMessage.ToolCall]()
+        for message in messages {
+            for part in message.content {
+                if case .toolUse(let call) = part {
+                    calls[call.id] = call
+                    continue
+                }
+                guard case .toolResult(let result) = part,
+                      let call = calls.removeValue(forKey: result.toolCallId),
+                      let tool = session.tool(named: call.name) else {
+                    continue
+                }
+                let guide = tool.usageGuide ?? ""
+                let op = call.arguments["op"]?.stringValue
+                let section = op.flatMap {
+                    tool.operationGuides[$0]
+                } ?? ""
+
+                func matches(_ text: String) -> Bool {
+                    !text.isEmpty && result.content.hasSuffix(toolGuideSuffix(name: call.name, guide: text))
+                }
+
+                let both = !guide.isEmpty && !section.isEmpty && matches(guide + "\n\n" + section)
+                if both || matches(guide) {
+                    delivered.insert(.init(name: call.name, operation: nil))
+                }
+                if let op, both || matches(section) {
+                    delivered.insert(.init(name: call.name, operation: op))
+                }
+            }
+        }
+        session.deliveredToolGuides = delivered
     }
 
     static func toolGuideSuffix(name: String, guide: String) -> String {

@@ -49,11 +49,53 @@ final class ToolUsageGuideTests: XCTestCase {
         XCTAssertFalse(session.claimToolGuide(tool.name, operation: "list"))
         XCTAssertTrue(session.claimToolGuide("second", operation: "list"))
 
+        session.deliveredToolGuides = []
+        LLMExecutor.restoreToolGuides(in: session.messages, session: session)
+        XCTAssertFalse(session.claimToolGuide(tool.name))
+        XCTAssertFalse(session.claimToolGuide(tool.name, operation: "list"))
+        XCTAssertFalse(session.claimToolGuide(tool.name, operation: "detail"))
+        XCTAssertTrue(session.claimToolGuide(tool.name, operation: "unused"))
+        LLMExecutor.restoreToolGuides(in: [], session: session)
+        XCTAssertTrue(session.claimToolGuide(tool.name))
+
         // 压缩会截掉旧结果里的手册；执行器在压缩时清空登记，下次调用重新附上。
         session.deliveredToolGuides = []
         XCTAssertTrue(session.claimToolGuide(tool.name, operation: "list"))
         XCTAssertTrue(session.claimToolGuide(tool.name))
         XCTAssertFalse(session.claimToolGuide(tool.name))
+    }
+
+    func testRestoreRequiresMatchingToolCallAndCurrentGuide() async throws {
+        let tool = GuideProbeTool(failFirst: false)
+        let (session, agent) = try await makeSession(tool: tool, provider: TwoCallProvider(toolName: tool.name))
+        defer {
+            _ = agent
+        }
+        session.syncInstalledTools([tool])
+        let call = AIAgentMessage(role: .assistant, content: [
+            .toolUse(.init(id: "id", name: tool.name, arguments: ["op": .string("list")]))
+        ])
+
+        func receipt(_ text: String) -> AIAgentMessage {
+            let suffix = LLMExecutor.toolGuideSuffix(name: tool.name, guide: text)
+            return AIAgentMessage(role: .user, content: [
+                .toolResult(.init(toolCallId: "id", content: "ok" + suffix))
+            ])
+        }
+
+        let current = receipt(GuideProbeTool.guide)
+        LLMExecutor.restoreToolGuides(in: [call, current], session: session)
+        XCTAssertFalse(session.claimToolGuide(tool.name))
+        XCTAssertTrue(session.claimToolGuide(tool.name, operation: "list"))
+
+        // 回执丢失、手册更新或操作不匹配时，不能跳过新手册。
+        for history in [[call], [current], [call, receipt("old")], [call, receipt("DETAIL_SECTION")]] {
+            LLMExecutor.restoreToolGuides(in: history, session: session)
+            XCTAssertTrue(session.deliveredToolGuides.isEmpty)
+        }
+        session.syncInstalledTools([])
+        LLMExecutor.restoreToolGuides(in: [call, current], session: session)
+        XCTAssertTrue(session.deliveredToolGuides.isEmpty)
     }
 
     private func makeSession(tool: GuideProbeTool, provider: TwoCallProvider) async throws -> (AISession, AIAgent) {

@@ -184,7 +184,7 @@ public final class AISession: @unchecked Sendable {
     var interfaceSavePending = false
 
     /// 按工具和操作记录随结果下发的说明。操作为空表示通用手册。
-    /// 只在内存中保存，重启或压缩上下文后重新下发。
+    /// 只在内存中保存，每轮按模型可见的回执恢复，压缩时清空。
     struct DeliveredGuide: Hashable {
         let name: String
         let operation: String?
