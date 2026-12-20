@@ -59,6 +59,14 @@
 | `SessionUIBinding.swift` | 会话与对话界面的绑定状态（界面显示 / 对话面板展开 / 工作区展开 / App active），推出可见与前台；只在内存，由界面层唯一写入 |
 | `SessionUIState.swift` | 线程安全 UI 中间状态：流式文本、错误、`pendingDecision`（等用户决定的阻塞态）、自定义状态；通过 onChange 回调观察 |
 
+### Core/Settings/ — 模型配置
+
+| 文件 | 职责 |
+|------|------|
+| `AppAgentEndpointSettings.swift`、`AppAgentSettingsStore.swift` | 接口与已选模型的配置、凭据持久化、配置变更通知 |
+| `AppAgentModelDiscovery.swift`、`AppAgentModelProbeManager.swift` | 目录查询与单项检查、Agent 级探测队列和进度订阅 |
+| `AppAgentModelProbeCache.swift` | 按 Agent、端点与凭据隔离目录和测速结果 |
+
 ### Core/Model/ — LLM Provider 抽象
 
 | 文件 | 职责 |
@@ -200,7 +208,10 @@
 | `UI/ChatMessageAssembler.swift` | 把 wire 记录组装成用户视角的对话列表（按 turnID 归属，工具往返收进过程区） |
 | `UI/AppAgentMarkdown.swift` | agent 回复的 markdown 渲染（块级规整 + 系统解析器 + 字号派生） |
 | `UI/SessionSidebar/` | 会话列表与废纸篓 |
-| `UI/Settings/AppAgentSettingsViewController.swift` | 模型设置：端点草稿、名称与协议筛选、按范围测试、已选优先级与拖动排序 |
+| `UI/Settings/AppAgentSettingsViewController.swift` | 设置页和各服务的编辑草稿，绑定 Core 探测进度 |
+| `UI/Settings/AppAgentModelList.swift` | 本页模型选择、筛选、排序与测速状态展示 |
+| `UI/ChatFailure.swift` | 将 Core 的 `TurnFailure` 转为本地化提示和操作 |
+| `UI/Workspace/WorkspaceSlotLayout.swift` | 网页矩形到原生绘制面和可见区域的换算 |
 | `UI/Settings/AppAgentModelServicePicker.swift` | OpenAI、Claude 和自定义接口的预设与选择控件 |
 | `UI/Settings/AppAgentSessionPermissionsViewController.swift` | 会话设置：列出当前会话的权限状态，可修改或撤销 |
 | `UI/Debug/` | 模型调用调试窗口 + 响应区域调试窗口（👻 悬浮按钮） |

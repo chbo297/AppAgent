@@ -34,7 +34,48 @@ For chat inside a host screen, build against `AISession` instead.
 
 ## Model settings and response details
 
-`AgentUI.presentSettings()` opens model configuration directly in the overlay. To present it from a host controller, use `AgentUI.settingsNavigationController(onSave:)` and apply the returned settings to the agent. Clearing the configuration passes empty settings to the same callback. When multiple voice recognition engines are registered, the microphone button opens engine selection.
+`AgentUI.presentSettings()` opens model configuration directly in the overlay. To present it from a host controller, use `AgentUI.settingsNavigationController(agent:onSave:)` and apply the returned settings to the agent. Clearing the configuration passes empty settings to the same callback. When multiple voice recognition engines are registered, the microphone button opens engine selection.
+
+To enter the standard editor on the Custom tab after authorization, provide an endpoint with its credentials, headers and any prior model choices for the same account. The SDK selects Custom, displays a masked read-only credential and loads the catalog on first appearance when there is no matching snapshot. Users can switch services while testing. Only the original endpoint uses the authorized credential. The `onSave` callback can run more than once and can report a different service, so check the endpoint before updating account-specific state.
+
+```swift
+let page = AppAgentSettingsViewController(authorizedCustomEndpoint: authorizedEndpoint, displayName: serviceName)
+page.useModelProbes(of: agent)
+page.onSave = { [weak agent] settings in
+    Task {
+        await agent?.applyEndpointSettings(settings)
+    }
+}
+present(UINavigationController(rootViewController: page), animated: true)
+```
+
+### Model probe lifetime
+
+Each `AIAgent` lazily owns an `AppAgentModelProbeManager`. The overlay and the navigation factory bind the editor automatically. The overload without an agent uses `AIAgent.default`. For a directly constructed editor, call `useModelProbes(of:)` before loading its view. An unbound editor keeps its tests local.
+
+The editor owns credential entry and catalog discovery. Once a catalog loads, the manager schedules up to eight probes. Closing the editor detaches its observer. Reopening it on the same agent shows the current results and progress. Switching tabs leaves the batch running. Starting a batch for another endpoint pauses the first one. Stopping a batch preserves completed measurements for a manual resume.
+
+Saved endpoints retain their catalog and measurements across launches. Restoring an interrupted batch waits for user action before sending more requests. Changing credentials invalidates results, and clearing settings removes the cache. A setup with no saved selection stays in memory. Agent release cancels active work. Hosts retaining a long-lived agent can call `agent.stopModelProbes()` on the main actor when shutting down. Hiding the overlay leaves the agent active. iOS may suspend execution in the background.
+
+For a dedicated import screen with manual confirmation, use the following initializer. Supply model hints only for the same account and endpoint.
+
+```swift
+let page = AppAgentSettingsViewController(
+    importing: authorizedEndpoint,
+    preferredModelID: recommendedID,
+    previousModel: previousCandidate
+)
+page.onSave = { settings in
+    Task {
+        await agent.applyEndpointSettings(settings)
+    }
+}
+present(UINavigationController(rootViewController: page), animated: true)
+```
+
+The first appearance fetches the catalog. With no explicit enabled models, the editor tests the previous model and protocol if listed. Otherwise it tests only the recommended ID across its listed protocols. The first candidate to pass both text and tool checks is preselected. Without a match the user chooses manually. Selecting a model takes precedence over late results. Users can stop testing, retry discovery, add a model or reorder their choices. Saving persists the draft and invokes `onSave`. Dismissing cancels in-flight checks and discards the draft.
+
+To open a host setup flow from the missing-provider message, implement `AppAgentUIDelegate.appAgentRequestModelSetup()` and return `true` after presenting it. Returning `false` opens the built-in settings.
 
 Successful answers hide processing details by default. Set `AppAgentSettingsStore.alwaysShowThinkingProcess = true` to keep the details available after an answer. This persisted host preference updates the chat display without changing model requests, live progress or error details.
 

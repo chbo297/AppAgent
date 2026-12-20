@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 独立管理原生插槽布局状态，网页上报的触摸区域格式错误或超限时停用本次触摸穿透。
 
+- 模型设置支持授权导入和跨页面测速。切换服务时隔离只读授权和可编辑草稿，保留已选模型及顺序。
+
+- 聊天气泡按失败原因显示操作入口。首轮网络失败且尚无回复或工具活动时，可以手动重试并保留草稿。
+
 - 会话恢复时复用模型仍能看到的工具与操作指南。指南更新或历史回执移除后重新下发。
 
 - Workspace 原生插槽可通过 `supportsDOMAnchor` 允许网页用 CSS 设置位置和尺寸。触摸和截图只覆盖可见部分，未声明锚点的页面继续全幅显示。
@@ -88,7 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 输入栏抬高时，语音发送区保留上弧，下沿横线与输入栏底边对齐。滑出下沿松手取消，贴底样式和手势保持原样。（Codex）
+- 离线工具回放用已导出的会话补充跨进程历史，区分实录与快照，按批次标记失败回执，相同运行只显示一次。（Codex）
+
+- 输入栏底边距屏幕底部不超过 120pt 时，语音面板和发送热区延伸到屏幕底部。超过 120pt 时保留上弧，下沿横线与输入栏底边对齐，滑出下沿松手取消。（Codex）
 
 - 兼容的会话字段扩展沿用原格式版本。快照版本缺失或无效时为 nil，AISession 初始化时用 recoveryState 代替 isHistoryReadOnly，原只读查询仍可用。（Codex）
 
@@ -464,6 +470,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `switch_view` 指向工作区且省略 `trigger` 时，仅在当前回复附加已有内容的查看按钮。保留用户的视图选择，非法参数仍报错。
 
 - Workspace 暂时失活和恢复时保留玻璃背景、输入栏位置与进度。触摸区域更新不再移除背景。
+
+- `file search` 在长行中围绕命中位置返回片段，保留原始大小写和行号。网页检查缩短过长的页面地址，主文档节点不再重复输出地址，`dom_query` 补充按渲染顺序排列的嵌套文本预览。（Codex）
 
 - 删除过时的隐藏插槽与面板指南测试。历史工作区恢复测试使用当前快照格式版本，保留损坏插槽、正常画布和只读访问的校验。（Codex）
 

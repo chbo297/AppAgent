@@ -92,6 +92,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **只有 `isGenuineUserInput` 才配当用户气泡**：`role == .user` 且不含 `toolResult`。曾经直接把 wire role 当气泡归属，于是「Result: Error: Tool 'web_fetch' not found」这种工具错误以蓝色用户气泡的身份出现在对话里。
 - **组装入口只有一个**：`ChatMessageAssembler.assemble(_:turnRecords:streamingText:expandedTurnIDs:collapsedTurnIDs:)`。`AppAgentViewController.reloadFromSession` 调它，别在别处再写一套 role → 气泡的映射。
 - **失败 / 空回复也必须有气泡**：这类信息不在 wire 记录里，靠 `turnRecords` 带进来（见「一轮的执行阶段 + turnRecord 落盘」一节）。踩过：executor 先 `setStreaming(false)` 触发 `reloadFromSession`，而组装器会丢掉「既无正文又无过程」的空轮，于是「尚未配置 API Key / No provider configured」这类失败在界面上**完全没有反馈**。`handleUIStateChange` 的 `lastError` / `runStage` 分支只负责再 reload 一遍，本身不再携带状态。
+- 只对最后一次真实用户请求提供手动重试，须在首轮请求阶段因网络问题失败，且尚无回复或工具活动。只读历史不提供重试，重发保留当前草稿。
 - **过程区归属「当前 turn 的 assistant 气泡」，不是最后一行**：本轮还没吐正文时列表末尾是刚插入的用户气泡，写上去过程区就挂到蓝色气泡上了。`applyActivity` 同时匹配 `.assistant` 与当前 `turnRecord.turnID`，终局已记录时拒绝迟到的实时事件；列表侧是按 id 定位的 `updateActivity(_:expanded:messageID:)`，`ChatMessageCell.configure` 也要判 `role == .assistant` 才显示过程区。**流式正文也更新 assistant 气泡**（`handleUIStateChange("streamingText")` + `updateMessage(text:status:messageID:)`），两条路径别再一个按行一个按角色。
 - **展开态记在 turnID 上**：`ChatMessage.id` 每次组装都是新 UUID，所以「用户点开了哪一轮」存在 VC 的 `expandedActivityTurnIDs`，再通过 `assemble(expandedTurnIDs:)` 生效；列表点击用 `listView.onActivityToggled` 回传。换会话时清空。
 - **每轮结束的重建不许把人拽回底部**：`listView.setMessages(_:forceScrollToBottom:)` 默认只在「本来就贴着底」时滚；只有换会话 / 首次装载 / 灌样例对话传 `true`。
@@ -111,7 +112,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **折叠就只剩标题行**：标题本身已经在说「思考中…」/「执行 X…」/「处理过程」，下面不许再挂一条「最新动作预览」。踩过：运行中点收起，`previewLabel` 恰好满足「运行中 + 已收起 + 有明细」而显形，同一条 thinking 被标题和预览各渲染一遍，看起来像收起之后又冒出一个新的「思考」块。`AppAgentActivityTranscript.detail` 因此不再有预览分支，展开即全文。
 - `AppAgentActivityTranscript` 只负责展示格式；不要在 `ChatMessageAssembler` 中提前截断工具错误和输出。工具预算仍由 Core 管，展示层不做二次裁剪。
 - 取消后，展开的过程区将缺少回执的工具标为「未收到结果」。判定来自轮次终局和条目的 `hasToolResult`，空文本回执仍算已收到。
-- `AppAgentActivityView` 保留运行中阶段图标；无失败的完成轮隐藏阶段条。有终局失败或工具失败时保留失败阶段与标题，点摘要或错误图标经同一条 `onToggle` → 列表高度重算链路展开过程；终局错误正文已经在最终结果区展示，过程区不得重复渲染。工具条目自身的失败结果仍属于真实过程明细，可以在展开后查看。
+- `AppAgentActivityView` 保留运行中阶段图标；无失败的完成轮隐藏阶段条。终局失败只在阶段条标记位置，有明细时点错误图标可展开。失败原因和操作由 `ChatFailure` 在结果区展示。工具条目自身的失败结果仍属于真实过程明细，可以在展开后查看。
 - 运行中默认展开，结束默认收起；显式选择由 `expandedActivityTurnIDs` / `collapsedActivityTurnIDs` 保存，阶段重建和终止事件均尊重用户选择。切换会话时清空。
 - 当次运行的最新 assistant 回复按「半屏有效列表区域 + 用户消息尾部仍可见」决定初始留白，内容顶对齐、空白留在下方；外层几何未就绪时先用 fallback，首次真实几何到达后接管。内容增长沿既有阶梯策略单调增加，当前连续阅读期间不因几何变化、成功、失败或折叠缩高。同会话收起时保留绑定，重新展开先检查消息、轮次和实时输出版本；内容相同就保留现有行与滚动位置。切回会话、内容变化后重新浏览或显式刷新时，已结束的尾回复恢复实际内容高度，仍在运行的回复保留已分配高度。`reloadFromSession` 默认代表重新浏览；运行通知 / 终局事件调用时必须显式传 `preservingReplyHeight: true`。用户消息始终按实际高度。
 - **跨重建的行状态一律挂在稳定身份上，身份由有意义的字段生成**：`ChatRowIdentity` =
@@ -172,7 +173,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 
 - **高度只有一个出口**：`AppAgentInputBar.expandedHeight(forWidth:)`。输入区与按钮等高（40pt），上下与 bar
   各距 8pt；文字放得进 40pt（一两行）时 bar 保持 `barHeight`，放不下时 bar = 文字高度 + 16，
-  到 `AppAgentTextView.maximumVisibleLineCount`（7 行，参考地图 LUI 输入栏并放宽）封顶，之后框内滚动。
+  到 `AppAgentTextView.maximumVisibleLineCount`（7 行）封顶，之后框内滚动。
   语音模式恒为单行。测量宽度与布局共用 `inputAreaWidth(forBarWidth:)`，二者不会算出两个宽度。
 - **只在真正变化时布局**：测量结果按输入区宽度缓存，草稿变化才作废。草稿变化后先重排一次文字区
   （文字在一两行内换行时 bar 高度不变，但文字区要跟着内容长高），高度与当前 bounds 不同才回调
@@ -298,9 +299,9 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 
 ## 语音输入：底部面板与松手判定
 
-录音面板的上弧两端对齐输入栏顶边，取消和编辑跟随上弧。贴底时面板铺到窗口底边，保留上沿 8pt 的手势容差。
-输入栏被附件面板或宿主底栏抬起时，保留上弧，下沿用横贯屏幕的直线对齐输入栏底边，不再向下延伸。
-绘制和命中共用一条路径，切换选区时面板保持原位。面板内松手发送，上滑按左右分区取消或编辑，滑出下沿松手取消。
+录音面板的上弧两端对齐输入栏顶边，取消和编辑跟随上弧。面板内松手发送，上滑按左右分区取消或编辑。
+输入栏底边距窗口底边不超过 120pt（含底部安全区）时，面板和发送热区铺到窗口底边，保留上沿 8pt 的手势容差。
+超过 120pt 时，面板和发送热区的下沿用直线对齐输入栏底边，切换选区时面板保持原位，滑出下沿松手取消。
 
 ## 语音输入：太快松手算误触
 
