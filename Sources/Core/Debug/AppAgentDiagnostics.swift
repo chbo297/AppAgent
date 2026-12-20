@@ -86,22 +86,6 @@ public enum AppAgentDiagnostics {
         }.count
         manifest.append("debug-log.txt / .json — 模型调用记录 \(events.count) 条，失败 \(modelFailures) 条")
 
-        let runtime = debugLog.toolReplaySnapshot()
-        let returns = runtime.flatMap(\.events).filter {
-            $0.kind == .returned
-        }
-        let failures = returns.filter {
-            $0.isError == true
-        }.count
-        let truncated = returns.filter {
-            $0.truncated == true
-        }.count
-        manifest.append("进程实录工具回执 \(returns.count) 条，失败 \(failures) 条，截断 \(truncated) 条")
-        let toolReplay = runtime
-        try write(AppAgentToolReplay.html(for: toolReplay),
-                  to: root.appendingPathComponent(AppAgentToolReplay.fileName))
-        manifest.append("\(AppAgentToolReplay.fileName) — 可离线回放的工具轮次 \(toolReplay.count) 条")
-
         // 2) Logger 运行日志（先 flush，否则最后几行还在队列里）。
         runLog.flush()
         let logFiles = runLog.files()
@@ -121,6 +105,23 @@ public enum AppAgentDiagnostics {
             sessionsDirectory(), into: root, named: "sessions", matching: "json"
         )
         manifest.append("sessions/ — 会话快照 \(copiedSessions) 个")
+        let runtime = debugLog.toolReplaySnapshot()
+        let returns = runtime.flatMap(\.events).filter {
+            $0.kind == .returned
+        }
+        let failures = returns.filter {
+            $0.isError == true
+        }.count
+        let truncated = returns.filter {
+            $0.truncated == true
+        }.count
+        manifest.append("进程实录工具回执 \(returns.count) 条，失败 \(failures) 条，截断 \(truncated) 条")
+        let toolReplay = AppAgentToolReplay.merged(runtime: runtime, sessions: root.appendingPathComponent("sessions"))
+        try write(AppAgentToolReplay.html(for: toolReplay),
+                  to: root.appendingPathComponent(AppAgentToolReplay.fileName))
+        manifest.append("\(AppAgentToolReplay.fileName) — 可离线回放的工具轮次 \(toolReplay.count) 条")
+
+        manifest.append("工具回放来源 — 进程实录 \(runtime.count) 轮，会话快照 \(toolReplay.count - runtime.count) 轮")
         let copiedMemory = copyDirectory(
             memoryDirectory(), into: root, named: "memory", matching: "json"
         )

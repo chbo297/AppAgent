@@ -10,26 +10,32 @@ enum AppAgentToolReplay {
     }
 
     enum Termination: String, Encodable {
-        case answered, empty, cancelled, failed, noTerminalEvent
+        case answered, empty, cancelled, failed, interrupted, noTerminalEvent
     }
 
     struct Event: Encodable {
         let kind: EventKind
         let callID: String
+        var batch: Int?
         var isError: Bool?
         var truncated: Bool?
     }
 
     struct Turn: Encodable {
+        private enum CodingKeys: String, CodingKey {
+            case turn, events, termination
+        }
         let turn: Int
+        let runID: UUID?
         var events: [Event] = []
         var termination: Termination?
     }
 
+    private static let turnLimit = 64
+    private static let eventLimit = 256
+
     /// Owned by AppAgentDebugLog under its lock. Run IDs only scope the buffer and are never exported.
     struct Buffer {
-        private static let turnLimit = 64
-        private static let eventLimit = 256
         private var order: [UUID] = []
         private var turns: [UUID: Turn] = [:]
 
@@ -37,11 +43,11 @@ enum AppAgentToolReplay {
             guard turns[runID] == nil else {
                 return
             }
-            if order.count == Self.turnLimit {
+            if order.count == turnLimit {
                 turns.removeValue(forKey: order.removeFirst())
             }
             order.append(runID)
-            turns[runID] = Turn(turn: turn)
+            turns[runID] = Turn(turn: turn, runID: runID)
         }
 
         mutating func record(_ kind: EventKind, callID: String, runID: UUID,
@@ -49,7 +55,7 @@ enum AppAgentToolReplay {
             guard let count = turns[runID]?.events.count, turns[runID]?.termination == nil else {
                 return
             }
-            guard count < Self.eventLimit else {
+            guard count < eventLimit else {
                 // Discard the whole trace so dropping a return cannot look like a runtime fault.
                 remove(runID)
                 return
@@ -90,6 +96,170 @@ enum AppAgentToolReplay {
         }
     }
 
+    // Read only the identifiers and outcome. A session can contain large images and workspace snapshots.
+    private struct History: Decodable {
+        struct Record: Decodable {
+            let turnID: Int
+            let runID: UUID?
+            let startedAt: Date
+            let outcome: AIAgentTurnRecord.Outcome?
+        }
+        struct Message: Decodable {
+            struct Part: Decodable {
+                struct Call: Decodable {
+                    let id: String
+                }
+                struct Result: Decodable {
+                    let toolCallId: String
+                    let isError: Bool
+                    let truncated: Bool?
+
+                    private enum CodingKeys: CodingKey {
+                        case toolCallId, isError, truncated, content
+                    }
+
+                    init(from decoder: Decoder) throws {
+                        let fields = try decoder.container(keyedBy: CodingKeys.self)
+                        toolCallId = try fields.decode(String.self, forKey: .toolCallId)
+                        isError = try fields.decode(Bool.self, forKey: .isError)
+                        if let flag = try fields.decodeIfPresent(Bool.self, forKey: .truncated) {
+                            truncated = flag
+                        } else {
+                            // Older snapshots only contain the executor's inline budget warning.
+                            let text = try? fields.decode(String.self, forKey: .content)
+                            truncated = text?.contains("\n\n…[truncated: ") == true
+                                && text?.contains("-byte tool output budget. Narrow the request") == true ? true : nil
+                        }
+                    }
+                }
+                let type: String
+                let toolCall: Call?
+                let toolResult: Result?
+            }
+            let turnID: Int?
+            let content: [Part]
+        }
+        let turnRecords: [Record]
+        let messages: [Message]
+    }
+
+    /// Runtime events win. Saved messages retain batch order, not concurrent completion order.
+    static func merged(runtime: [Turn], sessions: URL) -> [Turn] {
+        var runtime = runtime
+        let room = turnLimit - runtime.count
+        let incomplete = runtime.indices.filter { index in
+            runtime[index].events.contains {
+                $0.kind == .returned && $0.isError == nil
+            }
+        }
+        guard room > 0 || !incomplete.isEmpty else {
+            return runtime
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var seen = Set(runtime.compactMap(\.runID))
+        var saved: [(date: Date, turn: Turn)] = []
+        let files = (try? FileManager.default.contentsOfDirectory(at: sessions, includingPropertiesForKeys: nil)) ?? []
+        for file in files.sorted(by: {
+            $0.path < $1.path
+        }) where file.pathExtension == "json" {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+                  let history = try? decoder.decode(History.self, from: data) else {
+                continue
+            }
+            let messages = Dictionary(grouping: history.messages, by: \.turnID)
+            for record in history.turnRecords.reversed() {
+                if let id = record.runID, let index = incomplete.first(where: {
+                    runtime[$0].runID == id
+                }) {
+                    fillMissingReceipts(in: &runtime[index], from: messages[record.turnID] ?? [])
+                }
+                guard room > 0 else {
+                    continue
+                }
+                if saved.count == room, let oldest = saved.first, record.startedAt < oldest.date {
+                    continue
+                }
+                if let id = record.runID, seen.contains(id) {
+                    continue
+                }
+                guard let group = messages[record.turnID],
+                      let turn = recovered(record, messages: group) else {
+                    continue
+                }
+                if let id = record.runID {
+                    seen.insert(id)
+                }
+                let index = saved.firstIndex {
+                    $0.date >= record.startedAt
+                } ?? saved.endIndex
+                saved.insert((record.startedAt, turn), at: index)
+                if saved.count > room {
+                    saved.removeFirst()
+                }
+            }
+        }
+        return saved.map(\.turn) + runtime
+    }
+
+    /// 只按同一轮中的调用 ID 补充状态，保留并发工具实际完成的顺序。
+    private static func fillMissingReceipts(in turn: inout Turn, from messages: [History.Message]) {
+        for message in messages {
+            for part in message.content {
+                guard let result = part.toolResult else {
+                    continue
+                }
+                let id = safeCallID(result.toolCallId)
+                guard let index = turn.events.firstIndex(where: {
+                    $0.kind == .returned && $0.callID == id && $0.isError == nil
+                }) else {
+                    continue
+                }
+                turn.events[index].isError = result.isError
+                turn.events[index].truncated = result.truncated
+            }
+        }
+    }
+
+    private static func recovered(_ record: History.Record, messages: [History.Message]) -> Turn? {
+        var turn = Turn(turn: record.turnID, runID: record.runID)
+        var batch = 0
+        for message in messages {
+            if message.content.contains(where: {
+                $0.type == "toolUse"
+            }) {
+                batch += 1
+            }
+            for part in message.content {
+                if part.type == "toolUse", let call = part.toolCall {
+                    turn.events.append(Event(kind: .started, callID: safeCallID(call.id), batch: batch))
+                } else if part.type == "toolResult", let result = part.toolResult {
+                    guard batch > 0 else {
+                        return nil
+                    }
+                    turn.events.append(Event(kind: .returned, callID: safeCallID(result.toolCallId),
+                                             batch: batch, isError: result.isError, truncated: result.truncated))
+                }
+                if turn.events.count > eventLimit {
+                    return nil
+                }
+            }
+        }
+        guard !turn.events.isEmpty else {
+            return nil
+        }
+        switch record.outcome {
+        case .answered: turn.termination = .answered
+        case .empty: turn.termination = .empty
+        case .cancelled: turn.termination = .cancelled
+        case .failed: turn.termination = .failed
+        case .interrupted: turn.termination = .interrupted
+        case nil: break
+        }
+        return turn
+    }
+
     // Keep ordinary opaque IDs comparable with the other logs. Alias irregular IDs, whose
     // characters or length may carry unrelated data. The per-process key also scopes the aliases.
     private static let aliasKey = SymmetricKey(size: .bits256)
@@ -108,191 +278,5 @@ enum AppAgentToolReplay {
         return "~" + digest.prefix(16).map {
             String(format: "%02x", $0)
         }.joined()
-    }
-
-    static func html(for turns: [Turn]) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let json = String(decoding: try encoder.encode(turns), as: UTF8.self)
-            .replacingOccurrences(of: "<", with: #"\u003c"#)
-        return """
-        <!doctype html>
-        <html lang="zh-CN">
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-        <title>AppAgent 工具事件回放</title>
-        <style>
-        :root {
-            color-scheme: light dark;
-            font: 16px/1.55 system-ui;
-        }
-        body {
-            max-width: 54rem;
-            margin: 2rem auto;
-            padding: 0 1rem;
-        }
-        h1 {
-            font-size: 1.65rem;
-            margin-bottom: .4rem;
-        }
-        h2 {
-            font-size: 1.1rem;
-            margin-bottom: .35rem;
-        }
-        p {
-            margin: .4rem 0 1rem;
-        }
-        select, button, input {
-            font: inherit;
-        }
-        select, button {
-            padding: .35rem .6rem;
-        }
-        .controls {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: .5rem;
-            margin: .8rem 0;
-        }
-        #position {
-            font-variant-numeric: tabular-nums;
-            min-width: 5ch;
-        }
-        #progress {
-            flex: 1 1 9rem;
-        }
-        .orders {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 1rem;
-        }
-        section {
-            border-top: 1px solid GrayText;
-        }
-        .sequence {
-            overflow-wrap: anywhere;
-        }
-        code {
-            font-size: .95rem;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        th, td {
-            padding: .3rem .5rem;
-            text-align: left;
-            vertical-align: top;
-            border-bottom: 1px solid GrayText;
-        }
-        td {
-            overflow-wrap: anywhere;
-        }
-        [hidden] {
-            display: none !important;
-        }
-        </style>
-        </head>
-        <body>
-        <h1>AppAgent 工具事件回放</h1>
-        <p>按运行时记录逐步查看发起和返回。回放只显示记录，不执行工具。</p>
-        <p id="empty" hidden>本次导出没有可回放的工具事件。</p>
-        <main id="replay" hidden>
-        <label for="turn">轮次记录</label>
-        <select id="turn"></select>
-        <p id="source"></p>
-        <div class="controls">
-          <button type="button" id="previous">上一步</button>
-          <button type="button" id="next">下一步</button>
-          <input id="progress" type="range" min="0" value="0" aria-label="回放进度">
-          <output id="position" for="progress"></output>
-        </div>
-        <p id="termination" role="status"></p>
-        <div class="orders">
-          <section><h2>发起顺序</h2><p class="sequence"><code id="started"></code></p></section>
-          <section><h2>返回顺序</h2><p class="sequence"><code id="returned"></code></p></section>
-        </div>
-        <table>
-          <thead><tr><th scope="col">顺序</th><th scope="col">事件</th><th scope="col">调用 ID</th></tr></thead>
-          <tbody id="events"></tbody>
-        </table>
-        </main>
-        <script type="application/json" id="tool-replay-data">\(json)</script>
-        <script>
-        "use strict";
-        const byID = id => document.getElementById(id);
-        const turns = JSON.parse(byID("tool-replay-data").textContent);
-        const turnSelect = byID("turn");
-        const progress = byID("progress");
-        const previous = byID("previous");
-        const next = byID("next");
-        const terminationLabels = {
-          answered: "已回答", empty: "空回复", cancelled: "已取消",
-          failed: "失败", noTerminalEvent: "缺少终止事件，已兜底"
-        };
-        function row(values) {
-          const tr = document.createElement("tr");
-          for (const value of values) {
-            const cell = tr.insertCell();
-            cell.textContent = value;
-          }
-          return tr;
-        }
-        function render() {
-          const turn = turns[Number(turnSelect.value)];
-          const step = Number(progress.value);
-          const visibleEvents = turn.events.slice(0, step);
-          const reachedEnd = step > turn.events.length && turn.termination;
-          const rows = visibleEvents.map((event, index) =>
-            row([index + 1, (event.kind === "started" ? "发起" : event.isError ? "返回失败" : "返回") + (event.truncated ? " · 已截断" : ""), event.callID]));
-          if (reachedEnd) rows.push(row([rows.length + 1, "终止 · " + terminationLabels[turn.termination], ""]));
-          byID("events").replaceChildren(...rows);
-          for (const kind of ["started", "returned"]) {
-            byID(kind).textContent = visibleEvents.filter(event => event.kind === kind)
-              .map(event => event.callID).join(" → ") || "—";
-          }
-          byID("termination").textContent = reachedEnd
-            ? "终止原因：" + terminationLabels[turn.termination]
-            : step === Number(progress.max) && !turn.termination ? "导出时尚无终止记录" : "终止原因尚未播放";
-          byID("position").textContent = step + " / " + progress.max;
-          previous.disabled = step === 0;
-          next.disabled = step === Number(progress.max);
-        }
-        function selectTurn() {
-          const turn = turns[Number(turnSelect.value)];
-          const starts = turn.events.filter(event => event.kind === "started").length;
-          const errors = turn.events.filter(event => event.isError).length;
-          const truncated = turn.events.filter(event => event.truncated).length;
-          byID("source").textContent = starts + " 次调用 · " + errors + " 条失败回执 · " + truncated + " 条截断记录。";
-          progress.max = turn.events.length + (turn.termination ? 1 : 0);
-          progress.value = 0;
-          render();
-        }
-        if (turns.length === 0) {
-          byID("empty").hidden = false;
-        } else {
-          turns.forEach((turn, index) => {
-            turnSelect.add(new Option("记录 " + (index + 1) + " · 第 " + turn.turn + " 轮", index));
-          });
-          byID("replay").hidden = false;
-          turnSelect.onchange = selectTurn;
-          progress.oninput = render;
-          previous.onclick = () => {
-              progress.stepDown();
-              render();
-          };
-          next.onclick = () => {
-              progress.stepUp();
-              render();
-          };
-          selectTurn();
-        }
-        </script>
-        </body>
-        </html>
-        """
     }
 }

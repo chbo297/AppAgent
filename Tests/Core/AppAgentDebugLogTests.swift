@@ -389,7 +389,9 @@ final class AppAgentDebugLogTests: XCTestCase {
         defer {
             try? FileManager.default.removeItem(at: bundle.url)
         }
-        XCTAssertTrue(bundle.manifest.contains("tool-replay.html — 可离线回放的工具轮次 2 条"))
+        XCTAssertTrue(bundle.manifest.contains {
+            $0.hasPrefix("工具回放来源 — 进程实录 2 轮")
+        })
         let unzip = Process()
         let pipe = Pipe()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -399,8 +401,64 @@ final class AppAgentDebugLogTests: XCTestCase {
         let extracted = pipe.fileHandleForReading.readDataToEndOfFile()
         unzip.waitUntilExit()
         XCTAssertEqual(unzip.terminationStatus, 0)
-        XCTAssertEqual(String(decoding: extracted, as: UTF8.self), html)
+        // The export may also include unrelated saved sessions on the test machine.
+        let page = String(decoding: extracted, as: UTF8.self)
+        let data = try XCTUnwrap(page.components(separatedBy: delimiter).last?.components(separatedBy: "</script>").first)
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(data.utf8)) as? [NSDictionary])
+        XCTAssertEqual(Array(exported.suffix(2)), turns as [NSDictionary])
         #endif
+    }
+
+    func testReplayUsesPersistedBatchesUnlessRuntimeHasTheSameRun() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let id = UUID()
+        let now = Date()
+        let calls: [AIAgentMessage.Content] = ["a", "b"].map {
+            .toolUse(.init(id: $0, name: "private-name", arguments: [:]))
+        }
+        let clipped = LLMExecutor.clampToolOutput("private-result", maxBytes: 7, toolName: "test")
+        let results: [AIAgentMessage.Content] = ["a", "b"].map {
+            .toolResult(.init(toolCallId: $0, content: $0 == "b" ? clipped : "private-result", isError: $0 == "b"))
+        }
+        let snapshot = SessionSnapshot(
+            id: "private-session", title: "", createdAt: now, updatedAt: now,
+            messages: [
+                .init(role: .assistant, content: calls, turnID: 1),
+                .init(role: .user, content: results, turnID: 1),
+                .init(role: .assistant, content: [calls[0]], turnID: 1)
+            ],
+            turnRecords: [.init(turnID: 1, startedAt: now, outcome: .interrupted, runID: id)]
+        )
+        try encoder.encode(snapshot).write(to: directory.appendingPathComponent("session.json"))
+        try Data("{".utf8).write(to: directory.appendingPathComponent("broken.json"))
+        let history = AppAgentToolReplay.merged(runtime: [], sessions: directory)
+        XCTAssertEqual(history.count, 1)
+        let turn = try XCTUnwrap(history.first)
+        XCTAssertEqual(turn.events.compactMap(\.batch), [1, 1, 1, 1, 2])
+        XCTAssertEqual(turn.events.compactMap(\.isError), [false, true])
+        XCTAssertEqual(turn.termination, .interrupted)
+        let html = try AppAgentToolReplay.html(for: history)
+        XCTAssertFalse(html.contains("private-"))
+        XCTAssertFalse(html.contains(id.uuidString))
+
+        var runtime = AppAgentToolReplay.Buffer()
+        runtime.begin(turn: 1, runID: id)
+        runtime.record(.started, callID: "b", runID: id)
+        let merged = AppAgentToolReplay.merged(runtime: runtime.snapshot, sessions: directory)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged.first?.events.map(\.callID), ["b"])
+        XCTAssertNil(merged.first?.events.first?.batch)
+        runtime.record(.returned, callID: "b", runID: id)
+        let enriched = AppAgentToolReplay.merged(runtime: runtime.snapshot, sessions: directory)
+        XCTAssertEqual(enriched.first?.events.map(\.callID), ["b", "b"])
+        XCTAssertEqual(enriched.first?.events.last?.isError, true)
+        XCTAssertEqual(enriched.first?.events.last?.truncated, true)
     }
 
     func testToolReplayDiscardsIncompleteCaptureWhenLoggingIsDisabled() {
