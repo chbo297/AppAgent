@@ -22,6 +22,7 @@ public struct ChatMessage {
     public let role: Role
     public var text: String
     public var status: Status
+    var failure: ChatFailure?
     public let timestamp: Date
     /// 这条气泡属于哪一轮提问（`AIAgentMessage.turnID`）。
     ///
@@ -85,6 +86,7 @@ public struct ChatMessage {
             && reminderIDs == other.reminderIDs
             && workspaceRunID == other.workspaceRunID
             && status == other.status
+            && failure == other.failure
             && text == other.text
             && turnID == other.turnID
             && isActivityExpanded == other.isActivityExpanded

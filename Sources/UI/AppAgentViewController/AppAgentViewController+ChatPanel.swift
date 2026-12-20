@@ -75,6 +75,9 @@ extension AppAgentViewController {
             }
             return action.isAvailable(in: session)
         }
+        chatPanelView.listView.onFailureAction = { [weak self] message in
+            self?.performFailureAction(in: message)
+        }
         chatPanelView.listView.onChatAction = { [weak self] message in
             self?.performChatAction(in: message)
         }
@@ -91,6 +94,34 @@ extension AppAgentViewController {
         // 只有把「用户点开了哪一轮」记在这边才不会被重建擦掉。
         chatPanelView.listView.onActivityToggled = { [weak self] message in
             self?.handleActivityToggled(message)
+        }
+    }
+
+    private func performFailureAction(in message: ChatMessage) {
+        guard let action = message.failure?.action, presentedViewController == nil,
+              chatMessages.contains(where: {
+                  $0.id == message.id
+              }) else {
+            return
+        }
+        switch action {
+        case .configure:
+            if uiDelegate?.appAgentRequestModelSetup() != true {
+                presentSettings()
+            }
+        case .edit, .switchModel:
+            presentSettings()
+        case .retry:
+            guard let session = currentSession, !session.isRunning, !session.isHistoryReadOnly,
+                  let turnID = message.turnID, session.currentTurnID == turnID,
+                  chatMessages.last?.id == message.id,
+                  let question = chatMessages.last(where: {
+                      $0.turnID == turnID && $0.role == .user
+                  })
+            else {
+                return
+            }
+            sendMessage(text: question.text, attachments: question.attachments, preservingDraft: true)
         }
     }
 

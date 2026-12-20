@@ -57,7 +57,6 @@ public enum ChatMessageAssembler {
             let record = turnRecords[turn.key]
             // 「还在跑」= 这一轮有记录且还没写终局。没有记录的历史轮次一律算已结束。
             let isStreamingTurn = record.map { !$0.isFinished } ?? false
-            let turnError = record?.failureMessage.map { "Error: \($0)" }
 
             if let userText = turn.userText {
                 out.append(ChatMessage(
@@ -80,9 +79,15 @@ public enum ChatMessageAssembler {
                 text = turn.lastInterimText
             }
 
-            // 失败信息接在已经吐出来的正文后面，不覆盖：半截答案本身也是线索。
-            if let turnError = turnError, !turnError.isEmpty {
-                text = text.isEmpty ? turnError : text + "\n\n" + turnError
+            // 只允许重试最后一条尚未产生任何回答或工具调用的首轮请求。
+            let turnError = record?.failure.map { failure in
+                let canRetry = turns.last?.key == turn.key && turn.userText != nil
+                    && record?.failedStage == .requesting && (record?.roundCount ?? 1) <= 1
+                    && text.isEmpty && turn.activityContents.isEmpty && turn.assistantRoundCount == 0
+                return ChatFailure(failure, answer: text, canRetry: canRetry)
+            }
+            if let turnError {
+                text = text.isEmpty ? turnError.message : text + "\n\n" + turnError.message
             }
 
             let timeline = timeline(for: turn, record: record)
@@ -154,6 +159,7 @@ public enum ChatMessageAssembler {
                 suppressResolvedActivity: suppressResolved,
                 attachments: turn.assistantImages
             )
+            reply.failure = turnError
             reply.chatAction = action
             reply.files = turn.files
             reply.reminderIDs = record?.reminderIDs ?? []
@@ -214,7 +220,7 @@ public enum ChatMessageAssembler {
         case .interrupted:
             return "（上次运行被中断，未完成。可以重新提问。）"
         case .failed:
-            // 失败文案由 `failureMessage` 接在正文后面，这里不再重复。
+            // 失败文案由 `ChatFailure` 单独显示，这里不再重复。
             return nil
         case nil:
             // 没有记录的历史轮次：只有连过程区都空的时候才补一句。

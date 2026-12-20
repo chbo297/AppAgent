@@ -510,7 +510,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.stage, .requesting)
         XCTAssertEqual(timeline.failedStage, .requesting)
         XCTAssertEqual(timeline.errorText, "No provider configured")
-        XCTAssertTrue(timeline.headerTitle().hasPrefix("执行失败 · "), timeline.headerTitle())
+        XCTAssertTrue(timeline.headerTitle().isEmpty, timeline.headerTitle())
         XCTAssertFalse(timeline.headerTitle().contains("耗时"))
         XCTAssertFalse(timeline.headerTitle().contains("轮"))
 
@@ -620,7 +620,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         timeline.markFailed(stage: .requesting, message: "请求失败\nHTTP 503\n请稍后再试")
         view.configure(with: timeline, expanded: false)
         XCTAssertFalse(strip.isHidden)
-        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: timeline.headerTitle()))
+        XCTAssertTrue(timeline.headerTitle().isEmpty)
         XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "请求"))
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "请求失败"))
         var toggled = false
@@ -631,9 +631,13 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         let failedCell = try XCTUnwrap(root.arrangedSubviews.compactMap { $0 as? UIControl }.first {
             $0.accessibilityIdentifier == "appagent.runStage.requesting"
         })
+        XCTAssertFalse(failedCell.isEnabled, "无明细时不提供空的展开入口")
+        timeline.appendNotice("等待连接", index: 0)
+        view.configure(with: timeline, expanded: false)
         XCTAssertTrue(failedCell.isEnabled)
-        strip.frame = CGRect(x: 0, y: 0, width: 330, height: 18)
-        strip.layoutIfNeeded()
+        view.frame = CGRect(x: 0, y: 0, width: 358, height: 18)
+        view.layoutIfNeeded()
+        XCTAssertEqual(strip.bounds.height, 18, accuracy: 0.5)
         XCTAssertGreaterThan(failedCell.bounds.width, 14)
         XCTAssertGreaterThan(failedCell.bounds.height, 0)
         let center = failedCell.convert(
@@ -646,8 +650,37 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         toggled = false
         let header = try XCTUnwrap(view.subviews.compactMap { $0 as? UIStackView }.first?
             .arrangedSubviews.compactMap { $0 as? UIControl }.first)
-        try invokeRegisteredAction(header)
-        XCTAssertTrue(toggled, "过程摘要仍可展开")
+        XCTAssertTrue(header.isHidden, "失败时不重复展示标题")
+        view.configure(with: timeline, expanded: true)
+        XCTAssertFalse(strip.isHidden)
+    }
+
+    func testFailureActionIsAdjacentAndClearedOnReuse() throws {
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        var message = ChatMessage(role: .assistant, text: "请先配置大模型接口。", status: .error)
+        message.failure = ChatFailure(.missingProvider, chinese: true)
+        cell.configure(with: message)
+        let row = try XCTUnwrap(Self.descendant(ChatFailureRow.self, in: cell))
+        for width: CGFloat in [430, 320, 230] {
+            cell.frame = CGRect(x: 0, y: 0, width: width, height: 115)
+            cell.layoutIfNeeded()
+            XCTAssertEqual(row.button.frame.minX - row.label.frame.maxX, 6, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(row.button.bounds.height, 44)
+            XCTAssertLessThanOrEqual(row.button.frame.maxX, width - 14)
+            XCTAssertGreaterThanOrEqual(row.label.bounds.height + 1, row.label.sizeThatFits(
+                CGSize(width: row.label.bounds.width, height: 200)).height)
+        }
+        var count = 0
+        cell.onFailureAction = {
+            count += 1
+        }
+        row.button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(count, 1)
+        cell.prepareForReuse()
+        cell.configure(with: ChatMessage(role: .assistant, text: "完成"))
+        XCTAssertTrue(row.isHidden)
+        row.button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(count, 1)
     }
 
     func testRecoveredToolFailureKeepsDiagnosticStageAndFullError() {

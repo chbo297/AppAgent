@@ -324,7 +324,8 @@ final class TurnJournal: @unchecked Sendable {
                 outcome: isCancelled
                     ? .cancelled
                     : .failed(stage: stage, message: error.localizedDescription),
-                runID: runID
+                runID: runID,
+                failureReason: isCancelled ? nil : ErrorClassifier.classify(error).reason
             )
             persist(session, true)
         }

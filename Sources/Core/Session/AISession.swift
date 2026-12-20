@@ -740,7 +740,8 @@ public final class AISession: @unchecked Sendable {
     }
 
     /// 关一轮：写入终局。**一轮只能通过这里结束**，重复调用只有第一次生效。
-    func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil, runID: UUID? = nil) {
+    func closeTurnRecord(turnID: Int, outcome: AIAgentTurnRecord.Outcome, stage: AIAgentRunStage? = nil,
+                         runID: UUID? = nil, failureReason: FailoverReason? = nil) {
         workspaceLock.lock()
         var published = false
         var restoredDraft = false
@@ -768,6 +769,7 @@ public final class AISession: @unchecked Sendable {
                 workspaceDraft = nil
             }
             record.outcome = published ? .answered : outcome
+            record.failureReason = failureReason?.rawValue
             record.endedAt = Date()
             if let stage = stage { record.stage = stage }
             $0[turnID] = record

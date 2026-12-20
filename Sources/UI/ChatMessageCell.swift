@@ -30,6 +30,8 @@ public final class ChatMessageCell: UITableViewCell {
     private let fileCards = UIStackView()
     var onOpenReminder: ((UUID) -> Void)?
     var onChatAction: (() -> Void)?
+    var onFailureAction: (() -> Void)?
+    private var failureRow: ChatFailureRow?
     private var shownAction: ChatAction?
     private(set) var actionButton: UIButton?
     private var shownReminders: [UUID] = []
@@ -199,6 +201,7 @@ public final class ChatMessageCell: UITableViewCell {
         renderedTextInput = nil
         onBrowseWorkspace = nil
         onChatAction = nil
+        onFailureAction = nil
         onOpenReminder = nil
         onToggleActivity = nil
         onActivityDetailPositionChanged = nil
@@ -220,6 +223,9 @@ public final class ChatMessageCell: UITableViewCell {
         markdownCache: AppAgentMarkdown.Cache?
     ) {
         let hasReplyAction = message.offersWorkspace || message.chatAction != nil || !message.reminderIDs.isEmpty
+        // 同行按钮已提供 44pt 的点击高度，不再额外垫高阶段栏与提示的距离。
+        let compactFailure = message.failure?.action != nil && message.failure?.answer.isEmpty == true
+        rootStack.setCustomSpacing(compactFailure ? 0 : UIStackView.spacingUseDefault, after: activityView)
         rootStack.setCustomSpacing(hasReplyAction ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
         let baseFont = UIFont.systemFont(ofSize: 15)
         if displayedMessageID != message.id {
@@ -264,7 +270,7 @@ public final class ChatMessageCell: UITableViewCell {
         }
         appliedRole = message.role
 
-        if message.status == .error {
+        if message.status == .error && message.failure == nil {
             if message.role == .user {
                 bubbleView.backgroundColor = AppAgentAppearance.errorBackground
             }
@@ -356,7 +362,21 @@ public final class ChatMessageCell: UITableViewCell {
             && message.text.isEmpty
             && !activityView.isHidden
         let hasMedia = shownAction != nil || !message.attachments.isEmpty || !shownFiles.isEmpty || !shownReminders.isEmpty
+        if let failure = message.failure {
+            if failureRow == nil {
+                let row = ChatFailureRow()
+                row.button.addAction(UIAction { [weak self] _ in
+                    self?.onFailureAction?()
+                }, for: .touchUpInside)
+                let index = rootStack.arrangedSubviews.firstIndex(of: bubbleRow)!
+                rootStack.insertArrangedSubview(row, at: index + 1)
+                failureRow = row
+            }
+            failureRow?.configure(failure)
+        }
+        failureRow?.isHidden = message.failure == nil
         bubbleRow.isHidden = hideEmptyStreamingBubble || (hasMedia && message.text.isEmpty)
+            || message.failure?.answer.isEmpty == true
     }
 
     private func makeActionButton(_ actionContent: ChatActionContent) -> UIButton {
@@ -413,7 +433,7 @@ public final class ChatMessageCell: UITableViewCell {
     private func applyText(
         _ message: ChatMessage, baseFont: UIFont, color: UIColor, markdownCache: AppAgentMarkdown.Cache?
     ) {
-        let source = message.text.isEmpty ? "..." : message.text
+        let source = message.failure?.answer ?? (message.text.isEmpty ? "..." : message.text)
         let input = TextRenderInput(
             source: source, role: message.role, font: baseFont, color: color,
             linkColor: messageTextView.tintColor ?? AppAgentAppearance.primaryText

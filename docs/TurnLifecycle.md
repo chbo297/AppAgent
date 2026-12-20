@@ -20,13 +20,13 @@ outcome = .answered | .empty | .failed(stage:message:) | .cancelled | .interrupt
 - **临时过程内容同样归 Session**：`TurnJournal` 在发事件前写 reasoning/工具内容到 `SessionUIState.runActivities`，按 runID/turnID 拦旧来源；UI 只读并组装。新 run 保留旧轮内容，重试只删当前尝试；notice 已在 turnRecord 保存，不再额外复制。临时内容不替代阶段/终局、不跨进程持久化。
 - **事件流只用于观察，取消订阅后 Session 继续执行**。显式停止和同会话的新请求由执行器处理：取消和异步准备之后都核对 runID；准备前被替换也明确返回取消，不能交给无结果兜底误报内部失败。并发上限的检查与同步启动由 `AISessionManager.startRunIfAdmitted` 在同一临界区完成。
 - **不许再开第二条状态通路**。UI 侧曾经另从 `uiState.isStreaming / lastError / runStage` 读一份，这套双源正是三个真机 bug 的共同成因：loading 与过程区显示到**上一条**回复上面、指示条走到「完成」而下面的「思考中…」一直转圈、失败了界面上完全没有反馈。现在 `ChatMessageAssembler.assemble(_:turnRecords:streamingText:expandedTurnIDs:collapsedTurnIDs:)` 只吃记录；`streamingText` 是唯一例外（它是还没落盘的**内容**，不是状态）。
-- **每个终局都要有可见的说法**：`ChatMessageAssembler.placeholder(for:hasActivity:)` 把 `.empty` 渲染成「（本轮没有返回任何内容）」、`.cancelled` 成「（已停止）」、`.interrupted` 成「（上次运行被中断…）」；`.failed` 把 `failureMessage` 以 `Error: …` 接在已有正文**后面**（半截答案本身也是线索，不覆盖）。最终流错误由 executor 保存当前尝试已收到的正文，不能把重试/模型回退期间的失败尝试正文或未执行的工具调用塞进下一次请求。
+- **每个终局都要有可见的说法**：`ChatMessageAssembler.placeholder(for:hasActivity:)` 把 `.empty` 渲染成「（本轮没有返回任何内容）」、`.cancelled` 成「（已停止）」、`.interrupted` 成「（上次运行被中断…）」；`.failed` 保留已有正文，由 Core 归类失败原因，UI 显示本地化提示和可用操作。原始诊断保留在轮次记录中。最终流错误由 executor 保存当前尝试已收到的正文，不能把重试/模型回退期间的失败尝试正文或未执行的工具调用塞进下一次请求。
 - **重启不自动重放**：`AISessionManager` 恢复后调 `session.markUnfinishedTurnsAsInterrupted()`，把上次没跑完的轮次标成 `.interrupted`，由用户决定要不要重问。在飞的 SSE 不可续、工具也不幂等，自动接着跑比中断更危险。
 - **记录 → 时间线的映射只写一遍**：`ChatMessageAssembler.apply(_:to:)`。重建（`assemble`）和流式中（VC 的 `applyActivity`）都调它，两条路径因此不可能各说各话。它也负责「有终局但 stage 没到 `.finished`（失败/取消/中断）时照样 `finish()`」——不然折叠行会一直转圈。重建必须先应用失败记录再收尾，不能提前 `finish()` 把最远阶段点亮到完成；后续请求失败仍根据已有工具结果保留走过的工具阶段。
 - **没有记录的轮次按「已结束、无阶段信息」渲染**：样例对话可能没有轮次记录。
 - **损坏的轮次只读恢复**。若个别记录无法解码，保留其余轮次并以只读方式浏览历史，原文件留待支持该格式的版本读取。
 - **阶段不是单调的**：一轮里多次工具往返会在 `.streaming` ↔ `.tooling` 之间来回，所以 UI 侧 `AppAgentActivityTimeline` 另记一个 `furthestStage`（只增不减）来点亮「已走过」的格子，否则指示条会来回闪。
-- **失败停在出错那一步**：`outcome = .failed(stage:)` 不推进到 `.finished`，UI 只把对应阶段格标成红色警告，不再追加尾部警告。失败阶段格（`AppAgentRunStageStripView.onErrorTapped`）和过程摘要仍可展开过程；终局错误正文只在最终结果区显示，避免与过程区重复。「卡住时停在哪一步」是排查里最有用的一条信息，日志与诊断包也带上它。
+- **失败停在出错那一步**：`outcome = .failed(stage:)` 不推进到 `.finished`，UI 只把对应阶段格标成红色警告，不再追加尾部警告。有过程明细时可点失败阶段格展开。失败原因只在最终结果区显示。「卡住时停在哪一步」是排查里最有用的一条信息，日志与诊断包也带上它。
 - **本地报错演示**：👻 响应区域调试面板的「报错演示」自动播放 10 轮，覆盖准备与请求失败、输出中断、工具失败、工具协议异常，以及并发工具逆序返回和收到部分结果后自动取消。后两个场景都先发起 A 再发起 B，等 B 的真实回执进入过程区才允许 A 继续或停止本轮。逆序轮按 A、B 提交历史，取消轮保留 B 的实时回执且不提交未齐的工具批次。演示复用真实执行器与聊天界面，通过隔离的假模型、假工具和内存会话运行，支持停止、重播和关闭。
 - **每轮恰好一个终止事件**（`.completed` 或 `.error`），这是硬契约：漏发就是真机上「回复一直是 …」（UI 靠终止事件收尾），重复发会让一轮被收两次。所以所有终止出口都收敛到 `TurnJournal` 的三个方法（`answered` / `failed` / `finalizeIfNeeded`），由它内部的 `claimTerminal()` 去重；`run` 的 `defer` 里调 `finalizeIfNeeded()` 兜最后一道底——补 `AIAgentError.runEndedWithoutResult`、清 streaming、**关掉 turnRecord**、记一条 `AppAgentDebugLog` failure。**别绕过 journal 自己 yield 终止事件。**
 - 每个 assistant 回复都保留过程时间线数据，用于状态合并与历史重建；入口显隐统一由 `AppAgentActivityTimeline.shouldDisplayActivity` 决定。已结束、无 item 且无失败信息的纯结果回复隐藏过程区；运行中或有思考/工具/失败信息时保留。请求尚未发出便失败的轮次仍保留入口和失败阶段，不能只按 items 是否为空判断，也不能为了隐藏入口丢弃时间线数据。

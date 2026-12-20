@@ -48,6 +48,7 @@ final class ChatMessageHeightCache {
         let role: ChatMessage.Role
         let status: ChatMessage.Status
         let text: String
+        let failure: ChatFailure?
         let offersWorkspace: Bool
         let isActivityExpanded: Bool
         /// 决定整个过程区显隐（高度差可达上百 pt），必须进判等。
@@ -64,6 +65,7 @@ final class ChatMessageHeightCache {
             role = message.role
             status = message.status
             text = message.text
+            failure = message.failure
             isActivityExpanded = message.isActivityExpanded
             suppressResolvedActivity = message.suppressResolvedActivity
             activity = message.activity

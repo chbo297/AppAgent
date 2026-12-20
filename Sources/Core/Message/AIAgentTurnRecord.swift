@@ -60,6 +60,8 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     /// 走到过的最后一个阶段。失败时停在出错那一步，不推进到 `.finished`。
     public var stage: AIAgentRunStage
     public var outcome: Outcome?
+    /// 可选的错误分类码。保留原始值以兼容旧会话和将来新增的分类。
+    var failureReason: String?
     /// 这一轮实际用的模型（`"providerName/modelId"`；运行期回退后是回退到的那个）。
     public var modelRef: String?
     /// 已进入的模型执行循环数（包括重试 / 模型回退），不是工具调用个数。

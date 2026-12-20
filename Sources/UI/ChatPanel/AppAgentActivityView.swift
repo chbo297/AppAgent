@@ -131,13 +131,15 @@ final class AppAgentActivityView: UIView {
         root.spacing = 4
         root.translatesAutoresizingMaskIntoConstraints = false
         addSubview(root)
+        let headerHeight = headerControl.heightAnchor.constraint(equalToConstant: 28)
+        headerHeight.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: topAnchor),
             root.bottomAnchor.constraint(equalTo: bottomAnchor),
             root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            headerControl.heightAnchor.constraint(equalToConstant: 28),
+            headerHeight,
             chevronLabel.leadingAnchor.constraint(equalTo: headerControl.leadingAnchor),
             chevronLabel.widthAnchor.constraint(equalToConstant: 20),
             chevronLabel.centerYAnchor.constraint(equalTo: headerControl.centerYAnchor),
@@ -229,12 +231,14 @@ final class AppAgentActivityView: UIView {
             stage: timeline.stage,
             furthest: timeline.furthestStage,
             failedStage: timeline.displayedFailedStage,
-            isRunning: timeline.isRunning
+            isRunning: timeline.isRunning,
+            hasDetails: !timeline.items.isEmpty,
+            expanded: expanded
         )
         stageStrip.isHidden = !timeline.showsStageStrip
 
         chevronLabel.text = expanded ? "▾" : "▸"
-        // 产品要求去掉「处理过程」标题：正常完成轮只留放大的三角，失败/工具失败仍给状态文案。
+        headerControl.isHidden = timeline.failedStage != nil
         let title = timeline.headerTitle()
         updateTitle(title)
         waitingTimeline = timeline.isRunning && timeline.stage == .requesting ? timeline : nil
@@ -245,10 +249,7 @@ final class AppAgentActivityView: UIView {
         headerControl.accessibilityHint = expanded ? "收起过程输出" : "展开过程输出"
         if timeline.isRunning { spinner.startAnimating() } else { spinner.stopAnimating() }
 
-        // 终局错误已经拼接到最终 assistant 正文中。过程区只保留失败阶段和标题，
-        // 不再重复渲染同一段错误正文；工具条目自身的失败明细仍属于真实过程。
-
-        // 收起 = 只剩标题行（标题已经在说「思考中…」/「处理过程」），明细一概不渲染。
+        // 失败时从阶段栏开合实际过程，避免再占一行标题。
         // 没有明细的已完成纯文本回复由 cell 隐藏整个过程区，不会走到这里。
         bodyStack.isHidden = !expanded || timeline.items.isEmpty
         emptyDetailLabel.isHidden =

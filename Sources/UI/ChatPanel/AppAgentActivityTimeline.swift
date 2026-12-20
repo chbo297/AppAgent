@@ -414,8 +414,9 @@ public struct AppAgentActivityTimeline: Equatable {
         // 终局标题：失败/异常给状态文案；正常完成轮给「处理过程」。
         // 是否展示这个入口由上层（`ChatMessage.suppressResolvedActivity` + 设置开关）决定，
         // 这里只负责在需要展示时给出标题文案。不展示耗时和轮数。
-        if let failedStage = failedStage {
-            return "执行失败 · \(AppAgentRunStageStripView.title(for: failedStage))"
+        // 失败阶段只在指示条标记，下面直接展示原因和操作。
+        if failedStage != nil {
+            return ""
         }
         if failedToolCount > 0 { return "\(failedToolCount) 次工具失败" }
         return "处理过程"

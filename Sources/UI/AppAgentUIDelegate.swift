@@ -216,6 +216,9 @@ public struct AppAgentUIState: Equatable, Sendable {
 /// 工作区页面与宿主插槽视图之间的协议是另一套，见 `AppAgentWorkspaceHost`。
 @MainActor
 public protocol AppAgentUIDelegate: AnyObject {
+    /// 用户点击缺少模型时的配置入口。宿主返回 true 表示已接管，否则打开内置模型设置。
+    func appAgentRequestModelSetup() -> Bool
+
     func appAgentOpenReminder(_ id: UUID)
 
     /// 系统查询浮层支持的方向时调用。返回非空方向集合；返回 nil 沿用 UIKit 默认值。
@@ -255,6 +258,10 @@ public protocol AppAgentUIDelegate: AnyObject {
 
 // Default no-op implementations so adopters implement only what they need.
 public extension AppAgentUIDelegate {
+    func appAgentRequestModelSetup() -> Bool {
+        false
+    }
+
     func appAgentOpenReminder(_ id: UUID) {
     }
 

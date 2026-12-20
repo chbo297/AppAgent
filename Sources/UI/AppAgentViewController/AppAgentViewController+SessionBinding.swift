@@ -382,6 +382,12 @@ extension AppAgentViewController {
                 // 不合并 VC 的旧 live 缓存：discarded 尝试只能以 Core 最新内容为准。
                 activity.preserveDisplayedItems(from: AppAgentActivityTimeline(activity: runtime))
             }
+            if assembled[index].failure?.action == .retry,
+               session.isHistoryReadOnly || activity.items.contains(where: {
+                   $0.kind == .tool
+               }) {
+                assembled[index].failure?.removeRetry()
+            }
             assembled[index].activity = activity
         }
 
@@ -736,7 +742,7 @@ extension AppAgentViewController {
         return alert
     }
 
-    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = []) {
+    func sendMessage(text: String, attachments: [AIAgentMessage.Attachment] = [], preservingDraft: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, let session = currentSession else {
             return
@@ -772,7 +778,9 @@ extension AppAgentViewController {
         }
 
         // 模型运行中不禁用输入栏：用户可以继续输入、切换输入方式或打开菜单。
-        finishInputBarAfterSend()
+        if !preservingDraft {
+            finishInputBarAfterSend()
+        }
 
         // 运行中又发新内容（打字发送或语音转文字）= 默认打断上一轮。Core 的 `run` 自己也会
         // 取消上一个任务，但显式取消一次，上一轮才会明确记成 `.cancelled`（界面「（已停止）」），

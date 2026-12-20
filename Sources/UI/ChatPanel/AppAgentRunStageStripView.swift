@@ -15,7 +15,7 @@
 #if canImport(UIKit)
 import UIKit
 
-final class AppAgentRunStageStripView: UIView {
+final class AppAgentRunStageStripView: UIView, UIGestureRecognizerDelegate {
 
     /// 点失败的阶段格：展开/收起失败详情，不额外添加尾部警告。
     var onErrorTapped: (() -> Void)?
@@ -52,6 +52,8 @@ final class AppAgentRunStageStripView: UIView {
     }
 
     private let rootStack = UIStackView()
+    private let disclosure = UIImageView()
+    private lazy var rowTap = UITapGestureRecognizer(target: self, action: #selector(didTapError))
     private var cells: [AIAgentRunStage: Cell] = [:]
     private var connectors: [UIView] = []
 
@@ -71,13 +73,21 @@ final class AppAgentRunStageStripView: UIView {
         rootStack.spacing = 4
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rootStack)
+        disclosure.translatesAutoresizingMaskIntoConstraints = false
+        disclosure.tintColor = AppAgentAppearance.secondaryText
+        disclosure.preferredSymbolConfiguration = .init(pointSize: 11, weight: .medium)
+        addSubview(disclosure)
+        rowTap.delegate = self
+        addGestureRecognizer(rowTap)
 
         // 纯 Auto Layout：这条会被塞进过程区的垂直 UIStackView，自己不管 frame。
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: topAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
             rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rootStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+            rootStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
+            disclosure.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
 
         for (index, stage) in AIAgentRunStage.allCases.enumerated() {
@@ -96,6 +106,7 @@ final class AppAgentRunStageStripView: UIView {
             let cell = makeCell(for: stage)
             cells[stage] = cell
             rootStack.addArrangedSubview(cell.container)
+            cell.container.heightAnchor.constraint(equalTo: rootStack.heightAnchor).isActive = true
         }
 
         // 总高约 18pt：塞在气泡上方不抢视觉。
@@ -136,6 +147,11 @@ final class AppAgentRunStageStripView: UIView {
         return Cell(container: container, icon: icon, label: label)
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // 阶段按钮自己响应触摸，行手势只补足图标外的点击区域。
+        !(touch.view is UIControl)
+    }
+
     @objc private func didTapError() {
         onErrorTapped?()
     }
@@ -151,7 +167,9 @@ final class AppAgentRunStageStripView: UIView {
         stage: AIAgentRunStage?,
         furthest: AIAgentRunStage?,
         failedStage: AIAgentRunStage?,
-        isRunning: Bool
+        isRunning: Bool,
+        hasDetails: Bool = true,
+        expanded: Bool = false
     ) {
         // 既不在跑也没失败过：这一轮没有阶段信息（历史记录），整条不显示。
         guard failedStage != nil || (isRunning && stage != nil) else {
@@ -160,6 +178,11 @@ final class AppAgentRunStageStripView: UIView {
         }
         isHidden = false
 
+        let canToggle = failedStage != nil && hasDetails
+        // 整行可点。失败阶段格本身为 UIControl，点击它时只触发一次。
+        rowTap.isEnabled = canToggle
+        disclosure.isHidden = !canToggle || isRunning
+        disclosure.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.right")
         let reached = furthest ?? stage
         let passed = AppAgentAppearance.secondaryText
         let pending = AppAgentAppearance.secondaryText.withAlphaComponent(0.3)
@@ -186,11 +209,12 @@ final class AppAgentRunStageStripView: UIView {
 
             // 中文名只给「正在这一步」和「失败在这一步」，否则五个名字堆成一行太吵。
             cell.label.isHidden = !(isCurrent || isFailed)
-            cell.container.isUserInteractionEnabled = isFailed
-            cell.container.isEnabled = isFailed
+            cell.container.isUserInteractionEnabled = isFailed && canToggle
+            cell.container.isEnabled = isFailed && canToggle
             cell.container.isAccessibilityElement = isFailed
-            cell.container.accessibilityTraits = isFailed ? .button : .none
-            cell.container.accessibilityLabel = isFailed ? "\(Self.title(for: stageCase))失败，展开或收起详情" : nil
+            cell.container.accessibilityTraits = isFailed && canToggle ? .button : .staticText
+            cell.container.accessibilityLabel = isFailed ? "\(Self.title(for: stageCase))失败" : nil
+            cell.container.accessibilityHint = canToggle ? (expanded ? "收起过程输出" : "展开过程输出") : nil
         }
     }
 }

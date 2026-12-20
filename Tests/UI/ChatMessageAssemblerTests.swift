@@ -412,11 +412,53 @@ final class ChatMessageAssemblerTests: XCTestCase {
         )
 
         XCTAssertEqual(bubbles.map(\.role), [.user, .assistant])
-        XCTAssertEqual(bubbles.last?.text, "Error: No provider configured")
+        XCTAssertEqual(bubbles.last?.text, ChatFailure(.missingProvider).message)
+        XCTAssertEqual(bubbles.last?.failure?.action, .configure)
         XCTAssertEqual(bubbles.last?.status, .error)
         // 卡在哪一步也要能看见（指示条那一格标红）。
         XCTAssertEqual(bubbles.last?.activity?.failedStage, .preparing)
         XCTAssertEqual(bubbles.last?.activity?.isRunning, false)
+    }
+
+    func testFailureLocalizationDoesNotEchoDiagnostics() {
+        let diagnostic = "Error: Provider Error: No Provider Configured"
+        let zh = ChatFailure(.resolve(diagnostic), chinese: true)
+        XCTAssertEqual(zh.message, "请先配置大模型接口。")
+        XCTAssertEqual(zh.buttonTitle, "去配置")
+        XCTAssertEqual(ChatFailure(.resolve(diagnostic), chinese: false).buttonTitle, "Set up")
+        for (code, action) in [(401, ChatFailure.Action.edit), (403, .edit), (404, .switchModel)] {
+            let raw = ModelError.httpError(statusCode: code, body: "private data").localizedDescription
+            let failure = ChatFailure(.resolve(raw), chinese: true)
+            XCTAssertEqual(failure.action, action)
+            XCTAssertFalse(failure.message.contains("private data"))
+        }
+        for code in [429, 500, 503] {
+            let raw = ModelError.httpError(statusCode: code, body: "private data").localizedDescription
+            XCTAssertNil(ChatFailure(.resolve(raw)).action)
+            XCTAssertFalse(ChatFailure(.resolve(raw), chinese: true).message.contains("private data"))
+        }
+        XCTAssertEqual(ChatFailure(.model(.timeout), chinese: true).message, "请求超时。")
+        XCTAssertEqual(ChatFailure(.model(.offline), chinese: false).message,
+                       "You're offline. Check your connection.")
+        XCTAssertEqual(ChatFailure(.resolve("Provider error: sk-secret"), chinese: true).message,
+                       "本次请求未完成，请稍后再试。")
+    }
+
+    func testRetryOnlyOfferedBeforeAnyAnswerOrToolOnLastTurn() throws {
+        var failed = record(turn: 1, stage: .requesting, outcome: .failed(stage: .requesting, message: "timeout"))
+        failed.failureReason = FailoverReason.timeout.rawValue
+        let restored = try JSONDecoder().decode(AIAgentTurnRecord.self, from: JSONEncoder().encode(failed))
+        let input = [user("检查", turn: 1)]
+        func action(_ more: [AIAgentMessage]) -> ChatFailure.Action? {
+            ChatMessageAssembler.assemble(input + more, turnRecords: [1: restored])
+                .first {
+                    $0.role == .assistant
+                }?.failure?.action
+        }
+        XCTAssertEqual(action([]), .retry)
+        XCTAssertNil(action([user("下一轮", turn: 2)]))
+        XCTAssertNil(action([assistant(text: "部分答案", turn: 1)]))
+        XCTAssertNil(action([assistant(text: nil, calls: [call("x", "file_write")], turn: 1)]))
     }
 
     /// 已经吐了半截答案又失败：正文不能被错误覆盖掉。
@@ -434,7 +476,9 @@ final class ChatMessageAssemblerTests: XCTestCase {
             ])
         )
 
-        XCTAssertEqual(bubbles.last?.text, "写到一半\n\nError: 断线了")
+        XCTAssertTrue(bubbles.last?.text.hasPrefix("写到一半\n\n") == true)
+        XCTAssertEqual(bubbles.last?.failure?.answer, "写到一半")
+        XCTAssertNil(bubbles.last?.failure?.action)
         XCTAssertEqual(bubbles.last?.status, .error)
     }
 
@@ -451,7 +495,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
             ])
         )
 
-        XCTAssertEqual(bubbles.last?.text, "Error: \(failure)")
+        XCTAssertEqual(bubbles.last?.text, ChatFailure(.resolve(failure)).message)
         XCTAssertEqual(bubbles.last?.status, .error)
         XCTAssertEqual(bubbles.last?.activity?.errorText, failure)
         XCTAssertTrue(bubbles.last?.activity?.shouldDisplayActivity == true)
@@ -637,7 +681,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
             XCTAssertEqual(collapsed.activity?.isRunning, false, "\(outcome)")
             let headerTitle = collapsed.activity?.headerTitle() ?? ""
             if case .failed = outcome {
-                XCTAssertTrue(headerTitle.hasPrefix("执行失败"), "\(outcome): \(headerTitle)")
+                XCTAssertTrue(headerTitle.isEmpty, "\(outcome): \(headerTitle)")
             } else {
                 XCTAssertEqual(headerTitle, "处理过程", "\(outcome)")
             }

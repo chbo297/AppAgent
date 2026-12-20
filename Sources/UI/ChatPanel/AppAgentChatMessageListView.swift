@@ -59,6 +59,7 @@ final class AppAgentChatMessageListView: UIView {
 
     private(set) var messages: [ChatMessage] = []
 
+    var onFailureAction: ((ChatMessage) -> Void)?
     var onChatAction: ((ChatMessage) -> Void)?
     var chatActionAvailable: ((ChatAction) -> Bool)?
     var onOpenReminder: ((UUID) -> Void)?
@@ -452,6 +453,9 @@ final class AppAgentChatMessageListView: UIView {
         updateWorkspaceButton(cell, for: message)
         cell.onBrowseWorkspace = { [weak self] in
             self?.onBrowseWorkspace?(message)
+        }
+        cell.onFailureAction = { [weak self] in
+            self?.onFailureAction?(message)
         }
         cell.onChatAction = { [weak self, weak cell] in
             guard let self, let action = message.chatAction else {

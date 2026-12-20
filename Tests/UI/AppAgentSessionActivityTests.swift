@@ -295,7 +295,7 @@ final class AppAgentSessionActivityTests: XCTestCase {
             XCTAssertFalse(try XCTUnwrap(controller.chatMessages.last).isActivityExpanded)
             let headerTitle = activity.headerTitle()
             if case .failed = outcome {
-                XCTAssertTrue(headerTitle.hasPrefix("执行失败"), headerTitle)
+                XCTAssertTrue(headerTitle.isEmpty, headerTitle)
             } else {
                 XCTAssertTrue(headerTitle.contains("次工具失败"), headerTitle)
             }
