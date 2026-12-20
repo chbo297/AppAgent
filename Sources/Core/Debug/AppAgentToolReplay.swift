@@ -16,6 +16,8 @@ enum AppAgentToolReplay {
     struct Event: Encodable {
         let kind: EventKind
         let callID: String
+        var isError: Bool?
+        var truncated: Bool?
     }
 
     struct Turn: Encodable {
@@ -42,7 +44,8 @@ enum AppAgentToolReplay {
             turns[runID] = Turn(turn: turn)
         }
 
-        mutating func record(_ kind: EventKind, callID: String, runID: UUID) {
+        mutating func record(_ kind: EventKind, callID: String, runID: UUID,
+                             isError: Bool? = nil, truncated: Bool? = nil) {
             guard let count = turns[runID]?.events.count, turns[runID]?.termination == nil else {
                 return
             }
@@ -51,7 +54,7 @@ enum AppAgentToolReplay {
                 remove(runID)
                 return
             }
-            turns[runID]?.events.append(Event(kind: kind, callID: safeCallID(callID)))
+            turns[runID]?.events.append(Event(kind: kind, callID: safeCallID(callID), isError: isError, truncated: truncated))
         }
 
         mutating func finish(_ termination: Termination, runID: UUID) {
@@ -200,6 +203,7 @@ enum AppAgentToolReplay {
         <main id="replay" hidden>
         <label for="turn">轮次记录</label>
         <select id="turn"></select>
+        <p id="source"></p>
         <div class="controls">
           <button type="button" id="previous">上一步</button>
           <button type="button" id="next">下一步</button>
@@ -243,7 +247,7 @@ enum AppAgentToolReplay {
           const visibleEvents = turn.events.slice(0, step);
           const reachedEnd = step > turn.events.length && turn.termination;
           const rows = visibleEvents.map((event, index) =>
-            row([index + 1, event.kind === "started" ? "发起" : "返回", event.callID]));
+            row([index + 1, (event.kind === "started" ? "发起" : event.isError ? "返回失败" : "返回") + (event.truncated ? " · 已截断" : ""), event.callID]));
           if (reachedEnd) rows.push(row([rows.length + 1, "终止 · " + terminationLabels[turn.termination], ""]));
           byID("events").replaceChildren(...rows);
           for (const kind of ["started", "returned"]) {
@@ -259,6 +263,10 @@ enum AppAgentToolReplay {
         }
         function selectTurn() {
           const turn = turns[Number(turnSelect.value)];
+          const starts = turn.events.filter(event => event.kind === "started").length;
+          const errors = turn.events.filter(event => event.isError).length;
+          const truncated = turn.events.filter(event => event.truncated).length;
+          byID("source").textContent = starts + " 次调用 · " + errors + " 条失败回执 · " + truncated + " 条截断记录。";
           progress.max = turn.events.length + (turn.termination ? 1 : 0);
           progress.value = 0;
           render();

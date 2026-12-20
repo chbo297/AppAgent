@@ -7,6 +7,7 @@
 
 - `AppAgentRunLog.shared.install()` 打开 `Logger` 并把格式化后的每一行追加到 `Documents/AppAgent/logs/appagent-<时间>.log`，按 2MB 滚动、只留最近 3 个文件。**`AgentUI` 初始化时自动调用**，宿主零代码；install 幂等，且**不吞掉已有 handler**（宿主原来接了自己的日志系统照旧生效）。未配置宿主 handler 时，控制台只显示警告和错误，DEBUG 和 INFO 仍写入运行日志。
 - 导出在调试面板（会话侧栏的「调试」入口）：面板顶部有显眼的「导出全部数据」按钮，导航栏分享菜单里也有同一项。走 `AppAgentDiagnostics.export`，打出一个 zip：`summary.txt`（环境 + 各项计数 + 包内清单）、`debug-log.txt/.json`（模型调用记录）、`run-logs/`、`sessions/`（会话快照，含每轮工具往返）、`memory/`。
+- 模型请求失败、工具失败和结果截断分别统计。
 - 解压诊断包后，用浏览器打开 `tool-replay.html`，可选轮次、前后单步或拖动进度。页面自包含。摘要只记轮次、调用 ID、发起与返回的实际事件顺序、终止原因分类。失败回执也占一个返回事件，停止后被拒收的回执不会出现。普通调用 ID 原样保留，异常格式在进程内用稳定别名。若只需要分享这份摘要，可单独取出 HTML。
 - 回放取当前进程调试日志的近期记录，最多保留 64 轮，每轮 256 条工具事件，超限时整轮淘汰。未结束的轮次标明导出时尚无终止记录，旧会话的工具历史仍在原有快照里。
 - 诊断包同时带上 `host/<name>/`（宿主用 `AppAgentDiagnostics.registerHostDirectory(name:url:maxBytes:)` 登记的排查目录，例如宿主自己的网络请求记录；各自限额，新的优先，单个文件超限也至少拷最新一个）。宿主还可以用 `AppAgentDiagnostics.registerHostContributor(name:contribute:)` 在导出时机往自己的 `host/<name>/` 写入当时的关键信息（例如开关和计数），补充失败只记在清单里。`summary.txt` 的清单里写明每个目录拷了几个、共有几个。

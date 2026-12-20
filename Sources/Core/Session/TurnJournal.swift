@@ -211,30 +211,37 @@ final class TurnJournal: @unchecked Sendable {
 
     private func recordActivity(
         _ event: SessionRunActivity.Payload,
-        replay: (kind: AppAgentToolReplay.EventKind, callID: String)? = nil
+        replay: AppAgentToolReplay.Event? = nil
     ) {
         guard let session, let turnID, isActive() else {
             return
         }
         session.uiState.appendRunActivity(event, runID: runID, turnID: turnID)
         if let replay {
-            debugLog.recordToolReplay(replay.kind, callID: replay.callID, runID: runID)
+            debugLog.recordToolReplay(replay.kind, callID: replay.callID, runID: runID, isError: replay.isError, truncated: replay.truncated)
         }
     }
 
     func toolStarted(_ call: AIAgentMessage.ToolCall) {
-        recordActivity(.toolStarted(call), replay: (.started, call.id))
+        recordActivity(.toolStarted(call), replay: .init(kind: .started, callID: call.id))
         continuation.yield(.toolCallStarted(call))
     }
 
-    func toolCompleted(id: String, result: Tool.Output) {
-        recordActivity(.toolCompleted(id: id, result: result), replay: (.returned, id))
+    func toolCompleted(id: String, result: Tool.Output, truncated: Bool? = nil) {
+        let failed: Bool
+        if case .error = result {
+            failed = true
+        } else {
+            failed = false
+        }
+        recordActivity(.toolCompleted(id: id, result: result),
+                       replay: .init(kind: .returned, callID: id, isError: failed, truncated: truncated))
         continuation.yield(.toolCallCompleted(toolCallId: id, result: result))
     }
 
     func toolFailed(id: String, name: String, error: Error) {
         recordActivity(.toolFailed(id: id, name: name, message: error.localizedDescription),
-                       replay: (.returned, id))
+                       replay: .init(kind: .returned, callID: id, isError: true))
         continuation.yield(.toolCallFailed(toolCallId: id, name: name, error: error))
     }
 

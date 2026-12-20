@@ -81,8 +81,23 @@ public enum AppAgentDiagnostics {
         let events = debugLog.snapshot()
         try write(debugLog.exportText(), to: root.appendingPathComponent("debug-log.txt"))
         try write(debugLog.exportJSON(), to: root.appendingPathComponent("debug-log.json"))
-        manifest.append("debug-log.txt / .json — 模型调用记录 \(events.count) 条")
-        let toolReplay = debugLog.toolReplaySnapshot()
+        let modelFailures = events.filter {
+            $0.kind == .failure
+        }.count
+        manifest.append("debug-log.txt / .json — 模型调用记录 \(events.count) 条，失败 \(modelFailures) 条")
+
+        let runtime = debugLog.toolReplaySnapshot()
+        let returns = runtime.flatMap(\.events).filter {
+            $0.kind == .returned
+        }
+        let failures = returns.filter {
+            $0.isError == true
+        }.count
+        let truncated = returns.filter {
+            $0.truncated == true
+        }.count
+        manifest.append("进程实录工具回执 \(returns.count) 条，失败 \(failures) 条，截断 \(truncated) 条")
+        let toolReplay = runtime
         try write(AppAgentToolReplay.html(for: toolReplay),
                   to: root.appendingPathComponent(AppAgentToolReplay.fileName))
         manifest.append("\(AppAgentToolReplay.fileName) — 可离线回放的工具轮次 \(toolReplay.count) 条")

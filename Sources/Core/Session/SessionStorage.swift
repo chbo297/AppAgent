@@ -367,12 +367,23 @@ public actor FileSessionStorage: SessionStorage, DurableChatFilePurgeStorage, Ow
     }
 
     private func loadSnapshots(from files: [URL]) -> [SessionSnapshot] {
-        files.compactMap { url in
+        var incompatible = 0
+        var incomplete = 0
+        defer {
+            if incompatible + incomplete > 0 {
+                Logger.warning("FileSessionStorage", "Read-only histories: incompatible format=\(incompatible), incomplete=\(incomplete)")
+            }
+        }
+        return files.compactMap { url in
             guard url.pathExtension == "json" else { return nil }
             do {
                 let snapshot = try read(url)
                 if snapshot.isHistoryReadOnly {
-                    Logger.warning("FileSessionStorage", "Recovered read-only history from \(url.lastPathComponent)")
+                    if snapshot.formatVersion == SessionSnapshot.currentFormatVersion {
+                        incomplete += 1
+                    } else {
+                        incompatible += 1
+                    }
                 }
                 return snapshot
             }

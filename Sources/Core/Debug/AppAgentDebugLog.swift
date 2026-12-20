@@ -231,9 +231,10 @@ public final class AppAgentDebugLog: @unchecked Sendable {
         }
     }
 
-    func recordToolReplay(_ kind: AppAgentToolReplay.EventKind, callID: String, runID: UUID) {
+    func recordToolReplay(_ kind: AppAgentToolReplay.EventKind, callID: String, runID: UUID,
+                          isError: Bool? = nil, truncated: Bool? = nil) {
         lock.writeSync {
-            toolReplay.record(kind, callID: callID, runID: runID)
+            toolReplay.record(kind, callID: callID, runID: runID, isError: isError, truncated: truncated)
         }
     }
 

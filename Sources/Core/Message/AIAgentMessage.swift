@@ -503,6 +503,7 @@ extension AIAgentMessage {
         public let file: ChatFile?
         /// 这一步是不是失败了。展示层据此把过程区里的步骤标红。
         public let isError: Bool
+        public let truncated: Bool?
 
         public init(
             toolCallId: String,
@@ -511,7 +512,8 @@ extension AIAgentMessage {
             sourceScreenshotID: String? = nil,
             images: [ImageAttachment] = [],
             file: ChatFile? = nil,
-            isError: Bool = false
+            isError: Bool = false,
+            truncated: Bool? = nil
         ) {
             self.toolCallId = toolCallId
             self.content = content
@@ -520,6 +522,7 @@ extension AIAgentMessage {
             self.images = images
             self.file = file
             self.isError = isError
+            self.truncated = truncated
         }
     }
 

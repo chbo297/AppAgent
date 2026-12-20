@@ -320,7 +320,7 @@ final class AppAgentDebugLogTests: XCTestCase {
             journal.toolStarted(.init(id: "call-A", name: "private-tool-name",
                                       arguments: ["private-key": .string("private-argument")]))
             journal.toolStarted(.init(id: hiddenCallID, name: "private-tool-name", arguments: [:]))
-            journal.toolCompleted(id: hiddenCallID, result: .text("private-tool-result"))
+            journal.toolCompleted(id: hiddenCallID, result: .error("private-tool-result"), truncated: true)
             if index == 0 {
                 journal.toolFailed(id: "call-A", name: "private-tool-name",
                                    error: ModelError.providerError("private-tool-error"))
@@ -349,8 +349,24 @@ final class AppAgentDebugLogTests: XCTestCase {
         for turn in turns {
             XCTAssertEqual(Set(turn.keys), ["turn", "termination", "events"])
         }
-        let completed = try XCTUnwrap(turns.first?["events"] as? [[String: String]])
-        let cancelled = try XCTUnwrap(turns.last?["events"] as? [[String: String]])
+        func sequence(_ turn: [String: Any]?) throws -> [[String: String]] {
+            let events = try XCTUnwrap(turn?["events"] as? [[String: Any]])
+            let errors = events.compactMap {
+                $0["isError"] as? Bool
+            }
+            let truncations = events.compactMap {
+                $0["truncated"] as? Bool
+            }
+            XCTAssertEqual(errors, Array(repeating: true, count: events.count - 2))
+            XCTAssertEqual(truncations, [true])
+            return events.map { event in
+                event.compactMapValues {
+                    $0 as? String
+                }
+            }
+        }
+        let completed = try sequence(turns.first)
+        let cancelled = try sequence(turns.last)
         let aliasedID = try XCTUnwrap(completed.dropFirst().first?["callID"])
         XCTAssertTrue(aliasedID.hasPrefix("~"))
         XCTAssertEqual(completed, [

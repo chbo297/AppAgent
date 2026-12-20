@@ -1758,7 +1758,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         for await result in group {
                             executionResults[result.0] = (result.1, result.2)
                             if let event = result.2 {
-                                recordToolEvent(event, journal: journal)
+                                recordToolEvent(event, journal: journal, content: result.1)
                             }
                         }
                     }
@@ -1777,7 +1777,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
                 executionResults[result.0] = (result.1, result.2)
                 if let event = result.2 {
-                    recordToolEvent(event, journal: journal)
+                    recordToolEvent(event, journal: journal, content: result.1)
                 }
             }
         }
@@ -1816,10 +1816,14 @@ public final class LLMExecutor: @unchecked Sendable {
         return (results: orderedResults, terminalError: nil, singleOutput: singleOutput, allSucceeded: successfulCalls == calls.count)
     }
 
-    private func recordToolEvent(_ event: AIAgentEvent, journal: TurnJournal) {
+    private func recordToolEvent(_ event: AIAgentEvent, journal: TurnJournal, content: AIAgentMessage.Content? = nil) {
         switch event {
         case .toolCallCompleted(let id, let result):
-            journal.toolCompleted(id: id, result: result)
+            var truncated: Bool?
+            if case .toolResult(let receipt) = content {
+                truncated = receipt.truncated
+            }
+            journal.toolCompleted(id: id, result: result, truncated: truncated)
         case .toolCallFailed(let id, let name, let error):
             journal.toolFailed(id: id, name: name, error: error)
         default:
@@ -1862,7 +1866,7 @@ public final class LLMExecutor: @unchecked Sendable {
             sourceScreenshotID: result.sourceScreenshotID,
             images: result.images,
             file: result.file,
-            isError: result.isError
+            isError: result.isError, truncated: result.truncated
         ))
         return (outcome.0, content, outcome.2)
     }
@@ -2087,7 +2091,8 @@ public final class LLMExecutor: @unchecked Sendable {
             let duration = CFAbsoluteTimeGetCurrent() - startTime
             let budget = tool.outputMaxBytes ?? session.executionPolicy.toolOutputMaxBytes
             // 预算只管文本；图片走多模态通道，截断它只会得到一张坏图。
-            let payload = Self.clampToolOutput(result.stringValue, maxBytes: budget, toolName: call.name)
+            let text = result.stringValue
+            let payload = Self.clampToolOutput(text, maxBytes: budget, toolName: call.name)
             let attachments = result.images.compactMap { image -> AIAgentMessage.ImageAttachment? in
                 guard image.sourceAttachmentID == nil, image.sourceScreenshotID == nil else {
                     return nil
@@ -2106,7 +2111,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 sourceScreenshotID: result.images.first?.sourceScreenshotID,
                 images: attachments,
                 file: result.chatFile,
-                isError: isError
+                isError: isError, truncated: budget > 0 && text.utf8.count > budget ? true : nil
             ))
             return (call.id, content, .toolCallCompleted(toolCallId: call.id, result: result))
         } catch {
