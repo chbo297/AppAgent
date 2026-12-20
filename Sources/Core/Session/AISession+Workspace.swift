@@ -227,7 +227,7 @@ extension AISession {
         return previous
     }
 
-    func offerWorkspaceForCurrentTurn() -> Bool {
+    func offerWorkspaceForCurrentTurn(preserveHidden: Bool = false) -> Bool {
         workspaceLock.lock()
         defer {
             workspaceLock.unlock()
@@ -235,6 +235,10 @@ extension AISession {
         guard let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
               !Task.isCancelled, workspace.hasContent else {
             return false
+        }
+        // Answer publication otherwise reveals attached content at the end of the turn.
+        if preserveHidden && !workspace.isShown {
+            workspaceDraft?.keepHidden = true
         }
         workspaceDraft?.hasWorkspaceContent = true
         return true

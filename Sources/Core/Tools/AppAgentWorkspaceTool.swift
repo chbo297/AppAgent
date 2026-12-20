@@ -194,7 +194,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                               enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
                                   !slotNames.contains(target)
                               }),
-            "trigger": .string(description: "now displays, preview shows progress, button attaches.",
+            "trigger": .string(description: "now displays, preview shows progress. switch_view defaults to button for workspace (attach only). chatPanel requires now.",
                                enumValues: ["button", "now", "preview"]),
             "fullscreen": .boolean(description: "Collapse input on immediate or preview display.")
         ], required: ["op"])
@@ -309,12 +309,14 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             guard let target = AppAgentViewTarget(rawValue: arguments["target"]?.stringValue ?? "") else {
                 return .error("switch_view requires target workspace or chatPanel")
             }
+            // Missing intent to take focus only permits attaching content. Reject malformed triggers.
             switch trigger {
-            case "button" where target == .workspace:
+            case "button" where target == .workspace,
+                 nil where target == .workspace && arguments["trigger"] == nil:
                 guard session.workspace.hasContent else {
                     return .error(AppAgentViewSwitchError.noContent.rawValue)
                 }
-                guard session.offerWorkspaceForCurrentTurn() else {
+                guard session.offerWorkspaceForCurrentTurn(preserveHidden: trigger == nil) else {
                     return .error("no active reply")
                 }
                 return .text("This reply will have a button to select its Workspace content")
@@ -331,7 +333,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 }
                 return .text(target.rawValue)
             default:
-                return .error("use trigger now, or preview or button with target workspace")
+                return .error(target == .chatPanel ? "chatPanel requires trigger now" : "workspace accepts trigger now, preview or button")
             }
         }
         if op == "read", let path = arguments["path"]?.stringValue {

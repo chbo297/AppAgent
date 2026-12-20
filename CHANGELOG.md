@@ -451,6 +451,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `switch_view` 指向工作区且省略 `trigger` 时，仅在当前回复附加已有内容的查看按钮。保留用户的视图选择，非法参数仍报错。
+
 - Workspace 暂时失活和恢复时保留玻璃背景、输入栏位置与进度。触摸区域更新不再移除背景。
 
 - 删除过时的隐藏插槽与面板指南测试。历史工作区恢复测试使用当前快照格式版本，保留损坏插槽、正常画布和只读访问的校验。（Codex）

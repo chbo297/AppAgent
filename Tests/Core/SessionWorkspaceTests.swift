@@ -559,6 +559,64 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertEqual(session.workspace.h5.files["index.html"], "panel")
     }
 
+    func testSwitchViewWithoutTriggerOffersExistingWorkspaceWithoutTakingFocus() async throws {
+        let tool = AppAgentWorkspaceTool()
+        let session = AISession(id: "workspace-button-fallback")
+        let request: [String: JSONValue] = ["op": .string("switch_view"), "target": .string("workspace")]
+        XCTAssertFalse(tool.usesSessionUI(arguments: request))
+        guard case .error = try await tool.execute(arguments: request, session: session) else {
+            return XCTFail("Empty workspace must not be offered")
+        }
+        try session.updateWorkspace {
+            $0.h5.files["index.html"] = "saved"
+            $0.isShown = false
+        }
+        session.setChatPanel(.full)
+        let turn = session.addUserMessage("Continue")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        guard case .error = try await tool.execute(arguments: request, session: session) else {
+            return XCTFail("Cannot attach to an unrelated reply")
+        }
+        try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            for extra: [String: JSONValue] in [
+                ["trigger": .null], ["trigger": .string("later")], ["trigger": .string("")],
+                ["target": .string("chatPanel")], ["fullscreen": .bool(true)]
+            ] {
+                let invalid = request.merging(extra) { _, value in
+                    value
+                }
+                guard case .error = try await tool.execute(arguments: invalid, session: session) else {
+                    return XCTFail("Invalid switch accepted: \(invalid)")
+                }
+            }
+            let output = try await tool.execute(arguments: request, session: session)
+            guard case .text(let reply) = output else {
+                return XCTFail(output.stringValue)
+            }
+            XCTAssertTrue(reply.contains("button"))
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertEqual(session.chatPanel, .full)
+        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceSnapshot?.h5.files["index.html"], "saved")
+
+        try session.updateWorkspace {
+            $0.isShown = true
+        }
+        let next = session.addUserMessage("Keep browsing")
+        let nextRun = UUID()
+        session.openTurnRecord(turnID: next, modelRef: nil, runID: nextRun)
+        try await AIAgentTurnRecord.$executingRunID.withValue(nextRun) {
+            guard case .text = try await tool.execute(arguments: request, session: session) else {
+                return XCTFail("Expected a button for the visible workspace")
+            }
+        }
+        session.closeTurnRecord(turnID: next, outcome: .answered, runID: nextRun)
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(session.turnRecord(turnID: next)?.workspaceSnapshot?.isShown, true)
+    }
+
     func testReadWorkspaceFilePagesLosslessly() async throws {
         let session = AISession(id: "paged-workspace")
         let tool = AppAgentWorkspaceTool()
