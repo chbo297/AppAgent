@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Workspace 原生插槽可通过 `supportsDOMAnchor` 允许网页用 CSS 设置位置和尺寸。触摸和截图只覆盖可见部分，未声明锚点的页面继续全幅显示。
+- 相册图片附件保留透明 PNG 的透明通道，普通照片继续使用 JPEG。
+- Workspace 的 H5 手册先说明页面规则，再列常用组件。面板外观、悬浮按钮跟随和调色选项按需读取。页面验证会提示可能遮住原生插槽的不透明底色。
+
 - 结果呈现按可视化效果选择。单项结果也优先使用合适的宿主工具、原生插槽或 Workspace 组件，多项推荐默认使用 Workspace。
 
 - 回复里的主要操作短链接紧邻工作区状态图标，图标、文字和箭头垂直居中对齐，两处保留独立点击区域。带摘要或缩略图的卡片仍单独展示。（Codex）

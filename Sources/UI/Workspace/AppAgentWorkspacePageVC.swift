@@ -12,6 +12,8 @@ import WebKit
 private final class AppAgentWorkspaceWebView: AppAgentWorkspaceGlassWebView {
     var touchPolicy = AppAgentWorkspaceUIPolicy()
     var touchPolicyActive = false
+    var slotClip = CGRect.zero
+    var firstRejectedAt: TimeInterval?
     var occlusions: [CGRect] = []
 
     /// 最近一次被接受的上报来自哪种模式：auto（脚本自动测量）或 manual（页面 setTouchRegions）。
@@ -19,7 +21,7 @@ private final class AppAgentWorkspaceWebView: AppAgentWorkspaceGlassWebView {
     private var lastLoggedTouch: TimeInterval = -1
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let passes = touchPolicyActive && hasSlot
+        let passes = touchPolicyActive && hasSlot && slotClip.contains(point)
             && touchPolicy.resolve(.touch(point: point, size: bounds.size, occlusions: occlusions)) == .slot
 
         // 每次触摸只记一条，进诊断包的运行日志：拖不动插槽视图时先看触摸给了谁。
@@ -139,6 +141,11 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
 
     /// 最近一次告诉插槽视图的安全区；换了插槽视图时清空，保证新视图至少收到一次。
     private var slotSafeAreaInsets: UIEdgeInsets?
+    private let slotContainer = UIView()
+    private var slotLayout: WorkspaceSlotLayout?
+    private var slotRevision = 0
+    private var sheetPosition: AppAgentWorkspaceSheetPosition?
+    private var sheetReported = false
 
     /// 最近一次加载的结果和页面脚本报的错，给模型 `read` 看。
     private(set) var loadFailure: String?
@@ -392,17 +399,46 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         canvas.layoutIfNeeded()
-        let target = canvas.bounds
-        guard target.width > 0, target.height > 0 else {
+        let layout = slotLayout ?? .full(canvas.bounds)
+        let target = layout.frame
+        let clip = layout.clip.intersection(canvas.bounds)
+        canvas.backgroundColor = slotView.preloadsInWindow && slotLayout == nil ? .clear : .systemBackground
+        webView?.slotClip = clip
+        slotContainer.isHidden = clip.isEmpty
+        guard !clip.isEmpty else {
+
+            // Keep the drawing surface intact, but tell the host the entire viewport is clipped.
+            let height = slotView.view.bounds.height
+            let covered = UIEdgeInsets(top: height, left: 0, bottom: 0, right: 0)
+            if height > 0, slotSafeAreaInsets != covered {
+                slotSafeAreaInsets = covered
+                slotView.safeAreaDidChange(covered)
+            }
             return
         }
-        slotView.view.frame = target
+
+        // Keep canvas coordinates in the clipping container. The host owns its visibility.
+        slotContainer.frame = clip
+        slotContainer.bounds = clip
+        let changed = slotView.view.frame != target
+        if changed {
+            slotView.view.frame = target
+        }
 
         // 先给新尺寸再给安全区：宿主按安全区调视野时拿到的已经是旋转 / 改尺寸后的视图大小。
-        let insets = view.safeAreaInsets
-        if slotSafeAreaInsets != insets {
+        let safe = canvas.bounds.inset(by: view.safeAreaInsets)
+        let insets = UIEdgeInsets(
+            top: min(target.height, max(clip.minY, safe.minY) - target.minY),
+            left: min(target.width, max(clip.minX, safe.minX) - target.minX),
+            bottom: min(target.height, target.maxY - min(clip.maxY, safe.maxY)),
+            right: min(target.width, target.maxX - min(clip.maxX, safe.maxX))
+        )
+        if changed || slotSafeAreaInsets != insets {
             slotSafeAreaInsets = insets
             slotView.safeAreaDidChange(insets)
+            if sheetReported {
+                deliverSheetPosition(changedByUser: false)
+            }
         }
     }
 
@@ -446,8 +482,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             if webView != nil {
                 (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetLayoutWillChange()
             }
-            (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetDidChange(nil)
             releaseWebView()
+            layoutSlotView()
+            (slotView as? any AppAgentWorkspaceSheetSlot)?.workspaceSheetDidChange(nil)
             content = nil
             return
         }
@@ -540,6 +577,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             webView.bottomAnchor.constraint(equalTo: canvas.bottomAnchor)
         ])
         self.webView = webView
+        if boundDescriptor?.supportsDOMAnchor == true {
+            slotLayout = .hidden("pending")
+        }
+        layoutSlotView()
         schemeHandler = handler
         bridgeHandler = bridge
         webView.load(URLRequest(url: handler.documentURL))
@@ -582,7 +623,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 throw error
             }
             slotSession = session
-            if needsChannel, slot is any AppAgentWorkspaceInteractiveSlot || slot is any AppAgentWorkspaceSheetSlot {
+            if needsChannel {
                 let interactive = slot as? any AppAgentWorkspaceInteractiveSlot
                 slotChannel?.receive = nil
                 let channel = AppAgentWorkspaceSlotChannel()
@@ -595,15 +636,23 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             boundSlotContent = content
             boundSlotState = state
         }
-        // 隐藏预绘期间透出宿主界面，避免先显示空画布。
-        canvas.backgroundColor = slot.preloadsInWindow ? .clear : .systemBackground
-        if slot.view.superview !== canvas {
+        if slot.view.superview !== slotContainer {
             slot.view.translatesAutoresizingMaskIntoConstraints = true
             slot.view.autoresizingMask = []
-            canvas.insertSubview(slot.view, at: 0)
+            slotContainer.clipsToBounds = true
+            canvas.insertSubview(slotContainer, at: 0)
+            slotContainer.addSubview(slot.view)
         }
         slotView = slot
         slotName = name
+        let supportsAnchor = boundDescriptor?.supportsDOMAnchor == true
+        if let webView, isNewMount || lastSlotDescriptor?.supportsDOMAnchor != supportsAnchor {
+
+            // A host may change its layout capability without replacing the document or binding.
+            captureRevision &+= 1
+            slotLayout = supportsAnchor ? .hidden("pending") : nil
+            webView.invalidateTouchPolicy()
+        }
         if isNewMount, isWorkspaceActive {
             slot.workspaceActivityDidChange(isActive: true)
         }
@@ -634,9 +683,11 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         boundSlotContent = [:]
         boundSlotState = [:]
         canvas.backgroundColor = .systemBackground
-        if slot.view.superview === canvas {
+        if slot.view.superview === slotContainer {
             slot.view.removeFromSuperview()
         }
+        slotContainer.removeFromSuperview()
+        resetSlotLayout()
     }
 
     func setWorkspaceActive(_ active: Bool) {
@@ -754,6 +805,22 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         // 首帧可能在画布变为可见之前到达。材质只参与本页布局，不执行宿主动作。
+        if type == "slotLayout", isWorkspaceActive, isPageReady {
+            guard boundDescriptor?.supportsDOMAnchor == true,
+                  body["slot"] as? String == slotName, let binding = slotChannel?.id,
+                  body["binding"] as? String == binding, Self.integer(body["epoch"]) == webView.touchPolicy.epoch,
+                  let revision = Self.integer(body["revision"]), revision > slotRevision else {
+                return
+            }
+            slotRevision = revision
+            let next = WorkspaceSlotLayout.resolve(body, in: canvas.bounds)
+            if (slotLayout ?? .full(canvas.bounds)) != next {
+                captureRevision &+= 1
+                slotLayout = next.mode == "full" ? nil : next
+                layoutSlotView()
+            }
+            return
+        }
         if type == "pageBottom", isWorkspaceActive, isPageReady,
            let lift = webView.inputBarLift(from: body, epoch: webView.touchPolicy.epoch) {
             inputBarLift = lift
@@ -819,10 +886,20 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 polygons: polygons,
                 blocks: blocks
               ) else {
-            Logger.info("AppAgentWorkspace", "touch regions rejected: epoch=\(epoch) revision=\(revision) "
+            if webView.firstRejectedAt == nil {
+                webView.firstRejectedAt = ProcessInfo.processInfo.systemUptime
+            }
+            let reason = rects.count != rawRects.count || blocks.count != rawBlocks.count || !polygonsValid
+                ? "invalidShape" : webView.touchPolicy.rejection ?? "unknown"
+            Logger.info("AppAgentWorkspace", "touch regions rejected: reason=\(reason) epoch=\(epoch) revision=\(revision) "
                 + "viewport=\(Int(width))x\(Int(height)) native=\(Int(webView.bounds.width))x\(Int(webView.bounds.height))")
             webView.touchPolicyActive = false
             return
+        }
+        if let first = webView.firstRejectedAt {
+            let ms = Int((ProcessInfo.processInfo.systemUptime - first) * 1000)
+            Logger.info("AppAgentWorkspace", "touch regions recovered after \(ms)ms")
+            webView.firstRejectedAt = nil
         }
         if !rects.isEmpty || !polygons.isEmpty {
             Logger.info("AppAgentWorkspace", "touch regions accepted: regions=\(rects.count) "
@@ -838,10 +915,21 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return .null
         }
         let policy = webView.touchPolicy
-        let passing = webView.touchPolicyActive && webView.hasSlot
+        let layout = slotLayout ?? .full(canvas.bounds)
+        func coordinates(_ rect: CGRect) -> JSONValue {
+            .array([rect.minX, rect.minY, rect.width, rect.height].map { value in
+                .number(Double(value))
+            })
+        }
+        let passing = webView.touchPolicyActive && webView.hasSlot && !webView.slotClip.isEmpty
             && (!policy.regions.isEmpty || !policy.polygons.isEmpty)
         return .object([
             "slot": .bool(webView.hasSlot),
+            "slotLayout": webView.hasSlot ? .object([
+                "mode": .string(layout.mode),
+                "frame": coordinates(layout.frame),
+                "clip": coordinates(layout.clip)
+            ]) : .null,
             "mode": .string(webView.touchMode),
             "passesToSlot": .bool(passing),
             "regions": .number(Double(policy.regions.count)),
@@ -881,7 +969,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         let deadline = ProcessInfo.processInfo.systemUptime + 2.5
         if wait {
             // 等到页面绑定后固定取图目标。之后换页、换绑都丢弃结果。
-            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted)) {
+            while !isBound(to: session) || (webView != nil && (!isPageReady || !hasPainted || slotLayout?.mode == "pending")) {
                 guard isStillPresented(), isWorkspaceActive, !Task.isCancelled,
                       ProcessInfo.processInfo.systemUptime < deadline else {
                     return nil
@@ -893,7 +981,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return nil
         }
         let capturedWebView = webView
-        let source = slotView
+        let source = slotContainer.isHidden ? nil : slotView
+        let clip = slotContainer.frame
         let revision = captureRevision
         let webFrame = capturedWebView?.frame ?? bounds
 
@@ -968,6 +1057,8 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             (view.backgroundColor ?? .systemBackground).setFill()
             UIRectFill(bounds)
             if let slot {
+                renderer.cgContext.saveGState()
+                renderer.cgContext.clip(to: clip)
                 let frame = slot.convert(slot.bounds, to: view)
                 if let slotImage {
                     slotImage.draw(in: frame)
@@ -977,6 +1068,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                     slot.layer.render(in: renderer.cgContext)
                     renderer.cgContext.restoreGState()
                 }
+                renderer.cgContext.restoreGState()
             }
             capturedWebView?.drawGlassFallback(in: webFrame)
             webImage?.draw(in: webFrame)
@@ -1100,13 +1192,15 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private func receiveSheetPosition(_ body: [String: Any]) {
-        guard let slot = slotView as? any AppAgentWorkspaceSheetSlot,
+        guard slotView is any AppAgentWorkspaceSheetSlot,
               body["binding"] as? String == slotChannel?.id,
               let webView, Self.integer(body["epoch"]) == webView.touchPolicy.epoch else {
             return
         }
         if body["detent"] is NSNull {
-            slot.workspaceSheetDidChange(nil)
+            sheetPosition = nil
+            sheetReported = true
+            deliverSheetPosition(changedByUser: false)
             return
         }
         guard let name = body["detent"] as? String,
@@ -1114,11 +1208,29 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
               let top = (body["top"] as? NSNumber)?.doubleValue,
               let collapsed = (body["collapsedTop"] as? NSNumber)?.doubleValue,
               top.isFinite, collapsed.isFinite, top >= 0, collapsed >= top,
-              collapsed <= Double(slot.view.bounds.height) + 1 else {
+              collapsed <= Double(canvas.bounds.height) + 1 else {
             return
         }
-        slot.workspaceSheetDidChange(.init(detent: detent, top: CGFloat(top), collapsedTop: CGFloat(collapsed),
-                                            changedByUser: body["changedByUser"] as? Bool ?? false))
+        let changed = body["changedByUser"] as? Bool ?? false
+        sheetPosition = .init(detent: detent, top: CGFloat(top), collapsedTop: CGFloat(collapsed), changedByUser: changed)
+        sheetReported = true
+        deliverSheetPosition(changedByUser: changed)
+    }
+
+    private func deliverSheetPosition(changedByUser: Bool) {
+        guard let slot = slotView as? any AppAgentWorkspaceSheetSlot, !slotContainer.isHidden else {
+            return
+        }
+        guard let position = sheetPosition else {
+            slot.workspaceSheetDidChange(nil)
+            return
+        }
+        let frame = slot.view.frame
+        func local(_ top: CGFloat) -> CGFloat {
+            min(frame.height, max(0, top - frame.minY))
+        }
+        slot.workspaceSheetDidChange(.init(detent: position.detent, top: local(position.top),
+                                           collapsedTop: local(position.collapsedTop), changedByUser: changedByUser))
     }
 
     private var boundDescriptor: AppAgentWorkspaceSlot? {
@@ -1417,6 +1529,11 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         guard let webView else {
             return
         }
+        if slotLayout?.mode == "anchor", webView.bounds.size != webView.touchPolicy.nativeSize {
+            slotLayout = .hidden("pending")
+            captureRevision &+= 1
+            layoutSlotView()
+        }
         webView.invalidateTouchPolicy()
         if let window = webView.window, !keyboardFrame.isNull {
             let frame = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
@@ -1464,6 +1581,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             "hasSlot": webView.hasSlot,
             "prefersViewportSheet": (slotView as? any AppAgentWorkspaceSheetSlot)?.prefersViewportSheet ?? false,
             "slot": slotName ?? "",
+            "supportsDOMAnchor": boundDescriptor?.supportsDOMAnchor == true,
             "binding": slotChannel?.id ?? "",
             "commands": boundDescriptor?.commands ?? [:],
             "events": boundDescriptor?.events ?? [:],
@@ -1476,6 +1594,14 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 "left": insets.left
             ]
         ]
+    }
+
+    private func resetSlotLayout() {
+        slotLayout = nil
+        slotRevision = 0
+        sheetPosition = nil
+        sheetReported = false
+        webView?.slotClip = .zero
     }
 
     private func releaseWebView() {
@@ -1496,6 +1622,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         schemeHandler = nil
         webView.removeFromSuperview()
         self.webView = nil
+        resetSlotLayout()
         hasPainted = false
         isPageReady = false
         resetWebProgress()

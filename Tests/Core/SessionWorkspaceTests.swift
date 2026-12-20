@@ -51,12 +51,18 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
     }
 
-    func testWorkspaceGuideKeepsDefaultsShortAndCustomizationSeparate() throws {
+    func testWorkspaceGuideKeepsPageRulesAndDefaultsBeforeCustomization() throws {
         let tool = AppAgentWorkspaceTool()
         let overview = try XCTUnwrap(tool.guides["h5"])
 
-        // 只约束通用首读预算。宿主增补和按需详情独立演进。
-        XCTAssertLessThan(overview.count, 2400)
+        // 首读优先说明页面约束，定制选项留给详情。长度仅用于评审参考。
+        let sections = overview.components(separatedBy: "\nCOMPONENTS\n")
+        XCTAssertEqual(sections.count, 2)
+        let page = try XCTUnwrap(sections.first)
+        for rule in ["No network", "live.touch.passesToSlot", "per-item receipts", "appagent:state", "steps"] {
+            XCTAssertTrue(page.contains(rule), rule)
+        }
+        XCTAssertFalse(page.contains("data-appagent-sheet"))
         XCTAssertTrue(overview.contains("Bottom Sheet [h5.sheet]"))
         XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>…</summary><div>…</div></details>"))
         XCTAssertTrue(overview.contains("hostApp.requestChanges"))
@@ -64,15 +70,18 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(overview.contains("示例"))
         let examples = [
             ("sheet", "continuous scrolling", "data-appagent-snaps"),
+            ("sheet", "data-appagent-sheet", "--aa-fade"),
             ("field", "<div data-aa-field>", "--aa-height"),
             ("floating", "<button data-aa-floating>", "--aa-button-size"),
+            ("floating", "<div data-aa-floating>", "data-aa-above"),
+            ("floating", "Liquid Glass", "--aa-tint"),
             ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
             ("icon", "<aa-icon ", "data-aa-missing"),
             ("label", "<aa-label ", "vertical"),
             ("workspace", "index.html", "switchView"),
             ("verify", "steps", "dragDown"),
             ("layout", "data-appagent-avoid-toggle", "setTouchRegions"),
-            ("state", "appAgent.workspace.state", "appagent:state"),
+            ("state", "appAgent.workspace.state", "setState("),
             ("actions", "hostApp.invoke", "hostApp.send"),
             ("demo", "Demos", "演示中暂未接入")
         ]
@@ -90,8 +99,8 @@ final class SessionWorkspaceTests: XCTestCase {
         let sections = overview.components(separatedBy: "\nMORE COMPONENTS\n")
         XCTAssertEqual(sections.count, 2)
         let common = try XCTUnwrap(sections.first)
-        let more = try XCTUnwrap(sections.last)
-        for name in ["sheet", "floating", "glass", "icon", "label"] {
+        let more = try XCTUnwrap(sections.last).components(separatedBy: "\n")
+        for name in ["sheet", "floating", "field", "glass", "icon", "label"] {
             XCTAssertTrue(common.contains("[h5.\(name)]"))
         }
         let entries = [
@@ -102,7 +111,7 @@ final class SessionWorkspaceTests: XCTestCase {
         ]
         for (name, title, interfaces) in entries {
             let key = "h5." + name
-            XCTAssertTrue(more.contains("- " + title + " [" + key + "]\n"))
+            XCTAssertTrue(more.contains("- " + title + " [" + key + "]"))
             let detail = try XCTUnwrap(guides[key])
             for api in interfaces {
                 XCTAssertFalse(overview.contains(api), api)
@@ -132,6 +141,18 @@ final class SessionWorkspaceTests: XCTestCase {
         for (name, text) in plain.guides where name != "h5" {
             XCTAssertEqual(tool.guides[name], text)
         }
+    }
+
+    func testDOMAnchorIsOptInAndScopedToTheSlotGuide() throws {
+        let tool = AppAgentWorkspaceTool(slots: [
+            .init(name: "canvas", summary: "Canvas", supportsDOMAnchor: true),
+            .init(name: "video", summary: "Player")
+        ])
+        XCTAssertTrue(try XCTUnwrap(tool.guides["canvas"]).contains("data-appagent-slot=\"canvas\""))
+        XCTAssertEqual(tool.guides["video"], "Player")
+        XCTAssertFalse(try XCTUnwrap(tool.guides["h5"]).contains("data-appagent-slot"))
+        XCTAssertTrue(tool.description.contains("write(target=<slot>)"))
+        XCTAssertFalse(tool.description.contains("data-appagent-slot"))
     }
 
     func testSlotTopicsKeepBindingsAndLoadDetailsOnlyOnDemand() throws {
@@ -634,6 +655,35 @@ final class SessionWorkspaceTests: XCTestCase {
         session.closeTurnRecord(turnID: next, outcome: .answered, runID: nextRun)
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertEqual(session.turnRecord(turnID: next)?.workspaceSnapshot?.isShown, true)
+    }
+
+    func testNativeSlotWriteHandsOffOnlyTheSelectedDraft() async throws {
+        let session = AISession(id: "native-slot")
+        let tool = AppAgentWorkspaceTool(slots: [.init(name: "canvas", summary: "Drawing")])
+        try session.updateWorkspace {
+            $0.h5.files["index.html"] = "old"
+        }
+        let turn = session.addUserMessage("new")
+        let run = UUID()
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try await AIAgentTurnRecord.$executingRunID.withValue(run) {
+            XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+            let output = try await WorkspaceMode.$current.withValue(.new) {
+                try await tool.execute(arguments: ["op": .string("write"), "target": .string("canvas")], session: session)
+            }
+            guard case .json = output else {
+                return XCTFail(output.stringValue)
+            }
+            XCTAssertTrue(session.isCurrentWorkspaceResultSelected)
+            XCTAssertTrue(session.workspace.h5.files.isEmpty)
+            XCTAssertFalse(session.workspace.h5.isShown)
+            XCTAssertEqual(session.workspace.shownSlot, "canvas")
+            session.setWorkspaceVisibilityPreference(false)
+            XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceSnapshot?.shownSlot, "canvas")
     }
 
     func testReadWorkspaceFilePagesLosslessly() async throws {

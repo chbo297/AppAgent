@@ -293,7 +293,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   inputBar 回调 `inputBar(_:didDiscardAttachments:)`，控制器调 `AttachmentFileStaging.discard` 删掉那个目录。
   发送后的 `removeAllAttachments()` 不回调，文件要留给后续轮次用 `file` 工具读。漏删的（进程中途被杀、会话被永久删除）
   由 `AIAgent.restoreAll()` 之后的启动清扫兜底：没有任何会话（内存 + 存储里的活跃与废纸篓）引用、且放了超过 24 小时的目录才删。
-- **气泡里的缩略图按附件 id 缓存**（`AppAgentAttachmentImageCache`）：消息里存的是整张 JPEG 的 base64，滚动时不能每次整张解码。
+- **气泡里的缩略图按附件 id 缓存**（`AppAgentAttachmentImageCache`）：消息里存的是压缩图片的 base64（透明 PNG 保留透明通道，照片用 JPEG），滚动时不能每次整张解码。
   附件 id 也进 `ChatMessageHeightCache.Input` 和 `hasEquivalentContent`，否则行高不会因附件重测。
 
 ## 语音输入：底部面板与松手判定

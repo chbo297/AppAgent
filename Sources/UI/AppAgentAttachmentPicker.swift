@@ -215,14 +215,13 @@ final class AppAgentAttachmentPicker: NSObject {
         guard let data else {
             return nil
         }
-        let jpeg = await Task.detached(priority: .userInitiated) {
-            AttachmentImageProcessing.jpegData(from: data)
+        let prepared = await Task.detached(priority: .userInitiated) {
+            AttachmentImageProcessing.prepareAttachment(from: data, name: name)
         }.value
-        guard let jpeg else {
+        guard let (attachment, bytes) = prepared else {
             return nil
         }
-        let attachment = AIAgentMessage.Attachment.image(jpegData: jpeg, name: name)
-        if let thumbnail = AppAgentAttachmentImageCache.downsample(jpeg, maxPixelSize: 240) {
+        if let thumbnail = AppAgentAttachmentImageCache.downsample(bytes, maxPixelSize: 240) {
             AppAgentAttachmentImageCache.shared.store(thumbnail, for: attachment.id)
         }
         return attachment
@@ -252,7 +251,7 @@ final class AppAgentAttachmentPicker: NSObject {
     }
 
     private static func loadImageData(from provider: NSItemProvider) async -> Data? {
-        let type = UTType.image.identifier
+        let type = provider.registeredTypeIdentifiers.contains(UTType.png.identifier) ? UTType.png.identifier : UTType.image.identifier
         guard provider.hasItemConformingToTypeIdentifier(type) else {
             return nil
         }

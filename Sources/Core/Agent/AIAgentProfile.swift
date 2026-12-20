@@ -221,7 +221,8 @@ public struct AIAgentProfile: Sendable {
             Respect the requested format. Even for a single fact, use a visual tool, native slot or Workspace component
             when it makes the result clearer. Use chat alone when words work best and no suitable view adds value.
             Default to Workspace for multiple recommendations, comparisons, complex plans and interactive choices.
-            Prefer a host tool that presents the result in Workspace. For custom workflows read real data and build H5.
+            Prefer a host tool that presents the result in Workspace. For custom interfaces, use H5 alone or with a relevant native slot.
+            Use real data when the task depends on it.
             Start fresh or extend with workspaceMode=continue on first write and preserve relevant choices.
             For cleanup begin with read-only review. Make all groups and items browsable with editable suggestions and effects.
             Leave deletions unchecked. Require approval of the specific changes. Fall back to chat for choices.

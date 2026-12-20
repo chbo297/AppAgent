@@ -52,6 +52,27 @@ enum H5Tests {
     }
 
     static func contentTests() {
+        run("slot/scale, clip and reject unsafe rectangles") {
+            let bounds = CGRect(x: 0, y: 0, width: 200, height: 400)
+            let message: [String: Any] = ["mode": "anchor", "viewport": [400, 800],
+                                       "frame": [-20, 40, 240, 120], "clip": [0, 60, 400, 180]]
+            let encoded = try JSONSerialization.data(withJSONObject: message)
+            guard var body = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+                throw H5TestFailure(description: "Invalid slot message")
+            }
+            let layout = WorkspaceSlotLayout.resolve(body, in: bounds)
+            try require(layout.frame == CGRect(x: -10, y: 20, width: 120, height: 60), "frame")
+            try require(layout.clip == CGRect(x: 0, y: 30, width: 110, height: 50), "clip")
+            body["frame"] = [10, 64, 300.25, 200.25] as [CGFloat]
+            let fractional = WorkspaceSlotLayout.resolve(body, in: bounds)
+            try require(fractional.frame == CGRect(x: 5, y: 32, width: 151, height: 101), "integral surface")
+            try require(fractional.clip == CGRect(x: 5, y: 32, width: 150.125, height: 88), "fractional clip")
+            for frame: [CGFloat] in [[0, 0, 9999, 100], [0, 0, -1, 10], [.nan, 0, 1, 1], [0, 0]] {
+                body["frame"] = frame
+                try require(WorkspaceSlotLayout.resolve(body, in: bounds).clip.isEmpty)
+            }
+            try require(WorkspaceSlotLayout.resolve(["mode": "full"], in: bounds) == .full(bounds))
+        }
         run("content/titles fall back to session title, then 工作区") {
             try require(try content().title == "fallback")
             let empty = try AppAgentWorkspaceH5Content(workspace: workspace(), fallbackTitle: "")
@@ -155,6 +176,16 @@ enum H5Tests {
             policy.invalidate(size: CGSize(width: 800, height: 400))
             try require(policy.epoch == epoch + 1 && policy.revision == 0 && policy.regions.isEmpty)
             try require(!policy.accept(epoch: epoch, revision: 2, viewport: size, rects: [region]))
+        }
+        run("touch/rejection reason resets when geometry catches up") {
+            var policy = try seeded()
+            let epoch = policy.epoch
+            try require(!policy.accept(epoch: epoch, revision: 2, viewport: CGSize(width: 400, height: 740), rects: [region]))
+            try require(policy.rejection == "aspectRatio" && policy.regions.isEmpty)
+            try require(policy.accept(epoch: epoch, revision: 3, viewport: size, rects: [region]))
+            try require(policy.rejection == nil)
+            try require(!policy.accept(epoch: epoch, revision: 2, viewport: size, rects: [region]))
+            try require(policy.rejection == "stale" && policy.regions.isEmpty)
         }
         run("touch/uniform scale, hit/miss, current size and occlusions") {
             var policy = AppAgentWorkspaceUIPolicy()

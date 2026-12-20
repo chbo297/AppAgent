@@ -104,11 +104,35 @@ extension AIAgentMessage {
 
 // MARK: - Image processing
 
-/// 相册图片发给模型前的缩放与压缩：长边封顶、统一转 JPEG（HEIC / PNG 一并处理，方向按 EXIF 摆正）。
+/// 相册图片限制长边并校正方向。保留透明 PNG 的通道，普通照片压缩为 JPEG。
 public enum AttachmentImageProcessing {
     /// 长边上限。Anthropic 建议不超过 1568px，再大只会被服务端缩小、白占上行流量和上下文。
     public static let maximumPixelSize = 1568
     public static let compressionQuality = 0.8
+
+    static func prepareAttachment(from data: Data, name: String) -> (attachment: AIAgentMessage.Attachment, data: Data)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        if CGImageSourceGetType(source) as String? == UTType.png.identifier,
+           let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           metadata[kCGImagePropertyHasAlpha] as? Bool == true {
+            // 保留透明通道。高噪声图片先降分辨率，避免把大文件直接发送给模型。
+            for limit in [maximumPixelSize, 1024, 768] {
+                guard let png = encode(source, type: .png, maximumPixelSize: limit), png.count <= 5 * 1024 * 1024 else {
+                    continue
+                }
+                let filename = (name as NSString).deletingPathExtension + ".png"
+                let image = AIAgentMessage.ImageAttachment(data: png, mediaType: "image/png")
+                return (.init(kind: .image, name: filename, mediaType: image.mediaType, byteCount: png.count, image: image), png)
+            }
+            return nil
+        }
+        guard let jpeg = encode(source, type: .jpeg, maximumPixelSize: maximumPixelSize) else {
+            return nil
+        }
+        return (.image(jpegData: jpeg, name: name), jpeg)
+    }
 
     public static func jpegData(
         from data: Data,
@@ -118,6 +142,11 @@ public enum AttachmentImageProcessing {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
+        return encode(source, type: .jpeg, maximumPixelSize: maximumPixelSize, quality: compressionQuality)
+    }
+
+    private static func encode(_ source: CGImageSource, type: UTType, maximumPixelSize: Int,
+                               quality: Double = compressionQuality) -> Data? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -129,15 +158,13 @@ public enum AttachmentImageProcessing {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             output,
-            UTType.jpeg.identifier as CFString,
+            type.identifier as CFString,
             1,
             nil
         ) else {
             return nil
         }
-        let properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: compressionQuality
-        ]
+        let properties: [CFString: Any] = type == .jpeg ? [kCGImageDestinationLossyCompressionQuality: quality] : [:]
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             return nil
