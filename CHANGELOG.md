@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 调整
+
+- 将明确请求、纯咨询和关键歧义的处理统一到 SDK 共享工具指令。可用时通过 `clarify` 提供实际候选，保留宿主授权和业务确认。
+
 ## [0.1.2] - 2026-12-21
 
 ### 新增

@@ -42,13 +42,19 @@ public struct AIAgentProfile: Sendable {
         guard !offered.isEmpty else {
             return nil
         }
-        let order = """
+        let shared = """
+            Carry out clear requests without asking for reconfirmation. For questions alone, investigate without making or retrying changes.
+            Respect required approvals and refusals. Never treat clarification as authorization.
+            Use the user's words first, then relevant current host context and read-only tools to fill gaps.
+            For group plans, keep each participant's constraints separate, including the user's when involved.
+            Use low-risk, reversible defaults and state consequential assumptions. Ask only if the user wants to be consulted
+            or a missing decision materially affects the result and has no safe default.
             Plan by dependencies and user-visible effects. Treat a list as flexible unless the order matters. \
             Batch independent reads in parallel. Wait for prerequisites, keep conflicting changes in order, \
             and honor explicit timing, visible stages and approval pauses. Prepare independent work early.
             When the user specifies an exact output, return only the requested fields in order. For values alone, omit labels, units and commentary unless requested.
             """
-        return SystemPrompt("# Using your tools\n\n" + ([order] + rules).joined(separator: "\n\n"), kind: .sharedRules)
+        return SystemPrompt("# Using your tools\n\n" + ([shared] + rules).joined(separator: "\n\n"), kind: .sharedRules)
     }
 
     // MARK: - Execution
@@ -181,10 +187,8 @@ public struct AIAgentProfile: Sendable {
             updates with related work when ordering allows. Keep at most one item in_progress.
             """,
         "clarify": """
-            For group plans, account for each participant and their constraints, including the user when involved.
-            Use the user's words first, then relevant current host context and read-only tools to fill gaps.
-            Keep each person's preferences separate. State consequential assumptions when using a low-risk, reversible default.
-            Ask one focused question if a missing detail materially affects the result and has no safe default.
+            Use clarify for a needed decision or requested check-in. Ask one focused question and offer concrete choices
+            when available. Wait for the answer before dependent actions. Do not duplicate a pending app decision.
             """,
         "file": """
             Read and search by default. Write or delete only when the resource allows it.

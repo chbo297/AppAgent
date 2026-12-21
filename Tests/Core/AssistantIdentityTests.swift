@@ -216,7 +216,7 @@ final class AssistantIdentityTests: XCTestCase {
         XCTAssertFalse(SystemPrompt.joinedText(filtered).contains("# Using your tools"))
     }
 
-    func testPlanningAndDisplayGuidanceFollowSessionToolAvailability() async throws {
+    func testDecisionRulesAndDisplayGuidanceFollowSessionToolAvailability() async throws {
         let tools = ToolCentral()
         await tools.register(ClarifyTool())
         await tools.register(AppAgentWorkspaceTool())
@@ -225,11 +225,10 @@ final class AssistantIdentityTests: XCTestCase {
             toolCentral: tools
         )
         let session = await agent.createSession()
-        let planning = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["clarify"])
+        let clarification = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["clarify"])
         let workspaceGuide = try XCTUnwrap(AIAgentProfile.defaultBuiltInToolPrompts["workspace"])
-        XCTAssertTrue(planning.contains("each participant"))
-        XCTAssertTrue(planning.contains("current host context"))
-        XCTAssertTrue(planning.contains("no safe default"))
+        XCTAssertTrue(clarification.contains("Use clarify"))
+        XCTAssertTrue(clarification.contains("concrete choices"))
         XCTAssertTrue(workspaceGuide.contains("Even for a single fact"))
         XCTAssertTrue(workspaceGuide.contains("multiple recommendations"))
         XCTAssertTrue(workspaceGuide.contains("no suitable view adds value"))
@@ -247,13 +246,25 @@ final class AssistantIdentityTests: XCTestCase {
 
         let enabled = await session.executor.assembleSystemPrompt(session: session)
         let instructions = SystemPrompt.joinedText(enabled)
-        XCTAssertTrue(instructions.contains(planning))
+        XCTAssertEqual(instructions.components(separatedBy: clarification).count, 2)
         XCTAssertTrue(instructions.contains(workspaceGuide))
 
         session.toolPolicy = .init(excludedNames: ["workspace"])
         let chatOnly = await session.executor.assembleSystemPrompt(session: session)
-        XCTAssertTrue(SystemPrompt.joinedText(chatOnly).contains(planning))
+        XCTAssertTrue(SystemPrompt.joinedText(chatOnly).contains(clarification))
         XCTAssertFalse(SystemPrompt.joinedText(chatOnly).contains(workspaceGuide))
+
+        session.toolPolicy = .init(excludedNames: ["clarify"])
+        let withoutCard = SystemPrompt.joinedText(await session.executor.assembleSystemPrompt(session: session))
+        XCTAssertFalse(withoutCard.contains(clarification))
+        for text in [instructions, withoutCard] {
+            XCTAssertTrue(text.contains("without asking for reconfirmation"))
+            XCTAssertTrue(text.contains("without making or retrying changes"))
+            XCTAssertTrue(text.contains("required approvals"))
+            XCTAssertTrue(text.contains("each participant"))
+            XCTAssertTrue(text.contains("current host context"))
+            XCTAssertTrue(text.contains("no safe default"))
+        }
     }
 
     func testWorkspaceReadCanAccompanyIndependentLookups() {

@@ -11,12 +11,12 @@ import Foundation
 /// Reference: hermes-agent `clarify` tool.
 public struct ClarifyTool: ToolProtocol {
     public let name = "clarify"
-    public let description = "Ask a focused question or request feedback when the user asks to be consulted. Free text is always available."
+    public let description = "Ask the user a question and wait for their answer. Free text is always available."
     public let parameters = Tool.Schema(
         properties: [
             "question": .string(description: "The question to present to the user."),
             "choices": .array(
-                description: "Omit for an open-ended question. Do not add an Other choice.",
+                description: "Up to four distinct options. Omit for open-ended input. Do not add an Other choice.",
                 items: .string(),
                 maxItems: 4
             )
