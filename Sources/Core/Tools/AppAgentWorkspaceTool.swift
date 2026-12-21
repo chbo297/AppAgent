@@ -169,6 +169,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             if !slot.commands.isEmpty || !slot.events.isEmpty {
                 guide += "\nUse appAgent.workspace.slot('\(slot.name)').invoke(name, args) returning {ok,result|error}, "
                     + "and .on(name, payload => ...) returning an unsubscribe function."
+                    + " Slot arguments are limited to 16 KiB. Serialize slot and host calls together, coalescing repeated updates."
                 guide += slot.overview.guide
             }
             if let design = slot.designGuide, !design.isEmpty {
@@ -206,7 +207,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             "new": .string(description: "Replacement."),
             "paths": .array(description: "delete_files: files to remove.", items: .string()),
             "state": .object(description: "write/set_state: string values, null deletes."),
-            "target": .string(description: "write: slot. show_layer/hide_layer: h5, slot or omit for all. switch_view: workspace/chatPanel.",
+            "target": .string(description: "write: slot. show_layer/hide_layer: h5, slot or workspace (default). switch_view: workspace/chatPanel.",
                               enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
                                   !slotNames.contains(target)
                               }),
@@ -386,12 +387,18 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         if op != "read" {
             // 重配与工具表刷新之间的短窗口也只读所属 agent 的元数据，不查询 UI。
             let configured = session.agentMask?.agent?.workspaceToolOverride ?? self
+            let changesVisibility = op == "show_layer" || op == "hide_layer"
+            var mutation = arguments
+            // 整体显隐和 switch_view 共用 workspace 名称，已注册的同名插槽优先。
+            if changesVisibility, arguments["target"] == .string("workspace"), !configured.slotNames.contains("workspace") {
+                mutation.removeValue(forKey: "target")
+            }
             do {
                 let updated = try session.updateWorkspace { workspace in
                     try Task.checkCancellation()
-                    try configured.apply(op, arguments: arguments, to: &workspace)
+                    try configured.apply(op, arguments: mutation, to: &workspace)
                 }
-                if (op == "show_layer" || op == "hide_layer") && arguments["target"] == nil {
+                if changesVisibility && mutation["target"] == nil {
                     session.setWorkspaceVisibilityPreference(op == "show_layer")
                 }
                 if ["show_layer", "write", "edit", "set_state"].contains(op), updated.hasContent {
@@ -403,7 +410,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                                                                resultIsReady: trigger == "now")
                 }
                 // 文件和状态提交即完成。WebView 在通知后异步加载，此刻的诊断可能属于上一个文档。
-                if op != "show_layer" && op != "hide_layer" {
+                if !changesVisibility {
                     let binding = session.uiBinding
                     let onScreen = session.isEditingDisplayedWorkspace && binding?.isWorkspaceVisible == true
                     let receipt = Self.overview(revealLayout ? session.workspace : updated, onScreen: onScreen,

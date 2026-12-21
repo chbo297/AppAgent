@@ -17,7 +17,7 @@ public enum SessionLifecycleError: Error, LocalizedError, Sendable {
         case .conflict(let id): return "Session '\(id)' already exists in the destination."
         case .running(let id): return "Session '\(id)' is running or has an unfinished turn. Stop it and wait for completion first."
         case .invalid(let message): return message
-        case .historyReadOnly: return "此会话使用较新的存储格式或有无法读取的记录。已保留原文件，可查看已恢复的历史。"
+        case .historyReadOnly: return "此会话的存储格式不兼容或有无法读取的记录。已保留原文件，可只读查看已恢复的历史。"
         }
     }
 }

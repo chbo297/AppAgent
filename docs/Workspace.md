@@ -338,7 +338,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 
 - `read`（`path` 直接读取文件，长文本用返回的 `nextOffset` 作为 `offset` 续读）/ `write`（`files`、`title`、`replace_all`，可选 `state` 按键合并，值为字符串或 null）/ `edit`（单处传 `path`、`old`、`new`。多处传 `edits`，可共用外层 `path` 或逐项指定，省略时编辑 `index.html`。最多 32 处，按序精确匹配，任一项缺失或不唯一则整批不提交）
   / `delete_files`（`paths`）/ `set_state`（`state 中的值为 string 或 null`）/ `clear_h5`。
-- `show_layer` / `hide_layer` 配 `target`：不传是整个工作区（各层设置保留）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
+- `show_layer` / `hide_layer` 配 `target`：不传是整个工作区（各层设置保留），也可显式传 `workspace`（若宿主注册了同名插槽，则优先指向插槽）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 首次展示可用 `write` 同时指定 `target` 为已注册插槽、`trigger=preview` 以及可选的 `steps`，一次写入、挂载并检查。只选插槽不抢前台，未知插槽整批拒绝。
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
@@ -361,7 +361,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 页面用 `const slot = appAgent.workspace.slot(name)` 获取接口。`slot.on(event, callback)` 可在首个布局前订阅，
 返回取消函数，监听随文档销毁。`slot.capabilities` 在有效布局到达后返回 commands/events 字典；
 此时 `await slot.invoke(command, args)` 返回 `{ok,result}` 或 `{ok:false,error}`。
-命令参数及事件载荷最多 16 KiB。页面首次展示或重载时，可调用宿主声明的读取命令获取当前值。
+命令参数及事件载荷最多 16 KiB。插槽命令与宿主 invoke、requestChanges 共用一个在途请求，忙时返回 code=busy。合并连续刷新，只提交最新状态，不在逐帧、布局或回调中无限重试。页面首次展示或重载时，可调用宿主声明的读取命令获取当前值。
 
 原生分发使用 `__appAgentSlotEvent(documentID,binding,slot,name,payload)`，
 接收命令使用 `slotCommand`（slot、binding、command、args、callID）。SDK 验证当前文档、会话、绑定和能力声明；
@@ -369,6 +369,8 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 带原生插槽时，`AppAgentWorkspaceTouchBridge.script` 提供同一套穿透调度。滚动或拖动页内面板时，网页暂时接住新触摸，停稳后恢复自动穿透。 自动模式将 SDK 面板及把手视为完整交互区域，吸附动画结束或取消后再按最终几何恢复穿透。
 
 预览与保存页共用 `AppAgentWorkspaceGlassWebView` 和触摸脚本。渲染器传入 `hasSlot` 生成样式，核对文档和激活状态后将 `glass` 消息交给 `updateGlass(_:epoch:)`，触摸布局失效时调用 `invalidateGlassInteraction()`，等新布局替换旧热区和材质。页面撤下、重新导航或 WebKit 进程终止时调用 `resetGlass()`。每页最多处理前 8 个标记，每组最多 8 个可见按钮。松手时重新验证布局版本与命中元素，再触发原按钮的点击。
+
+首屏读取宿主数据或执行插槽命令前先检查 `appAgent.workspace.layout?.active`，尚未就绪就用 `window.addEventListener("appagent:layout", init, {once:true})` 等待首次有效布局。DOM 加载完成不能保证原生绑定已就绪。后续布局变化不应重放用户操作。
 
 布局分别提供系统安全区与实际遮挡。读取 `window.appAgent.workspace.layout` 或监听 `appagent:layout`。
 首个布局前为 null。快照包含 version、active、hasSlot、epoch、width、height、insets、inputMode 和 overlays。

@@ -1211,9 +1211,16 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
               let name = body["command"] as? String, boundDescriptor?.commands[name] != nil,
               let endpoint = slotView as? any AppAgentWorkspaceInteractiveSlot,
               let args = body["args"] as? [String: Any], JSONSerialization.isValidJSONObject(args),
-              let data = try? JSONSerialization.data(withJSONObject: args), data.count <= 16_384,
-              let arguments = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {
+              let data = try? JSONSerialization.data(withJSONObject: args) else {
             deliverInvokeResult(callID: callID, output: .error("slot command unavailable or invalid arguments"))
+            return
+        }
+        guard data.count <= 16_384 else {
+            deliverInvokeResult(callID: callID, output: .error("slot arguments exceed 16 KiB; reduce the payload before retrying"))
+            return
+        }
+        guard let arguments = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {
+            deliverInvokeResult(callID: callID, output: .error("invalid slot command arguments"))
             return
         }
         let document = webView

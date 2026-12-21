@@ -362,6 +362,11 @@ public struct AppAgentActivityTimeline: Equatable {
 
     // MARK: - 摘要（折叠时显示）
 
+    // 工具声明可能先于实际调度，不能用最后一条声明代表整个批次的执行情况。
+    static func pendingToolTitle(count: Int, single: @autoclosure () -> String) -> String {
+        count > 1 ? "等待 \(count) 项工具返回" : single()
+    }
+
     /// 折叠行主标题：进行中显示当前动作，终局保留过程入口与失败信息。
     public func headerTitle(now: Date = Date()) -> String {
         if isRunning {
@@ -385,10 +390,15 @@ public struct AppAgentActivityTimeline: Equatable {
             default:
                 break
             }
-            if let tool = items.last(where: {
+            let pending = items.filter {
                 $0.kind == .tool && $0.state == .running
-            }) {
-                return round + "执行 \(tool.title)…"
+            }
+            if let tool = pending.last {
+                let action = Self.pendingToolTitle(count: pending.count, single: "执行 \(tool.title)…")
+                guard stage == .tooling else {
+                    return round + action
+                }
+                return round + action + " · 已用 \(max(0, Int(elapsed(now: now)))) 秒"
             }
             // 重建时历史通知追加在末尾，当前动作仍由执行阶段和最近的活动决定。
             let latestActivity = items.last {

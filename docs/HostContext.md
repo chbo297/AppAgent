@@ -255,8 +255,7 @@ app_workspace
 - 是否触发页面导航；
 - 是否可能产生状态变化。
 
-`app_state` 不再作为普通模型工具注册。当前宿主状态通过 Host State Snapshot/Delta
-自动注入，避免模型在每一轮中重复调用一个只读状态工具。
+当前宿主状态通过 Host State Snapshot/Delta 自动注入。需要按需查询时，宿主可以单独注册 `AppStateTool`。
 
 最终稳定工具面如下：
 
@@ -1286,6 +1285,8 @@ await session.removeHostStateProvider()
 - **事件**不是状态，比对不出来，由 `postEvent` 告诉 SDK，随下一帧发出、只发一次。
   自己实现来源的宿主可以调 `session.hostStateReporter.post(_:)`。
 - 无参 `app_state()` 从同一来源读取摘要。宿主可用 `AppStateTool(queryProvider:)` 注册只读字段及查询参数；按需查询返回结构化结果，自动上下文仍只发送摘要。
+- UIKit 宿主需要读取当前页文字时，让查询提供者实现 `HostVisiblePageProvider` 并在参数枚举中声明 `scope=page, field=visibleContent`。返回已加载的业务页根视图、页面类型，以及复用同一页面时可核对的业务标识。SDK 校验前台会话和场景，读取前后核对身份。无需将视图强行加载到内存。
+- `sections` 按 `source` 和 `inViewport` 区分原生与网页文字、屏内与屏外。屏内按布局和裁剪范围估算，不判断逐像素遮挡。只读已挂载的视图和当前可见网页容器中的已加载内容，不翻页、不触发网络加载。跳过输入框、显式隐藏节点和 SDK 自身界面。已知选择状态带标记，文字本身不证明业务成功。超过预算或部分容器未就绪时可能返回 `truncated=true`。
 - **来源解析**：Session Context 持有 `defaultContext` 的 live 引用，已有会话在 Agent 释放后仍使用该来源；
   新建的 detached mask 不带动态来源，需要显式传入 Session Context。每个会话的 reporter 独立保存模型基线与事件进度。
   `AIAgentContext.hostStateProvider` 每次赋值刷新 UUID 绑定身份（支持值类型，不要求 AnyObject）；只改 Profile 或请求模型不会重置。

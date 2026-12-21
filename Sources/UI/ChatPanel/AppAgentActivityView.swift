@@ -241,7 +241,7 @@ final class AppAgentActivityView: UIView {
         headerControl.isHidden = timeline.failedStage != nil
         let title = timeline.headerTitle()
         updateTitle(title)
-        waitingTimeline = timeline.isRunning && timeline.stage == .requesting ? timeline : nil
+        waitingTimeline = timeline.isRunning && (timeline.stage == .requesting || timeline.stage == .tooling) ? timeline : nil
         updateWaitTimer()
         titleLabel.isHidden = title.isEmpty
         titleLabel.textColor = timeline.failedStage == nil ? AppAgentAppearance.secondaryText : .systemRed

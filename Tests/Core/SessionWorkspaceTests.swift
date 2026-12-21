@@ -59,11 +59,13 @@ final class SessionWorkspaceTests: XCTestCase {
         let sections = overview.components(separatedBy: "\nCOMPONENTS\n")
         XCTAssertEqual(sections.count, 2)
         let page = try XCTUnwrap(sections.first)
-        for rule in ["No network", "live.touch.passesToSlot", "per-item receipts", "appagent:state", "steps"] {
+        for rule in ["No network", "live.touch.passesToSlot", "per-item receipts", "appagent:state", "appagent:layout", "Coalesce updates", "steps"] {
             XCTAssertTrue(page.contains(rule), rule)
         }
         XCTAssertFalse(page.contains("data-appagent-sheet"))
         XCTAssertTrue(overview.contains("Bottom Sheet [h5.sheet]"))
+        XCTAssertTrue(overview.contains("data-aa-above"))
+        XCTAssertTrue(overview.contains("No divider by default"))
         XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>…</summary><div>…</div></details>"))
         XCTAssertTrue(overview.contains("hostApp.requestChanges"))
         XCTAssertTrue(overview.contains("explicit submit"))
@@ -73,7 +75,7 @@ final class SessionWorkspaceTests: XCTestCase {
             ("sheet", "data-appagent-sheet", "--aa-fade"),
             ("field", "<div data-aa-field>", "--aa-height"),
             ("floating", "<button data-aa-floating>", "--aa-button-size"),
-            ("floating", "<div data-aa-floating>", "data-aa-above"),
+            ("floating", "<div data-aa-floating>", "--aa-gap"),
             ("floating", "Liquid Glass", "--aa-tint"),
             ("glass", "data-appagent-glass=\"interactive\"", "border-radius"),
             ("icon", "<aa-icon ", "data-aa-missing"),
@@ -83,6 +85,7 @@ final class SessionWorkspaceTests: XCTestCase {
             ("layout", "data-appagent-avoid-toggle", "setTouchRegions"),
             ("state", "appAgent.workspace.state", "setState("),
             ("actions", "hostApp.invoke", "hostApp.send"),
+            ("actions", "appagent:layout", "layout?.active"),
             ("demo", "Demos", "演示中暂未接入")
         ]
         for (topic, usage, option) in examples {
@@ -597,6 +600,25 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
         XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
+    }
+
+    func testWorkspaceLayerTargetKeepsSelectionAndRespectsSlotNames() async throws {
+        let session = AISession(id: "layer-target")
+        let tool = AppAgentWorkspaceTool()
+        try session.updateWorkspace {
+            $0.h5.files["index.html"] = "panel"
+            $0.isShown = true
+        }
+        let hide: [String: JSONValue] = ["op": .string("hide_layer"), "target": .string("workspace")]
+        _ = try await tool.execute(arguments: hide, session: session)
+        XCTAssertFalse(session.workspace.isShown)
+        XCTAssertTrue(session.workspace.h5.isShown)
+        _ = try await tool.execute(arguments: ["op": .string("show_layer"), "target": .string("workspace")], session: session)
+        XCTAssertTrue(session.workspace.isShown)
+        let host = AppAgentWorkspaceTool(slots: [AppAgentWorkspaceSlot(name: "workspace", summary: "Host slot")])
+        _ = try await host.execute(arguments: hide, session: session)
+        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(session.workspace.slots["workspace"]?.isShown, false)
     }
 
     func testSwitchViewWithoutTriggerOffersExistingWorkspaceWithoutTakingFocus() async throws {

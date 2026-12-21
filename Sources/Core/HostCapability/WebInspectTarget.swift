@@ -123,5 +123,88 @@ extension DefaultWebInspectProvider {
         try Task.checkCancellation()
         return text
     }
+
+    struct VisibleText: Decodable {
+        let texts: [String]
+        let outside: [String]
+        let truncated: Bool
+    }
+
+    /// One isolated, read-only pass per visible container. Ignore form values and
+    /// hidden descendants. Restrict the CSS viewport to the native clipping rectangle.
+    @MainActor
+    func visibleText(in view: WKWebView, rect: CGRect, context: HostInspectionContext) async throws -> VisibleText {
+        let id = Self.identity(for: view)
+        let before = WebInspectTarget(view, id: id, context: context, environment: environment)
+        let bounds = view.bounds
+        guard before.isVisible, !before.isLoading, !bounds.isEmpty else {
+            throw WebInspectError.targetUnavailable
+        }
+        let clip = [(rect.minX - bounds.minX) / bounds.width, (rect.minY - bounds.minY) / bounds.height,
+                    (rect.maxX - bounds.minX) / bounds.width, (rect.maxY - bounds.minY) / bounds.height]
+        let script = #"""
+        (() => {
+          const [x,y,r,b] = \#(clip);
+          const texts = [], outside = [], range = document.createRange();
+          let budget = 4000, truncated = false;
+          function add(text, visible, state) {
+            const values = visible ? texts : outside;
+            if (values.length >= 160 || text.length > 768) { truncated = true; return; }
+            if (text.trim()) values.push(state + text.trim().replace(/\s+/g,' '));
+          }
+          function walk(node, left, top, right, bottom, opacity, state) {
+            if (--budget < 0) { truncated = true; return; }
+            function intersects(box) {
+              return box.width && box.height && left < right && top < bottom &&
+                box.right > left && box.bottom > top && box.left < right && box.top < bottom;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+              if (!node.data.trim()) return;
+              range.selectNodeContents(node);
+              const boxes = range.getClientRects();
+              if (boxes.length) add(node.data, Array.from(boxes).some(intersects), state);
+              return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE || node.isContentEditable ||
+                node.matches('input,textarea,script,style,noscript,template,iframe,[hidden],[aria-hidden="true"]')) return;
+            const css = getComputedStyle(node);
+            opacity *= +css.opacity;
+            if (css.display === 'none' || css.visibility !== 'visible' || opacity <= .01 ||
+                css.webkitTextSecurity && css.webkitTextSecurity !== 'none') return;
+            if (node.tagName === 'SELECT') {
+              const visible = intersects(node.getBoundingClientRect());
+              for (const option of node.selectedOptions) add(option.label, visible, '[selected] ');
+              return;
+            }
+            const selected = node.getAttribute('aria-selected') ?? node.getAttribute('aria-checked');
+            if (selected === 'true') state = '[selected] ';
+            if (selected === 'false') state = '[unselected] ';
+            if (css.overflowX !== 'visible' || css.overflowY !== 'visible') {
+              const box = node.getBoundingClientRect();
+              if (css.overflowX !== 'visible') { left = Math.max(left,box.left); right = Math.min(right,box.right); }
+              if (css.overflowY !== 'visible') { top = Math.max(top,box.top); bottom = Math.min(bottom,box.bottom); }
+            }
+            for (const child of node.childNodes) {
+              walk(child, left, top, right, bottom, opacity, state);
+              if (budget < 0 || (texts.length >= 160 && outside.length >= 160)) { truncated = true; break; }
+            }
+          }
+          if (document.body) walk(document.body, x*innerWidth, y*innerHeight, r*innerWidth, b*innerHeight, 1, '');
+          return JSON.stringify({texts,outside,truncated});
+        })()
+        """#
+        let text = try await boundedDOMRead {
+            try self.validatePage(before)
+            switch await self.evaluate(script, on: view, pageWorld: false) {
+            case .value(let text): return text
+            case .failure: throw WebInspectError.targetUnavailable
+            }
+        }
+        try validatePage(before)
+        guard bounds == view.bounds else {
+            throw WebInspectError.pageChanged
+        }
+        return try JSONDecoder().decode(VisibleText.self, from: Data(text.utf8))
+    }
 }
 #endif

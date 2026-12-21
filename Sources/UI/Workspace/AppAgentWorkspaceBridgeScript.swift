@@ -142,7 +142,7 @@ enum AppAgentWorkspaceBridgeScript {
             }
             function callHost(type, tool, args) {
                 if (pendingInvoke) {
-                    return Promise.resolve({ok: false, error: "another invoke is running"});
+                    return Promise.resolve({ok: false, code: "busy", error: "another invoke is running"});
                 }
                 const payload = actionPayload(tool, args);
                 if (!payload) {
@@ -731,8 +731,11 @@ public enum AppAgentWorkspaceSlotBridge {
             },
             invoke(command, args) {
                 const payload = actionPayload(command, args);
-                if (!current() || !payload || pendingInvoke || !Object.prototype.hasOwnProperty.call(layout.commands, command)) {
-                    return Promise.resolve({ok: false, error: "slot unavailable, busy or invalid command"});
+                if (pendingInvoke) {
+                    return Promise.resolve({ok: false, code: "busy", error: "another invoke is running"});
+                }
+                if (!current() || !payload || !Object.prototype.hasOwnProperty.call(layout.commands, command)) {
+                    return Promise.resolve({ok: false, error: "slot unavailable or invalid command arguments"});
                 }
                 return request({type: "slotCommand", slot: name, command, args: payload, binding: layout.binding});
             },

@@ -288,3 +288,190 @@ enum UIKitInspectionError: Error, LocalizedError {
     }
 }
 #endif
+
+#if canImport(UIKit) && canImport(WebKit)
+import WebKit
+
+/// The host supplies the page boundary and an optional identity for reused pages.
+/// A read is ephemeral. The identity is for validation only and is never exported.
+@MainActor
+public struct HostVisiblePage {
+    let root: UIView
+    let kind: String
+    private let identity: String?
+
+    public init(root: UIView, kind: String, identity: String? = nil) {
+        self.root = root
+        self.kind = kind
+        self.identity = identity
+    }
+
+    func matches(_ other: Self) -> Bool {
+        root === other.root && kind == other.kind && identity == other.identity
+    }
+
+    func read(context: HostInspectionContext, web: DefaultWebInspectProvider = .shared) async throws -> Tool.Output {
+        guard context.scope == .host,
+              let clip = WebInspectVisibility.visibleRect(root, context: context, environment: web.environment) else {
+            return .error("The host page is not visible.")
+        }
+        var content = VisiblePageText()
+        content.visit(root, in: root, clip: clip, opacity: 1)
+        for (view, rect) in content.webViews {
+            try Task.checkCancellation()
+            guard view.isDescendant(of: root) || view === root else {
+                return .error("The web container left this page.")
+            }
+            do {
+                let result = try await web.visibleText(in: view, rect: rect, context: context)
+                content.pages.append(result)
+                content.truncated = content.truncated || result.truncated
+            } catch WebInspectError.pageChanged {
+                return .error("Web content changed. Read the current page again.")
+            } catch {
+                try Task.checkCancellation()
+                content.truncated = true
+            }
+        }
+        guard WebInspectVisibility.visibleRect(root, context: context, environment: web.environment) == clip,
+              content.webViews.allSatisfy({ view, rect in
+                  (view === root || view.isDescendant(of: root)) &&
+                      WebInspectVisibility.visibleRect(view, context: context, environment: web.environment)?.integral == rect
+              }) else {
+            return .error("The host page moved during the read.")
+        }
+        return content.output(kind: kind)
+    }
+}
+
+@MainActor
+private struct VisiblePageText {
+    var webViews: [(WKWebView, CGRect)] = []
+    var truncated = false
+    var pages: [DefaultWebInspectProvider.VisibleText] = []
+    private var native: [String] = []
+    private var outside: [String] = []
+    private var remainingViews = 3000
+    private var lastFrame: CGRect?
+
+    // Spend the shared budget on the viewport first. Keep repeated values from
+    // distinct rows, and distinguish loaded content outside the viewport.
+    func output(kind: String) -> Tool.Output {
+        var sections: [JSONValue] = []
+        var partial = truncated
+        var remaining = 6000
+        let encoder = JSONEncoder()
+        for inViewport in [true, false] {
+            let labels = inViewport ? native : outside
+            let duplicates = Set(labels)
+            func add(_ source: String, _ texts: [String]) {
+                var values: [JSONValue] = []
+                for text in texts {
+                    if source == "web" && duplicates.contains(text) {
+                        continue
+                    }
+                    guard let size = try? encoder.encode(text).count, size + 1 <= remaining else {
+                        partial = true
+                        break
+                    }
+                    remaining -= size + 1
+                    values.append(.string(text))
+                }
+                if !values.isEmpty {
+                    sections.append(.object(["source": .string(source), "inViewport": .bool(inViewport),
+                                             "texts": .array(values)]))
+                }
+            }
+            add("native", labels)
+            for page in pages {
+                add("web", inViewport ? page.texts : page.outside)
+            }
+        }
+        return .json(.object(["pageKind": .string(kind), "sections": .array(sections),
+                              "truncated": .bool(partial)]))
+    }
+
+    private mutating func add(_ raw: String, frame: CGRect, inViewport: Bool) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            return
+        }
+        let previous = inViewport ? native.last : outside.last
+        guard frame != lastFrame || text != previous else {
+            return
+        }
+        guard text.utf8.count <= 768, (inViewport ? native.count : outside.count) < 160 else {
+            truncated = true
+            return
+        }
+        lastFrame = frame
+        if inViewport {
+            native.append(text)
+        } else {
+            outside.append(text)
+        }
+    }
+
+    mutating func visit(_ view: UIView, in root: UIView, clip: CGRect, opacity: CGFloat) {
+        guard remainingViews > 0 else {
+            truncated = true
+            return
+        }
+        remainingViews -= 1
+        let alpha = opacity * view.alpha
+        guard !view.isHidden, alpha > 0.01, !(view is UITextField), !(view is UITextView),
+              !HostInspectionUIKit.isAppAgentOwned(view) else {
+            return
+        }
+        let frame = view.convert(view.bounds, to: root)
+        let rect = frame.intersection(clip)
+        let inViewport = rect.width >= 1 && rect.height >= 1
+        if let web = view as? WKWebView {
+            guard inViewport else {
+                return
+            }
+            if webViews.count < 3 {
+                webViews.append((web, root.convert(rect, to: web).integral))
+            } else {
+                truncated = true
+            }
+            return
+        }
+        if let segments = view as? UISegmentedControl {
+            for index in 0..<segments.numberOfSegments {
+                if let title = segments.titleForSegment(at: index) {
+                    let state = index == segments.selectedSegmentIndex ? "[selected] " : "[unselected] "
+                    add(state + title, frame: frame, inViewport: inViewport)
+                }
+            }
+            return
+        }
+        if let toggle = view as? UISwitch {
+            add(toggle.isOn ? "[switch on]" : "[switch off]", frame: frame, inViewport: inViewport)
+            return
+        }
+        // Buttons expose their title label. Hosts can supply custom rendered text.
+        let label = view as? UILabel
+        if let text = label?.text ?? DefaultRuntimeInspectProvider.renderedText?(view) {
+            if (label?.textColor?.cgColor.alpha ?? 1) > 0.01 {
+                add(text, frame: frame, inViewport: inViewport)
+            }
+            return
+        }
+        var children = view.subviews
+        // Reuse order is not display order. Keep the internal order of each row intact.
+        if view is UITableView || view is UICollectionView {
+            children.sort {
+                $0.frame.minY < $1.frame.minY
+            }
+        }
+        for child in children {
+            visit(child, in: root, clip: view.clipsToBounds ? rect : clip, opacity: alpha)
+            if remainingViews <= 0 {
+                truncated = true
+                break
+            }
+        }
+    }
+}
+#endif

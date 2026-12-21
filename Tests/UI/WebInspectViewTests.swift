@@ -129,6 +129,131 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertNil(message)
     }
 
+    func testVisibleContentSeparatesClippedWebTextAndExcludesInputs() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        try await js("""
+            document.body.innerHTML = '<div>Shared</div><p>Shown</p><input value="private">' +
+              '<div style="display:none">hidden</div><textarea>draft</textarea>' +
+              '<div style="opacity:0">invisible</div><span aria-hidden="true">stale</span>' +
+              '<div contenteditable>editing</div><div style="height:1px;overflow:hidden"><div style="margin-top:100px">cut</div></div>' +
+              '<div style="position:absolute;top:3000px">below</div>' +
+              '<select><option selected>one</option><option>two</option></select>' +
+              '<span aria-selected="false">other</span>';
+            """, in: p.web)
+        let label = UILabel(frame: CGRect(x: 0, y: 655, width: 100, height: 35))
+        label.text = "Shared"
+        p.window.addSubview(label)
+        let page = HostVisiblePage(root: p.window, kind: "mixed", identity: "a")
+        XCTAssertFalse(page.matches(HostVisiblePage(root: p.window, kind: "mixed", identity: "b")))
+        let result = try await page.read(context: p.context, web: p.provider)
+        guard case .json(let object) = result else {
+            return XCTFail(result.stringValue)
+        }
+        XCTAssertEqual(object["truncated"], .bool(false))
+        XCTAssertEqual(object["sections"], .array([
+            .object(["source": .string("native"), "inViewport": .bool(true), "texts": .array([.string("Shared")])]),
+            .object(["source": .string("web"), "inViewport": .bool(true),
+                     "texts": .array([.string("Shown"), .string("[selected] one"), .string("[unselected] other")])]),
+            .object(["source": .string("web"), "inViewport": .bool(false), "texts": .array([.string("cut"), .string("below")])])
+        ]))
+    }
+
+    func testVisibleContentKeepsLoadedRowsSeparateFromHiddenStates() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        p.web.isHidden = true
+        let list = UIScrollView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        list.contentSize = CGSize(width: 200, height: 200)
+        list.showsVerticalScrollIndicator = false
+        p.window.addSubview(list)
+        for i in 1...11 {
+            let label = UILabel(frame: CGRect(x: 0, y: (i - 1) * 20, width: 100, height: 20))
+            label.text = String(i)
+            label.isHidden = i == 11
+            list.addSubview(label)
+        }
+        let options = UISegmentedControl(items: ["A", "B"])
+        options.frame = CGRect(x: 0, y: 120, width: 200, height: 35)
+        options.selectedSegmentIndex = 0
+        p.window.addSubview(options)
+        let page = HostVisiblePage(root: p.window, kind: "list")
+        for offset in [0, 100] {
+            list.contentOffset.y = CGFloat(offset)
+            let output = try await page.read(context: p.context, web: p.provider)
+            guard case .json(let object) = output, let sections = object["sections"]?.arrayValue,
+                  sections.count == 2 else {
+                return XCTFail(output.stringValue)
+            }
+            let first = (1...5).map {
+                JSONValue.string(String($0))
+            }
+            let second = (6...10).map {
+                JSONValue.string(String($0))
+            }
+            XCTAssertEqual(sections[0]["inViewport"], .bool(true))
+            XCTAssertEqual(sections[0]["texts"], .array((offset == 0 ? first : second) +
+                [.string("[selected] A"), .string("[unselected] B")]))
+            XCTAssertEqual(sections[1]["inViewport"], .bool(false))
+            XCTAssertEqual(sections[1]["texts"], .array(offset == 0 ? second : first))
+        }
+    }
+
+    func testVisibleContentBoundsAndOwnership() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        p.web.isHidden = true
+        let row = CGRect(x: 0, y: 0, width: 150, height: 24)
+        let field = UITextField(frame: row)
+        field.isSecureTextEntry = true
+        let secret = UILabel(frame: row)
+        secret.text = "secret"
+        field.addSubview(secret)
+        p.window.addSubview(field)
+        let owned = UIView(frame: row)
+        HostInspectionUIKit.markAppAgentOwned(owned)
+        let label = UILabel(frame: row)
+        label.text = "agent"
+        owned.addSubview(label)
+        p.window.addSubview(owned)
+        let clipped = UIView(frame: row)
+        clipped.clipsToBounds = true
+        let below = UILabel(frame: row.offsetBy(dx: 0, dy: 40))
+        below.text = "offscreen"
+        clipped.addSubview(below)
+        p.window.addSubview(clipped)
+        let transparent = UILabel(frame: row)
+        transparent.text = "transparent"
+        transparent.textColor = .clear
+        p.window.addSubview(transparent)
+        for index in 0..<30 {
+            let text = UILabel(frame: row.offsetBy(dx: 0, dy: CGFloat(index * 20)))
+            text.text = String(repeating: "界", count: 128)
+            p.window.addSubview(text)
+        }
+        let page = HostVisiblePage(root: p.window, kind: "native")
+        let output = try await page.read(context: p.context, web: p.provider)
+        guard case .json(let object) = output else {
+            return XCTFail(output.stringValue)
+        }
+        XCTAssertEqual(object["truncated"], .bool(true))
+        XCTAssertLessThan(output.stringValue.utf8.count, 8192)
+        XCTAssertTrue(output.stringValue.contains("界"))
+        for excluded in ["secret", "agent", "transparent"] {
+            XCTAssertFalse(output.stringValue.contains(excluded))
+        }
+        let wrong = try await page.read(context: .init(sceneIdentifier: "wrong"), web: p.provider)
+        guard case .error = wrong else {
+            return XCTFail("Wrong scene")
+        }
+    }
+
     func testIdentityContractAndRegistryDoNotRetainWebView() async throws {
         weak var weakWeb: WKWebView?
         weak var weakControl: WKWebView?

@@ -10,6 +10,19 @@ import UIKit
 @MainActor
 final class AppAgentActivityTimelineTests: XCTestCase {
 
+    func testPendingToolsFollowReceiptsAndElapsedTime() {
+        let start = Date(timeIntervalSince1970: 100)
+        var timeline = AppAgentActivityTimeline(startedAt: start)
+        timeline.setStage(.tooling)
+        timeline.startTool(id: "slow", name: "lookup", argumentsPreview: "")
+        timeline.startTool(id: "fast", name: "read", argumentsPreview: "")
+        XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(4)), "第 1 轮 · 等待 2 项工具返回 · 已用 4 秒")
+        timeline.failTool(id: "fast", name: "read", message: "failed")
+        XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(17)), "第 1 轮 · 执行 lookup… · 已用 17 秒")
+        timeline.finishTool(id: "slow", resultPreview: "done")
+        XCTAssertFalse(timeline.headerTitle().contains("已用"))
+    }
+
     func testConsecutiveThinkingMergesIntoOneStep() {
         var timeline = AppAgentActivityTimeline()
         timeline.appendThinking("先看")

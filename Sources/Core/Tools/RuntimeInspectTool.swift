@@ -39,7 +39,7 @@ public struct RuntimeInspectTool: ToolProtocol, SessionUIBoundTool {
         switch facet {
         case .ui:
             return """
-                Inspect and operate native UI. For pixels use screenshot, for H5 use web inspection.
+                Inspect and operate native UI. For a field, use view_find with a short label or unit. For pixels use screenshot, for H5 use web inspection.
                 """
         case .objects:
             let base = "Inspect runtime objects, edit properties or call methods. For UI classes use app_ui with includeClasses=true."
@@ -495,8 +495,8 @@ extension RuntimeInspectTool {
         SEE WHAT IS ON SCREEN
         - ui_hierarchy: windows, the page (view controller) stack and the meaningful views (text, \
         controls, host classes). Wrapper layers are skipped; big subtrees collapse to "⊞ N views" with \
-        the path to expand. Start here. detail='full' dumps everything and is very large.
-        - view_tree (path?, maxDepth?): expand one subtree; omit path for the window root.
+        the path to expand. Use for orientation. detail='full' dumps everything and is very large.
+        - view_tree (path?, maxDepth?): expand a small subtree. For collapsed or truncated text, use view_find.
         - view_find (text): views in every in-scope window whose text, title, placeholder or \
         accessibility label contains the text, with path, page and whether it is on screen. Use it when \
         you know the words; the summary collapses long lists. Native views only, not H5.
@@ -504,8 +504,7 @@ extension RuntimeInspectTool {
         - Pages are named by the host's page names and purposes, falling back to the page title; a class \
         name appears only for a page the host never described. For class names and code-level detail, \
         load debug if available. Wait for the result, then use the options listed on app_ui.
-        - Typical flow: ui_hierarchy → view_tree on the interesting path, or view_find for known text → \
-        view_info → act.
+        - Match text to the current screen and intended item. An embedded web view alone does not identify the content owner.
         - Leave confirmation dialogs to the user. Never use UI actions to bypass missing data operations
           or decide which of the user's items to delete. Paths are transient. After a stale path, inspect
           again only if the requested action still requires UI. Never retry by guessing a nearby index.

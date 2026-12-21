@@ -438,32 +438,31 @@ public final class AgentWorkspaceUI: NSObject {
               !record.isFinished, record.stage != .finished else {
             return nil
         }
-        let call = record.stage == .tooling ? runningTool(for: session, runID: runID) : nil
-        let title = call.map { call in
-            host?.workspaceProgressTitle(for: call) ?? "正在执行 \(call.name)…"
+        let activity = session.uiState.runActivity.flatMap {
+            $0.runID == runID ? $0 : nil
         }
+        let title = record.stage == .tooling ? activity.flatMap(pendingToolTitle) : nil
         let text = record.stage == .streaming ? session.uiState.currentAttemptTextExcerpt(runID: runID) : ""
-        let activity = session.uiState.runActivity
-        let request = activity?.runID == runID ? activity?.requestProgress : nil
-        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title, request: request)
+        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title, request: activity?.requestProgress)
     }
 
-    private func runningTool(for session: AISession, runID: UUID) -> AIAgentMessage.ToolCall? {
-        guard let activity = session.uiState.runActivity, activity.runID == runID else {
-            return nil
-        }
-        var returned: Set<String> = []
-        for event in activity.events.reversed() {
+    private func pendingToolTitle(_ activity: SessionRunActivity) -> String? {
+        var pending: [String: AIAgentMessage.ToolCall] = [:]
+        for event in activity.events {
             switch event.value {
+            case .toolStarted(let call):
+                pending[call.id] = call
             case .toolCompleted(let id, _), .toolFailed(let id, _, _):
-                returned.insert(id)
-            case .toolStarted(let call) where !returned.contains(call.id):
-                return call
+                pending.removeValue(forKey: id)
             default:
                 break
             }
         }
-        return nil
+        guard let call = pending.values.first else {
+            return nil
+        }
+        return AppAgentActivityTimeline.pendingToolTitle(count: pending.count,
+            single: host?.workspaceProgressTitle(for: call) ?? "正在执行 \(call.name)…")
     }
 
     func chatViewControllerDidHidePanel(_ sender: AppAgentViewController) {

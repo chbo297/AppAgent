@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 新增
+
+- 宿主可按需启用 `app_state(scope: "page", field: "visibleContent")`，分开返回当前页屏内与已加载的屏外文字，保留明确的选择状态。自动摘要不变。
+- Workspace 组件索引直接说明悬浮按钮组如何跟随面板及默认材质。
+
+### 修复
+
+- 原生页面查询说明优先按字段文字查找，避免长视图树被截断后漏读页面内容。
+- 对话面板与工作区按实际回执显示待返回的工具数量，最后一项单独显示。对话面板在工具阶段沿用本次回答的计时。
+- Workspace 页面指南补充原生布局就绪条件，避免首屏在文档解析时过早调用宿主或插槽。明确连续输入时合并请求、复用结果与停止空闲任务。插槽和宿主调用共用通道，忙时回传 busy，参数超长时说明 16 KiB 上限。
+
 ## [0.1.1] - 2026-12-21
 
 ### 新增

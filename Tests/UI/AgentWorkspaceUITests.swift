@@ -1495,6 +1495,18 @@ final class AgentWorkspaceUITests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertTrue(progress.accessibilityLabel?.contains("canvas_draw") == true)
+        session.uiState.appendRunActivity(.toolStarted(.init(id: "read", name: "lookup", arguments: [:])),
+                                          runID: run, turnID: turn)
+        for _ in 0..<100 where progress.accessibilityLabel != "等待 2 项工具返回" {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(progress.accessibilityLabel, "等待 2 项工具返回")
+        session.uiState.appendRunActivity(.toolCompleted(id: "read", result: .text("found")),
+                                          runID: run, turnID: turn)
+        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") != true {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(progress.accessibilityLabel?.contains("canvas_draw") == true)
         session.uiState.appendRunActivity(.toolCompleted(id: "draw", result: .text("drawn")),
                                           runID: run, turnID: turn)
         for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") == true {

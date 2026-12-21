@@ -46,9 +46,13 @@ struct WebInspectEnvironment: Sendable {
 enum WebInspectVisibility {
 
     static func isVisible(_ view: UIView, context: HostInspectionContext, environment: WebInspectEnvironment = .live) -> Bool {
+        visibleRect(view, context: context, environment: environment) != nil
+    }
+
+    static func visibleRect(_ view: UIView, context: HostInspectionContext, environment: WebInspectEnvironment) -> CGRect? {
         guard let window = environment.root(for: view, context: context),
               environment.includes(view, context: context) else {
-            return false
+            return nil
         }
         var rect = view.convert(view.bounds, to: window).intersection(window.bounds)
         var opacity: CGFloat = 1
@@ -56,18 +60,21 @@ enum WebInspectVisibility {
         let ownership = HostInspectionContext(scope: context.scope)
         while let node = current {
             guard HostInspectionUIKit.canTraverse(node, context: ownership) else {
-                return false
+                return nil
             }
             opacity *= node.alpha
             if node.isHidden || opacity <= 0.01 {
-                return false
+                return nil
             }
             if node.clipsToBounds {
                 rect = rect.intersection(node.convert(node.bounds, to: window))
             }
             current = node.superview
         }
-        return !rect.isNull && rect.width > 1 && rect.height > 1
+        guard !rect.isNull && rect.width > 1 && rect.height > 1 else {
+            return nil
+        }
+        return window.convert(rect, to: view)
     }
 }
 

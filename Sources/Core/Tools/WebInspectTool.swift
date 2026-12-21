@@ -17,6 +17,8 @@ public struct WebInspectTool: ToolProtocol {
         element is missing, hidden, clipped or the wrong size, which node is at a screen point, what \
         the page logged or failed to load, or a JS-bridge problem (console capture). Reads run in an \
         isolated JS world and do not affect the page; 'eval' runs arbitrary JS and asks the user first. \
+        Default host scope excludes AppAgent Workspace. For generated pages first use workspace \
+        read without a path for live diagnostics and verify for interaction checks.
         The first call returns the full usage guide.
         """
     public let usageGuide: String? = Self.guide

@@ -2152,8 +2152,10 @@ extension H5Tests {
             let count = browser.messages(ofType: "invoke").count
             _ = try browser.evaluate("""
             window.invokeResults = [];
+            window.slotConflict = null;
             window.hostApp.invoke("open_page", {route: "search", params: {query: "咖啡"}})
                 .then(result => window.invokeResults.push(result));
+            window.appAgent.workspace.slot("map").invoke("read", {}).then(r => window.slotConflict = r.code);
             window.hostApp.invoke("open_page", {route: "search", params: {query: "第二次"}})
                 .then(result => window.invokeResults.push(result));
             null
@@ -2169,7 +2171,7 @@ extension H5Tests {
                   params?["query"] == "咖啡" else {
                 throw H5TestFailure(description: "malformed invoke payload: \(message)")
             }
-            try browser.waitForJS("window.invokeResults.length === 1 && window.invokeResults[0].ok === false")
+            try browser.waitForJS("window.invokeResults.length === 1 && !window.invokeResults[0].ok && window.invokeResults[0].code === 'busy' && window.slotConflict === 'busy'")
             try require(browser.messages(ofType: "invoke").count == count + 1)
             _ = try browser.evaluate("window.__appAgentInvokeResult(\(callID + 100), {ok: true, result: 'stale'}); null")
             _ = try browser.evaluate("window.__appAgentInvokeResult(\(callID), {ok: true, result: 'opened'}); null")

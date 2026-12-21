@@ -31,7 +31,9 @@ extension AppAgentWorkspaceTool {
                 main sheet explicitly set data-appagent-sheet-layout="viewport". Dragging expands it before
                 scrolling and scrolls to the top before collapsing. Inertia continues across the boundary.
                 To match a starting height set only data-appagent-initial="40%" or "300px". This replaces
-                the 50% stop and keeps collapsed and full (top safe edge). Over a native slot the non-fading panel
+                the 50% stop and keeps collapsed and full (top safe edge). Percent uses height after top and
+                bottom reservations. Check the actual top edge with the page bar and input present.
+                Over a native slot the non-fading panel
                 uses glass. Keep it transparent, or use data-appagent-sheet-material="plain" for custom CSS.
                 Only for custom stops set data-appagent-snaps="collapsed 50% 100%" (% of available height
                 or px). One fixes height. Initial must then match a stop (default second or only).
@@ -41,11 +43,11 @@ extension AppAgentWorkspaceTool {
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
                 """),
             Topic("floating", "Floating Buttons · Liquid Glass", """
-                <button data-aa-floating>…</button> or <div data-aa-floating>…</div> for a group.
+                <button data-aa-floating>…</button> or <div data-aa-floating>…</div> for a group. Add data-aa-above to follow a sheet. No divider by default.
                 """, detail: """
                 Place over a transparent area of the native slot. Use CSS for position, --aa-button-size
                 (44px), --aa-radius (pill), --aa-icon-size (22px) and flex-direction (column).
-                Add data-aa-above to follow a sheet (optional ID, --aa-gap:12px). For page-wide tools above sheets use data-aa-layer="page".
+                Set data-aa-above to the sheet ID for multiple sheets (--aa-gap:12px). Check clearance at the highest stop. For page-wide tools above sheets use data-aa-layer="page".
                 Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
                 Shared glass has no divider. iOS 26 adds press feedback, older systems blur.
                 Customize shape, size or tint directly. Only data-aa-floating="plain" replaces glass.
@@ -146,11 +148,18 @@ extension AppAgentWorkspaceTool {
                 objects. Use nonempty keys up to 256 bytes and at most 128 KiB total.
                 """),
             Topic("actions", "App actions", """
+                For initial host reads and slot commands wait for the first active appagent:layout. DOM ready is too early.
+                Keep heavy calls out of frame, input and layout loops. Coalesce updates. Stop frame loops when idle and resume on input.
                 Keep local actions in the DOM. For registered reads or navigation await hostApp.invoke(name, args).
                   For data changes use only hostApp.requestChanges(name, args) on explicit submit.
                   Check ok and per-item receipts. Show errors inline. Keep drafts on cancel or failure.
                 """, detail: """
-                Pass a JSON object. invoke and requestChanges share one in-flight call. Await ok and result
+                For initial reads: if (appAgent.workspace.layout?.active) init(); else window.addEventListener("appagent:layout", init, {once:true});
+                Do not use a timer or replay user actions on layout changes.
+                Reuse recent results. For changing inputs use a minimum interval plus a maximum wait during
+                continuous changes. Keep one request in flight and only the latest pending input. Drop stale
+                replies. Avoid feedback loops and unbounded retries. Pause when hidden. Test sustained input and idle.
+                Pass a JSON object. slot.invoke, hostApp.invoke and requestChanges share one in-flight call. Await ok and result
                 or error. After changes reload verified data. The default invoke timeout is 12 s.
                 Accepted page opens reveal the App and minimize chat. hostApp.send(name, args) returns only
                 whether the request was sent. Use it only when no result is needed. Never use send or invoke
@@ -187,7 +196,7 @@ extension AppAgentWorkspaceTool {
             \(topics.map(\.summary).joined(separator: "\n"))
 
             COMPONENTS
-            Floating controls, fields and floating tabs use glass by default.
+            Reuse matching components before hand-building controls. Floating controls, fields and floating tabs use glass by default.
             \(components.map(\.summary).joined(separator: "\n"))
 
             MORE COMPONENTS
