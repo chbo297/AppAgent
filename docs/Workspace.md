@@ -272,16 +272,21 @@ H5 快照与原生取图在同一轮主线程调用中发起。普通插槽默�
 
 ## 谁负责什么
 
-- **AppAgent** 提供 `workspace` 工具。`AgentWorkspaceUI` 和 `Sources/UI/Workspace/` 下的实现管理容器、页面、H5 加载与安全边界、触摸分配和收放按钮，并在切会话、面板显隐、退后台和内存告警时管理视图生命周期。
-- **宿主扩展（可选）** 实现 `AppAgentWorkspaceHost`，通过 `workspaceSlots` 声明插槽，按名称创建 `AppAgentWorkspaceSlotView`，负责控件内部的绘制与交互。宿主决定哪些页面动作可用，并处理动作参数和结果。
-- **操作入口** 宿主自行注册业务工具。需要操作前台视图时，用 `ui.workspace.slotView(named:forSession:)` 按会话取视图。
-  纯数据直接经所属 `AISession.updateSlotContent(_:slot:)` / `slotContent(slot:)` 读写业务内容，
-  经 `updateSlotState(_:slot:)` / `slotState(slot:)` 读写交互配置，不查当前 UI，也不依赖是否存在工作区 UI。
-  更新是合并字典，value 为 nil 删除键；两份字典互不改动，统一校验和落盘。
+AppAgent 提供 `workspace` 工具。`AgentWorkspaceUI` 管理画布、H5 加载与安全、触摸分配和收放按钮。SDK 在切换会话、面板显隐、退后台或内存告警时管理视图生命周期。
 
-这和 `AppAgentUIDelegate` 是两套通道：`AppAgentUIDelegate` 说的是 AppAgent 整体挡住了宿主什么、宿主要它让出什么；
-这里说的是工作区页面和宿主插槽视图之间的事。工作区导航开关由 SDK 独立维护，不占用或覆盖
-`ui.navigationAccessory` / `ui.onNavigationAccessoryTapped`（宿主自己的配套页面开关）。
+宿主通过 [AppAgentWorkspaceHost](../Sources/UI/Workspace/AppAgentWorkspaceHost.swift) 按需扩展工作区。
+
+| 宿主要做什么 | 接口 |
+|---|---|
+| 添加原生控件 | 用 `workspaceSlots` 声明插槽，在 `makeWorkspaceSlotView(named:)` 创建 `AppAgentWorkspaceSlotView`。控件自行绘制和处理交互 |
+| 允许页面调用宿主功能 | `workspaceCanPerformPageAction(_:)` 检查动作名，`workspacePerformPageAction(_:params:session:)` 处理请求并返回结果 |
+| 操作前台控件 | 用 `ui.workspace.slotView(named:forSession:)` 取指定会话的视图 |
+| 读写业务数据 | 调用所属 `AISession` 的 `slotContent(slot:)` 和 `updateSlotContent(_:slot:)` |
+| 读写交互状态 | 调用所属 `AISession` 的 `slotState(slot:)` 和 `updateSlotState(_:slot:)` |
+
+宿主自行注册业务工具。读写数据无需创建视图。两份字典分别合并更新，传 `nil` 删除对应键，SDK 统一校验和保存。
+
+宿主通过 `AppAgentUIDelegate` 协调界面遮挡和避让。工作区导航由 SDK 管理，`ui.navigationAccessory` 和 `ui.onNavigationAccessoryTapped` 留给宿主自己的页面。
 
 ## 接入
 
