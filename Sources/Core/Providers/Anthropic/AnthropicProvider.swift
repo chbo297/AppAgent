@@ -294,6 +294,21 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         trace: ProviderWireTrace,
         continuation: AsyncThrowingStream<ProviderStreamEvent, Error>.Continuation
     ) async throws {
+        let bytes = try await responseBytes(request: request, trace: trace)
+        var decoder = ProviderSSEStreamDecoder(apiProtocol: trace.apiProtocol, trace: trace, tools: tools)
+        defer {
+            if trace.apiProtocol == .openaiResponses {
+                Logger.debug("ModelHTTP", "streamMetrics request=\(trace.requestID) \(decoder.responseMetrics.summary)")
+            }
+        }
+        try await decoder.consume(bytes) { event in
+            continuation.yield(event)
+        }
+        trace.record(phase: "eof", payload: "lines=\(decoder.lineCount)")
+        continuation.finish()
+    }
+
+    private func responseBytes(request: URLRequest, trace: ProviderWireTrace) async throws -> URLSession.AsyncBytes {
         let activity = StreamIdleGuard.Activity.current
         let observer = request.httpBody?.isEmpty == false ? activity.map {
             UploadObserver($0, requestID: trace.requestID)
@@ -311,8 +326,7 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         }
         activity?.onPhase?(.receiving)
         guard let httpResponse = response as? HTTPURLResponse else {
-            continuation.finish(throwing: ModelError.invalidResponse)
-            return
+            throw ModelError.invalidResponse
         }
         // 只记录用于排查的响应元信息，认证头、Cookie 和 URL query 不进入日志。
         trace.record(
@@ -328,22 +342,11 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
                 trace.record(phase: "http_error_body", sequence: sequence, payload: line)
                 body += line
             }
-            continuation.finish(throwing: ModelError.httpError(
-                statusCode: httpResponse.statusCode, body: body, advice: HTTPRetryAdvice(httpResponse)))
-            return
+            throw ModelError.httpError(
+                statusCode: httpResponse.statusCode, body: body, advice: HTTPRetryAdvice(httpResponse))
         }
 
-        var decoder = ProviderSSEStreamDecoder(apiProtocol: trace.apiProtocol, trace: trace, tools: tools)
-        defer {
-            if trace.apiProtocol == .openaiResponses {
-                Logger.debug("ModelHTTP", "streamMetrics request=\(trace.requestID) \(decoder.responseMetrics.summary)")
-            }
-        }
-        try await decoder.consume(bytes) { event in
-            continuation.yield(event)
-        }
-        trace.record(phase: "eof", payload: "lines=\(decoder.lineCount)")
-        continuation.finish()
+        return bytes
     }
 
     // MARK: - Private
@@ -576,6 +579,59 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
     }
 }
 
+extension AnthropicProvider: NativeWebSearching {
+    func webCompletion(prompt: String, limit: Int, modelId: String, automatic: Bool) async throws -> NativeSearchResult? {
+        try await concurrencyLimiter.withPermit {
+            try Task.checkCancellation()
+            let config = self.configuration
+            guard let model = config.models.first(where: { spec in
+                spec.id == modelId
+            }) else {
+                return nil
+            }
+            var request = try self.buildRequest(
+                messages: [.user(prompt)], system: [], tools: [], modelId: modelId,
+                maxTokens: min(1024, model.maxTokens, config.defaultRequestMaxTokens), configuration: config
+            )
+            guard let data = request.httpBody,
+                  var body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw ModelError.invalidResponse
+            }
+            switch config.apiProtocol {
+            case .openaiResponses:
+                body["tools"] = [["type": "web_search", "search_context_size": "low"]]
+                body["tool_choice"] = automatic ? "auto" : "required"
+                if automatic {
+                    body["max_tool_calls"] = 1
+                }
+                body["store"] = false
+            case .openaiCompletions:
+                guard !automatic else {
+                    return nil
+                }
+                body["web_search_options"] = ["search_context_size": "low"]
+            case .anthropicMessages:
+                body["tools"] = [["type": "web_search_20250305", "name": "web_search", "max_uses": 1]]
+            default:
+                return nil
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let trace = ProviderWireTrace(requestID: UUID().uuidString, apiProtocol: config.apiProtocol,
+                                          secrets: [config.apiKey] + Array(config.customHeaders.values))
+            return try await ModelRequestLogContext.$origin.withValue(automatic ? "suggestion" : "web_search") {
+                let bytes = try await self.responseBytes(request: request, trace: trace)
+                var decoder = ProviderSSEStreamDecoder(apiProtocol: config.apiProtocol, trace: trace)
+                decoder.search = NativeSearchResult(limit: limit)
+                try await decoder.consume(bytes) { _ in
+                    // The decoder aggregates the answer and its citations together.
+                }
+                try Task.checkCancellation()
+                return decoder.search
+            }
+        }
+    }
+}
+
 /// 记录应用层报文；不记录认证头。完整 payload 分块后仍走既有日志轮转与导出。
 /// 请求体与逐行响应只在 `Logger.logsProviderPayloads` 打开时完整记录；其余阶段（状态、错误、结束路径）总是记录。
 struct ProviderWireTrace: Sendable {
@@ -615,6 +671,7 @@ struct ProviderSSEStreamDecoder {
     private(set) var lineCount = 0
     private(set) var responseMetrics = ResponsesStreamMetrics()
     private var receivedTerminal = false
+    var search: NativeSearchResult?
 
     init(apiProtocol: APIProtocol, trace: ProviderWireTrace, tools: [ContentOrCacheControl<any ToolProtocol>] = []) {
         self.tools = tools
@@ -721,6 +778,9 @@ struct ProviderSSEStreamDecoder {
         } catch ModelError.malformedToolCall(let detail) where apiProtocol != .openaiResponses {
             Logger.warning("ModelHTTP", "\(detail)，chunk=\(event.data.prefix(500))")
             throw ModelError.malformedToolCall(detail)
+        }
+        if search != nil, !receivedTerminal {
+            search?.record(event, events: events, api: apiProtocol)
         }
         return events.filter { event in
             if case .usage = event { return true }

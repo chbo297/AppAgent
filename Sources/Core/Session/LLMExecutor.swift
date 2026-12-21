@@ -1520,13 +1520,15 @@ public final class LLMExecutor: @unchecked Sendable {
                     } != nil
                 let (toolResultParts, terminalError, output, allSucceeded) = await Tool.$directCompletionRequested.withValue(direct) {
                     await ToolLocalValues.$current.withValue(localValues) {
-                        await executeToolsConcurrently(
-                            calls: toolCalls,
-                            invalidReferences: invalidReferences,
-                            session: session,
-                            loopDetector: &state.loopDetector,
-                            journal: journal
-                        )
+                        await WebSearchTool.$runModel.withValue(state.model) {
+                            await executeToolsConcurrently(
+                                calls: toolCalls,
+                                invalidReferences: invalidReferences,
+                                session: session,
+                                loopDetector: &state.loopDetector,
+                                journal: journal
+                            )
+                        }
                     }
                 }
 

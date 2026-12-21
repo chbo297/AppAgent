@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 宿主可按需启用 `app_state(scope: "page", field: "visibleContent")`，分开返回当前页屏内与已加载的屏外文字，保留明确的选择状态。自动摘要不变。
 - Workspace 组件索引直接说明悬浮按钮组如何跟随面板及默认材质。
+- 主动建议可从调试日志查看接口返回的输入、输出 Token 数，不记录用户行为明细。
+- `AISession.decideSuggestion` 通过一次 Responses 或 Claude Messages 请求选择已有候选、按需联网并附引用，或放弃推荐。
+- 主动建议可显式携带宿主上下文，单个候选也能放弃。宿主可用 `AISession.searchWeb` 在不创建对话的情况下通过会话授权检查搜索公开信息。
+- 内置 `web_search` 通过当前模型协议检索公开信息，支持 Responses、Claude Messages 和支持搜索的 Chat Completions。保留宿主搜索实现，缺少可核实引用时返回错误。
 
 ### 修复
 

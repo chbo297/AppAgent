@@ -118,7 +118,7 @@
 | `AppOpenEntryTool.swift` | 通过 AppEntryOpeningProvider 打开产品功能入口 |
 | `AppAgentWorkspaceTool.swift` | `workspace` 工具 + `AppAgentWorkspaceSlot`：会话工作区的 H5 文件/状态/显隐；前台实况只经 `liveReporter` hook 由 UI 回接 |
 | `AppStateTool.swift` | 现读会话装上的 `HostStateProvider`（`app_state` 工具） |
-| `WebSearchTool.swift` | 通过 WebSearchProvider 执行网络搜索 |
+| `WebSearchTool.swift` | 通过当前模型原生联网搜索，收集引用，允许宿主注入 WebSearchProvider |
 | `WebFetchTool.swift` | 抓任意 http(s) URL：HTML→文本 / raw / head，可 save_as 落盘；SSRF 拦截 + 不可信栅栏 |
 | `ScreenshotTool.swift` | 截当前 window 或指定 path 视图：默认以 `Tool.Output.image` 内联给模型，`save_as_file` 才落盘（取代原 vision_analyze） |
 | `SandboxPathResolver.swift` | 安全路径解析，防止目录遍历攻击 |

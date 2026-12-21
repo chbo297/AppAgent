@@ -503,7 +503,33 @@ Behavior:
 
 The SDK includes tools for clarification, memory, todos, logical file resources, progressive skills, text-to-speech, delegation, unified session discovery, clipboard, haptics, screenshots, app actions/navigation/state, and web search.
 
-Host app tools such as app actions, app state, and web search require provider implementations supplied by the host app.
+Host app tools such as app actions and app state require provider implementations supplied by the host app.
+
+### Web search
+
+The built-in `web_search(query:limit:)` uses the turn’s current model and endpoint.
+A host can register `WebSearchTool(provider:)` to replace it or put `web_search`
+in `disabledBuiltInTools` to disable it. This is independent of `web_fetch`, which
+reads a known public URL. No search library or separate API key is required.
+
+A tool call makes a separate, billable streaming request with the public query
+and a short search instruction. It omits the host state, conversation history
+and local tools. Only send public terms. The selected model and endpoint must
+support the corresponding hosted feature.
+
+| API protocol | Hosted search | Evidence |
+| --- | --- | --- |
+| OpenAI Responses | `web_search`, low search context | Completed search and URL citations from the stream or final output |
+| Claude Messages | `web_search_20250305`, one use | Search result block and web citations |
+| Chat Completions | `web_search_options` on search-capable models | URL citations on the selected answer |
+
+Native output includes an untrusted `summary`, up to `limit` public sources in
+`results` (title and URL), `count`, `query` and optional search token `usage`.
+Link the supporting sources in the answer. Verify validity dates separately.
+A host-supplied backend keeps its original title, URL and snippet format.
+An unsupported endpoint, missing evidence, incomplete stream or server tool error
+returns a tool error. No request is forwarded to a different endpoint.
+Normal model requests do not opt into hosted search implicitly.
 
 ### Local skills
 

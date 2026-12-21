@@ -398,8 +398,10 @@ public final class AIAgent: @unchecked Sendable {
             await toolCentral.register(HapticTool(deferredGroup: ToolGroups.feedback))
         }
 
-        // Network read access (group "web"). No host provider needed — unlike
-        // web_search this one just fetches a URL the model already has.
+        // Hosted web search and direct reading of known URLs are independently configurable.
+        if !disabled.contains("web_search") {
+            await toolCentral.registerDefaultWebSearch()
+        }
         if !disabled.contains("web_fetch") {
             await toolCentral.register(WebFetchTool(deferredGroup: ToolGroups.research))
         }

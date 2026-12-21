@@ -140,7 +140,17 @@ extension AIAgent {
 
 /// A loop may suspend after capturing its provider. Clearing revokes that captured lease,
 /// including after a subsequent valid save. Ordinary valid updates keep running leases alive.
-private struct EndpointRunProvider: ModelProvider {
+private struct EndpointRunProvider: ModelProvider, NativeWebSearching {
+    func webCompletion(prompt: String, limit: Int, modelId: String, automatic: Bool) async throws -> NativeSearchResult? {
+        guard !Task.isCancelled, !revoked.wrappedValue else {
+            throw AIAgentError.cancelled
+        }
+        guard let provider = base as? NativeWebSearching else {
+            return nil
+        }
+        return try await provider.webCompletion(prompt: prompt, limit: limit, modelId: modelId, automatic: automatic)
+    }
+
     let base: any ModelProvider
     let revoked: Locked<Bool>
 

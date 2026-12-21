@@ -35,6 +35,8 @@ final class AppInboxTests: XCTestCase {
                                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage())
             let result = try await agent.chooseSuggestion(facts: ["one", "two"])
             XCTAssertEqual(result, expected)
+            let contextual = try await agent.chooseSuggestion(facts: ["one", "two"], context: ["page.current": "details"])
+            XCTAssertEqual(contextual, expected)
         }
     }
 }
@@ -52,6 +54,9 @@ private struct SuggestionProvider: ModelProvider {
     func streamCompletion(messages: [AIAgentMessage], system: [ContentOrCacheControl<SystemPrompt>],
                           tools: [ContentOrCacheControl<any ToolProtocol>], modelId: String) -> AsyncThrowingStream<ProviderStreamEvent, Error> {
         XCTAssertEqual(messages.count, 1)
+        if let text = messages.first?.text, text.contains("options") {
+            XCTAssertTrue(text.contains("page.current") && text.contains("details"))
+        }
         XCTAssertTrue(tools.isEmpty && system.isEmpty)
         return AsyncThrowingStream { continuation in
             continuation.yield(.textDelta(reply))

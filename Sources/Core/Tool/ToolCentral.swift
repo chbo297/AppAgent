@@ -137,6 +137,13 @@ public actor ToolCentral {
         sharedTools[tool.name] = tool
     }
 
+    // Hosts may have installed their own search backend before SDK startup.
+    func registerDefaultWebSearch() {
+        if groupOf("web_search") == nil {
+            register(WebSearchTool())
+        }
+    }
+
     /// 注册宿主工具集：工具以 `<namespace>_<name>` 暴露给模型，与已注册工具重名时整组失败、不做任何改动。
     /// 同一 namespace 再次注册会先移除上一组，便于宿主在配置变化后重建。
     public func registerHost(_ set: HostToolSet) throws {
