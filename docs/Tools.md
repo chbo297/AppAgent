@@ -250,11 +250,19 @@ Run `swift test --filter ToolDefinitionAuditTests`. The test reports the current
 
 ## Registering Tools
 
-Register shared tools before creating sessions:
+Register host business tools before creating sessions. Implement `ToolProtocol` in the host and pass a [HostToolSet](../Sources/Core/Tool/HostTools.swift) to [ToolCentral.registerHost(_:)](../Sources/Core/Tool/ToolCentral.swift). The SDK exposes the local name `weather_lookup` as `demo_weather_lookup` in this example. Use the exposed name for name filters. Check `origin` and `localName` when applying host-specific rules.
+
+A successful registration replaces the previous set in the same namespace. An invalid namespace, a conflicting name or an unknown deferred group rejects the whole update. The SDK uses `register(_:)` for its own tools.
 
 ```swift
 let toolCentral = ToolCentral()
-await toolCentral.register(WeatherLookupTool())
+let weather = HostToolSet(
+    namespace: "demo",
+    displayName: "Weather",
+    summary: "Local weather reports",
+    tools: [WeatherLookupTool()]
+)
+try await toolCentral.registerHost(weather)
 
 let agent = AIAgent.default
 try agent.configure(
@@ -329,7 +337,7 @@ let profile = AIAgentProfile(
 
 let session = await agent.createSession(
     toolPolicy: ToolCentral.ToolPolicy(
-        allowedNames: ["weather_lookup", "todo"],
+        allowedNames: ["demo_weather_lookup", "todo"],
         excludedNames: nil
     )
 )
@@ -412,7 +420,13 @@ Use it:
 
 ```swift
 let toolCentral = ToolCentral()
-await toolCentral.register(WeatherLookupTool())
+let weather = HostToolSet(
+    namespace: "demo",
+    displayName: "Weather",
+    summary: "Local weather reports",
+    tools: [WeatherLookupTool()]
+)
+try await toolCentral.registerHost(weather)
 
 let agent = AIAgent.default
 try agent.configure(

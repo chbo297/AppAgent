@@ -169,6 +169,12 @@ let provider = AnthropicProvider(
 Responses according to `apiProtocol`, mapping each SSE stream into `ProviderStreamEvent`.
 Other `APIProtocol` cases are reserved and are not implemented by this provider.
 
+### Tool result errors in Anthropic Messages
+
+The [mapper](../Sources/Core/Providers/Anthropic/AnthropicMapper.swift) builds a tool result for the matching tool use. The current [result block](../Sources/Core/Providers/Anthropic/AnthropicTypes.swift) encodes `type`, `tool_use_id` and `content`. Its coding keys omit `is_error`.
+
+**Open verification item.** Compare serialized requests for a failed tool, successful text that mentions an error, an image result and truncated output. Trace the execution outcome through the mapper before changing the wire format. Keep the tool use ID and content ordering intact. Check Chat Completions and Responses separately.
+
 ### Transport details worth copying into a custom provider
 
 - **Own the `URLSession`; do not use `URLSession.shared`.** `AnthropicProvider` builds its session with

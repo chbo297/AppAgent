@@ -1,9 +1,10 @@
 # Workspace（会话工作区）
 
-Workspace 是会话的工作窗口，可单独展示宿主提供的原生插槽、模型生成的 H5，或将 H5 叠在插槽上。每个会话保存自己的展示数据；每个 `AgentUI` 通过 `ui.workspace` 复用一个容器、一个页面及每种插槽的视图，随选中的会话和答案切换内容。纯 H5 无需宿主接入。
+Workspace 是 AppAgent 内置的会话工作区。它提供一块可交互的自由画布，支持纯 H5、宿主原生控件，以及叠在原生控件上的 H5。纯 H5 无需宿主扩展。
 
-Session 是数据，UI 是 UI。对话、运行过程、H5 文件/状态、插槽 content/state 随时更新所属 Session，不受前后台或 UI 显隐影响。
-公共 UI 只绑定目标 Session 并从最新数据刷新，Bridge 只负责传输，不另存业务状态真源。
+每个 `AISession` 通过 [SessionWorkspace](../Sources/Core/Session/SessionWorkspace.swift) 保存自己的页面与插槽数据。每个 `AgentUI` 通过 `ui.workspace` 复用一个容器、一个页面及每种插槽的视图，随选中的会话和答案切换内容。宿主可注册多种插槽，当前同一时间只显示一个。
+
+SDK 负责隔离和恢复数据，宿主定义插槽内容的业务含义。页面可以调用宿主通过 [AppAgentWorkspaceHost](../Sources/UI/Workspace/AppAgentWorkspaceHost.swift) 开放的动作。Bridge 只传递消息，不另存业务状态。前后台切换和界面显隐不阻止会话更新数据。
 
 ## 界面层级
 
@@ -271,12 +272,10 @@ H5 快照与原生取图在同一轮主线程调用中发起。普通插槽默�
 
 ## 谁负责什么
 
-- **AppAgent（`AgentWorkspaceUI`，`Sources/UI/Workspace/`）**：容器、页面 VC、H5 加载与安全边界、触摸分配、显隐时机
-  （切会话、面板显隐、退后台、内存告警）、工作区收放按钮的位置与行为、给模型的 `workspace` 工具。
-- **宿主（可选）**：实现 `AppAgentWorkspaceHost`，只回答这几件事：扩展开没开、
-  有哪些插槽（`workspaceSlots`，名字 + 一句说明）及按名创建插槽视图（`AppAgentWorkspaceSlotView`，每个 `AgentUI` 的每个名字一个）、
-  页面按钮能调哪些宿主动作。宿主不提供界面层级。操作插槽内容的工具由宿主自己注册，经 `ui.workspace.slotView(named:forSession:)`
-  拿到前台视图。纯数据直接经所属 `AISession.updateSlotContent(_:slot:)` / `slotContent(slot:)` 读写业务内容，
+- **AppAgent** 提供 `workspace` 工具。`AgentWorkspaceUI` 和 `Sources/UI/Workspace/` 下的实现管理容器、页面、H5 加载与安全边界、触摸分配和收放按钮，并在切会话、面板显隐、退后台和内存告警时管理视图生命周期。
+- **宿主扩展（可选）** 实现 `AppAgentWorkspaceHost`，通过 `workspaceSlots` 声明插槽，按名称创建 `AppAgentWorkspaceSlotView`，负责控件内部的绘制与交互。宿主决定哪些页面动作可用，并处理动作参数和结果。
+- **操作入口** 宿主自行注册业务工具。需要操作前台视图时，用 `ui.workspace.slotView(named:forSession:)` 按会话取视图。
+  纯数据直接经所属 `AISession.updateSlotContent(_:slot:)` / `slotContent(slot:)` 读写业务内容，
   经 `updateSlotState(_:slot:)` / `slotState(slot:)` 读写交互配置，不查当前 UI，也不依赖是否存在工作区 UI。
   更新是合并字典，value 为 nil 删除键；两份字典互不改动，统一校验和落盘。
 

@@ -9,8 +9,9 @@
 
 | 场景 | 关键文件（Sources/ 下） |
 |------|----------------------|
-| **加新内置工具** | `Core/Tools/` 新建文件 → `Core/Agent/AIAgent.swift` registerBuiltInTools() 注册 → `Core/Agent/AIAgentProfile.swift` defaultBuiltInToolPrompts 加提示词 |
-| **加宿主 app 注入工具** | 同上 + `Core/Tools/Protocols/` 新建 Provider 协议 |
+| **加 SDK 通用内置工具** | 查 `Core/Tools/` 与 `Core/Agent/AIAgent.swift` 的 `installBuiltInTools()`。仅在需要通用用法说明时检查 `AIAgentProfile.defaultBuiltInToolPrompts` |
+| **加宿主业务工具** | 在宿主仓库实现 `ToolProtocol` 并用 `HostToolSet` 和 `ToolCentral.registerHost(_:)` 注册。参见[工具注册](Tools.md#registering-tools) |
+| **接入宿主原生控件** | 宿主实现 `UI/Workspace/AppAgentWorkspaceHost.swift` 定义的协议，注册插槽和页面动作。参见[工作区分工](Workspace.md#谁负责什么) |
 | **改 session 管理** | `Core/Session/AISession.swift` + `Core/Session/AISessionManager.swift` |
 | **改默认 Agent / Agent 管理 / 初始会话选择** | `Core/Agent/AIAgent.swift`、`Core/Agent/AIAgentCentral.swift`、`prepareInitialSession()` + `Core/Session/AISessionManager.swift` + `SessionSelectionStore.swift` |
 | **改 prompt/Context 组装** | `Core/Session/LLMExecutor.swift` assembleSystemPrompt() → `Core/Agent/AIAgentContext.swift` / `Core/Session/AISessionContext.swift`（先读 Context.md） |

@@ -1,8 +1,8 @@
 # Architecture
 
-AppAgent currently ships as one Swift package product and one Swift module named `AppAgent`.
+The [package manifest](../Package.swift) defines the main `AppAgent` product and the optional `AppAgentLifeTools` product for calendar and reminder access. Hosts that only need the agent and its UIKit interface can link `AppAgent` alone.
 
-The repository still separates implementation files by responsibility:
+The main target groups implementation files by responsibility.
 
 ```text
 Sources/
@@ -19,6 +19,8 @@ Package.swift
   product: AppAgent
   target:  AppAgent
   path:    Sources
+  product: AppAgentLifeTools (optional)
+  target:  AppAgentLifeTools (LifeTools/)
   target:  AppAgentObjCSupport (ObjCSupport/; Objective-C exception bridge)
 ```
 
@@ -29,6 +31,12 @@ import AppAgent
 ```
 
 Do not import `AppAgentCore` or `AppAgentUI`; those products do not exist in the current package.
+
+## SDK and host responsibilities
+
+The SDK owns the agent loop, sessions, tool dispatch and the workspace. The host implements domain actions and registers them through [HostToolSet](../Sources/Core/Tool/HostTools.swift). Business rules and clients for specific services stay in the host.
+
+An `AISession` owns the workspace data even without a visible UI. `AgentUI` manages the canvas and slot lifecycle. A host can implement [AppAgentWorkspaceHost](../Sources/UI/Workspace/AppAgentWorkspaceHost.swift) to supply native views and allowed actions. The host interprets its slot data. See [Workspace](Workspace.md) for binding and restoration.
 
 ## Runtime Layers
 

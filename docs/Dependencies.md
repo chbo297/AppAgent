@@ -4,7 +4,7 @@
 
 ## AppAgent 自己发版
 
-只支持 SwiftPM。**CocoaPods 已移除**：BOUIKit 从没进过 CocoaPods trunk（连 podspec 都没有），
+公开源码通过 SwiftPM 分发。二进制发布镜像另走其构建流水线，保留渠道清单和依赖配置，禁止本机直接发二进制包。以下步骤仅用于 SwiftPM。**CocoaPods 已移除**：BOUIKit 从没进过 CocoaPods trunk（连 podspec 都没有），
 BODragScroll trunk 也只到 2.0.0（我们需要 2.2.2），要补齐得跨三仓 `pod trunk push`，收益不抵成本。
 
 SwiftPM 的「发布」就是**打 tag 并推上去**，没有中心仓库要注册。顺序不能颠倒：
