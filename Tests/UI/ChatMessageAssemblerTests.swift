@@ -332,7 +332,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
         XCTAssertEqual(bubbles[1].activity?.stepCount, 1)
     }
 
-    /// 进行中的一轮：还没输出最终结果时过程区展开；一旦最终结果开始输出就自动收起，
+    /// 进行中的一轮：还没输出最终结果时展开精简步骤；一旦最终结果开始输出就自动收起，
     /// 让结果显示在收起的过程入口下方；结束后仍保持折叠。
     func testRunningTurnExpandsAndFinishedTurnCollapses() {
         let messages: [AIAgentMessage] = [
@@ -340,13 +340,14 @@ final class ChatMessageAssemblerTests: XCTestCase {
             assistant(text: nil, calls: [call("c1", "file_read")], turn: 1)
         ]
 
-        // 还没有最终结果（streamingText 为空）：思考过程默认展开。
+        // 还没有最终结果（streamingText 为空）：默认展开精简步骤。
         let thinking = ChatMessageAssembler.assemble(
             messages,
             turnRecords: records([record(turn: 1, stage: .streaming)])
         )
         XCTAssertEqual(thinking.last?.status, .streaming)
         XCTAssertEqual(thinking.last?.isActivityExpanded, true)
+        XCTAssertEqual(thinking.last?.suppressResolvedActivity, false)
 
         // 最终结果开始输出（streamingText 非空）：过程区自动收起，正文即结果文案。
         let answering = ChatMessageAssembler.assemble(
@@ -357,6 +358,7 @@ final class ChatMessageAssemblerTests: XCTestCase {
         XCTAssertEqual(answering.last?.status, .streaming)
         XCTAssertEqual(answering.last?.isActivityExpanded, false)
         XCTAssertEqual(answering.last?.text, "正在写")
+        XCTAssertEqual(answering.last?.suppressResolvedActivity, true)
 
         let finished = ChatMessageAssembler.assemble(
             messages + [assistant(text: "写完了", turn: 1)],

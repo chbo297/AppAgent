@@ -42,6 +42,20 @@ public enum AppAgentSettingsStore {
         .standard
     }
 
+    /// Diagnostic opt-in, independent of keeping the process entry after answering.
+    public static var showsRawActivityDetails: Bool {
+        get {
+            defaults.bool(forKey: "com.appagent.debug.rawActivityDetails")
+        }
+        set {
+            guard newValue != showsRawActivityDetails else {
+                return
+            }
+            defaults.set(newValue, forKey: "com.appagent.debug.rawActivityDetails")
+            NotificationCenter.default.post(name: thinkingDisplayDidChange, object: nil)
+        }
+    }
+
     /// 宿主可以保留成功回答的处理过程入口。默认隐藏，不影响执行进度、失败或中断信息。
     public static var alwaysShowThinkingProcess: Bool {
         get {

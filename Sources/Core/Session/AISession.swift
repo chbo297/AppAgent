@@ -654,7 +654,8 @@ public final class AISession: @unchecked Sendable {
             workspaceLock.unlock()
         }
         workspaceDraft = runID.map { id in
-            WorkspaceTurnDraft(runID: id)
+            let visible = uiBinding?.isWorkspaceVisible == true && displayedWorkspace.isShown && displayedWorkspace.hasContent
+            return WorkspaceTurnDraft(runID: id, openingPageRunID: visible ? selectedWorkspaceRunID : nil)
         }
         $turnRecords.mutate {
             $0[turnID] = AIAgentTurnRecord(

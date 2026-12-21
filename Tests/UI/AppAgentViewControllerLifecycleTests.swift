@@ -124,7 +124,7 @@ final class AppAgentViewControllerLifecycleTests: XCTestCase {
         XCTAssertEqual(demo.provider.requestCount, 1)
 
         func waitingLabel(in view: UIView) -> UILabel? {
-            if let label = view as? UILabel, label.text?.hasPrefix("第 1 轮 · 等待模型响应") == true {
+            if let label = view as? UILabel, label.text?.hasPrefix("正在思考… · ") == true {
                 return label
             }
             return view.subviews.lazy.compactMap {

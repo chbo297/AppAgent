@@ -169,6 +169,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         canvas.clipsToBounds = true
         canvas.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(canvas)
+        view.addSubview(progressView)
 
         if ownsToggleButton {
             toggleButton.setExpanded(true, animated: false)
@@ -192,94 +193,53 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     }
 
     private var overlayState: AppAgentUIState?
-    private var progressView: AppAgentWorkspaceProgressView?
-    private var requestedWebProgress: AppAgentWorkspaceProgress?
-    private var isProgressInWebView = false
-    private var webProgressRevision = 0
+    private let progressView = AppAgentWorkspaceProgressView()
     private var isProgressRefreshScheduled = false
 
-    /// Coalesce token bursts. Read the current document, session and turn at delivery time.
-    func scheduleProgressRefresh() {
-        guard isWorkspaceActive, workspace?.isBrowsingWorkspace == true, !isProgressRefreshScheduled else {
+    func refreshProgress(coalescing: Bool = false) {
+        // Keep the last frame while suspended. Re-read the active binding on resume.
+        guard isWorkspaceActive else {
             return
         }
-        isProgressRefreshScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            self?.isProgressRefreshScheduled = false
-            self?.refreshProgress()
+        guard workspace?.isBrowsingWorkspace == true else {
+            progressView.display(nil)
+            return
         }
+        if coalescing, !progressView.isHidden {
+            guard !isProgressRefreshScheduled else {
+                return
+            }
+            isProgressRefreshScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.isProgressRefreshScheduled = false
+                self?.refreshProgress()
+            }
+            return
+        }
+        prepareProgressForBrowsing()
     }
 
     func prepareProgressForBrowsing() {
-        let progress = currentProgress()
-        if progress == nil {
-            refreshProgress()
-        } else if !isProgressInWebView {
-            displayNativeProgress(progress)
-        }
-    }
-
-    private func currentProgress() -> AppAgentWorkspaceProgress? {
         guard isWorkspaceActive, let session, let boundWorkspaceRunID else {
-            return nil
-        }
-        return workspace?.progress(for: session, runID: boundWorkspaceRunID)
-    }
-
-    private func displayNativeProgress(_ progress: AppAgentWorkspaceProgress?) {
-        if let progressView {
-            progressView.display(progress)
-        } else if let progress {
-            let card = AppAgentWorkspaceProgressView()
-            canvas.addSubview(card)
-            let safeArea = view.safeAreaLayoutGuide
-            let preferredWidth = card.widthAnchor.constraint(equalTo: safeArea.widthAnchor, multiplier: 0.62)
-            preferredWidth.priority = .defaultHigh
-            NSLayoutConstraint.activate([
-                card.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 10),
-                card.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -10),
-                card.widthAnchor.constraint(lessThanOrEqualToConstant: 256),
-                preferredWidth
-            ])
-            card.display(progress)
-            progressView = card
-        }
-    }
-
-    private func refreshProgress() {
-        // 已排队的刷新也可能在失活后执行，保留最后一帧直到恢复。
-        guard isWorkspaceActive else { return }
-        let progress = workspace?.isBrowsingWorkspace == true ? currentProgress() : nil
-        displayNativeProgress(isProgressInWebView ? nil : progress)
-        guard isPageReady, let webView, requestedWebProgress != progress else {
+            progressView.display(nil)
             return
         }
-        requestedWebProgress = progress
-        webProgressRevision &+= 1
-        let revision = webProgressRevision
-        guard let progress else {
-            isProgressInWebView = false
-            AppAgentWorkspaceProgress.display(nil, in: webView)
-            return
-        }
-        AppAgentWorkspaceProgress.display(progress, in: webView) { [weak self] result in
-            guard let self, webProgressRevision == revision else {
-                return
-            }
-            if case .success = result {
-                isProgressInWebView = true
-                displayNativeProgress(nil)
-            } else {
-                isProgressInWebView = false
-                displayNativeProgress(progress)
-            }
-        }
+        progressView.display(workspace?.progress(for: session, runID: boundWorkspaceRunID))
     }
 
-    private func resetWebProgress() {
-        webProgressRevision &+= 1
-        requestedWebProgress = nil
-        isProgressInWebView = false
+    private func layoutProgress() {
+        guard !progressView.isHidden else {
+            return
+        }
+        var obstacles = (overlayState?.areas ?? []).filter {
+            $0.opacity > 0.1
+        }.map {
+            view.convert($0.frame, from: view.window)
+        }
+        if toggleButton.superview === view, !toggleButton.isHidden {
+            obstacles.append(view.convert(toggleButton.touchBounds, from: toggleButton))
+        }
+        progressView.place(in: view.safeAreaLayoutGuide.layoutFrame, avoiding: obstacles)
     }
 
     func updateOverlayLayout(_ state: AppAgentUIState) {
@@ -291,6 +251,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
             return
         }
         overlayState = state
+        layoutProgress()
         if isWorkspaceActive {
             syncLayoutToWebView()
         }
@@ -301,6 +262,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         if toggleButton.superview === view {
             toggleButton.layoutFloatingPosition()
         }
+        layoutProgress()
         layoutSlotView()
         guard let webView else {
             return
@@ -338,8 +300,9 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         toggleBackdrop.effect = nil
         toggleBackdrop.contentView.alpha = 0
         view.insertSubview(toggleBackdrop, belowSubview: toggleButton)
-        toggleButton.onFloatingMove = { [weak backdrop = toggleBackdrop] center in
-            backdrop?.center = center
+        toggleButton.onFloatingMove = { [weak self] center in
+            self?.toggleBackdrop.center = center
+            self?.layoutProgress()
         }
         setToggleBackdropVisible(true, animated: animated)
     }
@@ -565,11 +528,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.hasSlot = next.hasSlot
         webView.isUserInteractionEnabled = isWorkspaceActive
-        if let progressView, progressView.superview === canvas {
-            canvas.insertSubview(webView, belowSubview: progressView)
-        } else {
-            canvas.addSubview(webView)
-        }
+        canvas.addSubview(webView)
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: canvas.topAnchor),
             webView.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
@@ -723,6 +682,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
     /// 页面撤下：摘下插槽视图、停用交互；WebView 留着，同一页面回来时不用重载。
     func deactivate() {
         setWorkspaceActive(false)
+        progressView.display(nil)
         viewIfLoaded?.endEditing(true)
         inputBarLift = 0
         webView?.resetGlass()
@@ -1056,7 +1016,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         isPageReady = true
         Logger.debug("Workspace", "pageMetrics phase=navigationFinished uptimeMs=\(Int(ProcessInfo.processInfo.systemUptime * 1000))")
-        refreshProgress()
         if let session {
             pushState(session.displayedWorkspace.h5.state)
         }
@@ -1087,8 +1046,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         captureRevision &+= 1
         hasPainted = false
         isPageReady = false
-        resetWebProgress()
-        refreshProgress()
         self.webView?.resetGlass()
         self.webView?.invalidateTouchPolicy()
     }
@@ -1100,8 +1057,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         captureRevision &+= 1
         hasPainted = false
         isPageReady = false
-        resetWebProgress()
-        refreshProgress()
         self.webView?.resetGlass()
         self.webView?.invalidateTouchPolicy()
 
@@ -1593,7 +1548,6 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         resetSlotLayout()
         hasPainted = false
         isPageReady = false
-        resetWebProgress()
     }
 
 }

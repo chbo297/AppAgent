@@ -2,12 +2,7 @@
 //  AppAgentActivityView.swift
 //  AppAgentUI
 //
-//  Codex 风格过程输出：• 动作 + └ 明细；点摘要展开/收起整轮。
-//  进行中保留阶段图标，成功后隐藏；失败时图标与失败阶段始终可见。
-//  收起就只剩标题行：标题本身已经在说「思考中…」，底下再挂一条「• 思考」预览
-//  等于同一条明细渲染两遍，看着像收起后又冒出一个新的思考块。
-//
-
+//  运行中默认展开精简步骤，手动折叠只留标题。原始回执只用于调试。
 #if canImport(UIKit)
 import UIKit
 import BOUIKit
@@ -172,7 +167,7 @@ final class AppAgentActivityView: UIView {
             waitTimer = nil
             return
         }
-        updateTitle(waitingTimeline.headerTitle())
+        updateTitle(waitingTimeline.displayTitle())
         guard waitTimer == nil else {
             return
         }
@@ -183,7 +178,7 @@ final class AppAgentActivityView: UIView {
             }
             MainActor.assumeIsolated {
                 if let timeline = self.waitingTimeline {
-                    self.updateTitle(timeline.headerTitle())
+                    self.updateTitle(timeline.displayTitle())
                 }
             }
         }
@@ -227,6 +222,7 @@ final class AppAgentActivityView: UIView {
     ) {
         // 位置由列表按行身份给出；没有记录（新行 / 模板 cell 测量）就用默认的贴底。
         self.detailPosition = detailPosition ?? .pinnedToBottom
+        let rows = expanded ? timeline.displayItems : []
         stageStrip.configure(
             stage: timeline.stage,
             furthest: timeline.furthestStage,
@@ -239,47 +235,58 @@ final class AppAgentActivityView: UIView {
 
         chevronLabel.text = expanded ? "▾" : "▸"
         headerControl.isHidden = timeline.failedStage != nil
-        let title = timeline.headerTitle()
+        let title = timeline.displayTitle(expanded: expanded)
         updateTitle(title)
-        waitingTimeline = timeline.isRunning && (timeline.stage == .requesting || timeline.stage == .tooling) ? timeline : nil
+        let waits = timeline.stage == .requesting && (timeline.showsRawDetails || timeline.stepCount == 0)
+        waitingTimeline = timeline.isRunning && (waits || (timeline.showsRawDetails && timeline.stage == .tooling)) ? timeline : nil
         updateWaitTimer()
         titleLabel.isHidden = title.isEmpty
         titleLabel.textColor = timeline.failedStage == nil ? AppAgentAppearance.secondaryText : .systemRed
-        headerControl.accessibilityValue = expanded ? "已展开" : "已收起"
-        headerControl.accessibilityHint = expanded ? "收起过程输出" : "展开过程输出"
+        headerControl.accessibilityValue = ActivityCopy.text(expanded ? "已展开" : "已收起")
+        headerControl.accessibilityHint = ActivityCopy.text(expanded ? "收起过程输出" : "展开过程输出")
         if timeline.isRunning { spinner.startAnimating() } else { spinner.stopAnimating() }
 
         // 失败时从阶段栏开合实际过程，避免再占一行标题。
         // 没有明细的已完成纯文本回复由 cell 隐藏整个过程区，不会走到这里。
-        bodyStack.isHidden = !expanded || timeline.items.isEmpty
+        bodyStack.isHidden = !expanded || rows.isEmpty
         emptyDetailLabel.isHidden =
-            !expanded || timeline.isRunning || !timeline.items.isEmpty || timeline.displayedFailedStage != nil
+            !expanded || timeline.isRunning || !rows.isEmpty || timeline.displayedFailedStage != nil
         detailScrollView.isHidden = [emptyDetailLabel, bodyStack].allSatisfy(\.isHidden)
         setNeedsLayout()
-        guard expanded else { return }
+        emptyDetailLabel.text = ActivityCopy.text("暂无更多步骤")
+        guard expanded else {
+            // Do not retain previously expanded debug contents in a reused compact cell.
+            if !renderedItems.isEmpty {
+                for view in bodyTextViews {
+                    view.attributedText = nil
+                }
+                renderedItems.removeAll()
+            }
+            return
+        }
         // 逐字思考不能每次拆掉整棵 stack：已完成行保留，只更新变化行。
-        while bodyTextViews.count > timeline.items.count {
+        while bodyTextViews.count > rows.count {
             let textView = bodyTextViews.removeLast()
             bodyStack.removeArrangedSubview(textView)
             textView.removeFromSuperview()
         }
-        while bodyTextViews.count < timeline.items.count {
+        while bodyTextViews.count < rows.count {
             let textView = UITextView()
             configureDetailTextView(textView)
             bodyTextViews.append(textView)
             bodyStack.addArrangedSubview(textView)
         }
-        for (index, item) in timeline.items.enumerated() {
+        for (index, item) in rows.enumerated() {
             let lacksResult = item.kind == .tool && item.state == .done && !item.hasToolResult
             if bodyTextViews[index].attributedText == nil
                 || index >= renderedItems.count || renderedItems[index] != item
                 || (lacksResult && renderedWasCancelled != timeline.wasCancelled) {
                 bodyTextViews[index].attributedText = attributedRow(
-                    item, showsMissingResult: lacksResult && timeline.wasCancelled
+                    item, showsMissingResult: lacksResult && timeline.wasCancelled, raw: timeline.showsRawDetails
                 )
             }
         }
-        renderedItems = timeline.items
+        renderedItems = rows
         renderedWasCancelled = timeline.wasCancelled
     }
 
@@ -301,7 +308,34 @@ final class AppAgentActivityView: UIView {
         }
     }
 
-    private func attributedRow(_ item: AppAgentActivityItem, showsMissingResult: Bool) -> NSAttributedString {
+    private func attributedRow(_ item: AppAgentActivityItem, showsMissingResult: Bool, raw: Bool) -> NSAttributedString {
+        if !raw {
+            let marker: String
+            switch item.state {
+            case .running: marker = "◌"
+            case .done: marker = item.kind == .tool && item.hasToolResult ? "✓" : "•"
+            case .failed: marker = "!"
+            }
+            let text = NSMutableAttributedString(string: marker + "  " + item.title, attributes: [
+                .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: item.state == .failed ? UIColor.systemRed : AppAgentAppearance.primaryText
+            ])
+            if item.hasToolResult || item.state == .running {
+                text.addAttribute(.foregroundColor, value: markerColor(for: item), range: NSRange(location: 0, length: 1))
+            }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.firstLineHeadIndent = 16
+            paragraph.headIndent = 16
+            paragraph.paragraphSpacingBefore = 2
+            for line in item.detail.split(separator: "\n") {
+                text.append(NSAttributedString(string: "\n" + line, attributes: [
+                    .font: UIFont.systemFont(ofSize: 12.5),
+                    .foregroundColor: AppAgentAppearance.secondaryText,
+                    .paragraphStyle: paragraph
+                ]))
+            }
+            return text
+        }
         let heading = AppAgentActivityTranscript.heading(for: item, showsMissingResult: showsMissingResult)
         let detail = AppAgentActivityTranscript.detail(item.detail)
         let text = detail.isEmpty ? heading : heading + "\n" + detail

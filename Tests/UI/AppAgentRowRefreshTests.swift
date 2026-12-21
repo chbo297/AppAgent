@@ -472,6 +472,7 @@ final class AppAgentRowRefreshTests: XCTestCase {
     func testActivityViewAppliesGivenDetailPositionAndPinnedFollowsBottom() {
         let view = AppAgentActivityView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
         var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = true
         timeline.setStage(.streaming)
         for index in 0..<12 {
             timeline.appendThinking("很长的一段过程明细，用来把内部滚动撑出可滚动空间 \(index)")
@@ -509,6 +510,7 @@ final class AppAgentRowRefreshTests: XCTestCase {
     func testIncomingActivityRespectsReadingPositionUntilPinnedAgain() {
         let view = AppAgentActivityView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
         var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = true
         timeline.setStage(.streaming)
         let text = String(repeating: "正在处理数据，继续分析。\n", count: 20)
         timeline.appendThinking(text)

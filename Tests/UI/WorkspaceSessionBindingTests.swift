@@ -468,8 +468,10 @@ final class WorkspaceSessionBindingTests: XCTestCase {
     }
 
     func testFirstLayoutRevealsLiveProgressUntilChatReopensOrTurnEnds() async throws {
-        let agent = makeIsolatedAgent()
-        let session = await agent.createSession()
+        let demo = await AppAgentFailureDemo.make(stepDelay: 30_000_000_000)
+        await demo.prepare(.firstRequest)
+        let agent = demo.agent
+        let session = demo.session
         let background = await agent.createSession()
         let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow(), displayState: .expanded)
         ui.show()
@@ -477,12 +479,15 @@ final class WorkspaceSessionBindingTests: XCTestCase {
             ui.hide()
             ui.workspace.tearDown()
         }
-        let turn = session.addUserMessage("展示布局")
-        let run = UUID()
-        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
-        let record = try XCTUnwrap(session.turnRecord(turnID: turn))
-        session.uiState.beginRunActivity(runID: run)
-        session.uiState.openRunActivity(runID: run, turnID: turn, startedAt: record.startedAt)
+        _ = session.sendMessage("展示布局")
+        defer {
+            session.cancel()
+        }
+        for _ in 0..<200 where demo.provider.requestCount == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let turn = session.currentTurnID
+        let run = try XCTUnwrap(session.executor.activeRunID)
         let tool = AppAgentWorkspaceTool()
         let arguments: [String: JSONValue] = [
             "op": .string("write"), "trigger": .string("preview"),
@@ -516,83 +521,37 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         try await waitUntil {
             page.isPageReady
         }
-        func waitForDetail(_ expected: String?) async throws {
-            let web = try webView(page)
-            for _ in 0..<100 {
-                let detail: String? = try await withCheckedThrowingContinuation { continuation in
-                    web.callAsyncJavaScript("return globalThis.appAgentProgressCard?.body.textContent ?? null",
-                                            arguments: [:], in: nil, in: .defaultClient) { result in
-                        continuation.resume(with: result.map { value in
-                            value as? String
-                        })
-                    }
-                }
-                if detail == expected {
-                    return
-                }
-                try await Task.sleep(nanoseconds: 30_000_000)
-            }
-            XCTFail("Workspace progress did not reach the expected state")
-        }
         try await waitUntil {
             ui.viewController.chatPanelCoordinator.isFullyCollapsed
         }
         let hiddenActivity = ui.viewController.chatPanelView.listView.messages.last?.activity
-        session.uiState.appendStreamingText("已处理的上一阶段")
-        session.uiState.beginActivityAttempt(runID: run, turnID: turn)
+        let cards = page.view.subviews.compactMap {
+            $0 as? AppAgentWorkspaceProgressView
+        }
+        XCTAssertEqual(cards.count, 1)
+        let card = try XCTUnwrap(cards.first)
         session.advanceTurnStage(turnID: turn, stage: .streaming, runID: run)
-        session.uiState.appendRunActivity(.reasoning("这一阶段的思考"), runID: run, turnID: turn)
-        try await waitForDetail("")
+        session.uiState.setRunStage(.streaming)
+        session.uiState.appendRunActivity(.reasoning("private reasoning"), runID: run, turnID: turn)
+        session.uiState.appendStreamingText("private answer")
         try await waitUntil {
-            !page.view.subviews.contains { view in
-                view is AppAgentWorkspaceProgressView && !view.isHidden
-            }
+            card.accessibilityLabel == "正在生成…"
         }
-        session.uiState.appendStreamingText("正在补充 <详情>")
-        try await waitForDetail("正在补充 <详情>")
-        let web = try webView(page)
-        let animationCheck = """
-            const card = globalThis.appAgentProgressCard;
-            if (card.label.data !== '正在生成' || card.dots.hidden || card.dots.textContent !== '...') {
-                return false;
-            }
-            const animation = card.dots.getAnimations()[0];
-            if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-                return !animation;
-            }
-            if (!animation) {
-                return false;
-            }
-            animation.pause();
-            const frames = [50, 450, 850, 1250].map(time => {
-                animation.currentTime = time;
-                return getComputedStyle(card.dots).clipPath;
-            });
-            animation.play();
-            return new Set(frames).size === 3 && frames[0] === frames[3];
-            """
-        let cycles: Bool = try await withCheckedThrowingContinuation { continuation in
-            web.callAsyncJavaScript(animationCheck, arguments: [:], in: nil, in: .defaultClient) { result in
-                continuation.resume(with: result.map { value in
-                    value as? Bool == true
-                })
-            }
-        }
-        XCTAssertTrue(cycles)
-        let placement = try await evaluate("""
-            (() => {
-                const host = document.querySelector('[data-appagent-progress]');
-                const bounds = host.getBoundingClientRect();
-                return String(bounds.left > innerWidth / 4 && bounds.top >= 0 && bounds.height > 0
-                    && bounds.height <= 72 && getComputedStyle(host).pointerEvents === 'none'
-                    && !host.shadowRoot && !host.textContent);
-            })()
-            """, on: webView(page))
-        XCTAssertEqual(placement, "true")
+        XCTAssertFalse(card.isHidden)
+        XCTAssertFalse(card.isUserInteractionEnabled)
+        page.view.layoutIfNeeded()
+        XCTAssertTrue(page.view.safeAreaLayoutGuide.layoutFrame.contains(card.frame))
+        XCTAssertTrue(card.frame.minX > page.view.bounds.width / 4)
+        let host = try await evaluate("String(!!document.querySelector('[data-appagent-progress]'))", on: webView(page))
+        XCTAssertEqual(host, "false")
+        _ = try await evaluate("document.body.replaceChildren()", on: webView(page))
+        XCTAssertFalse(card.isHidden)
         XCTAssertEqual(ui.viewController.chatPanelView.listView.messages.last?.activity, hiddenActivity)
 
         try ui.switchView(to: .chatPanel, for: session, animated: false)
-        try await waitForDetail(nil)
+        try await waitUntil {
+            card.isHidden
+        }
         try await waitUntil {
             ui.viewController.lastChatContent == ChatContentVersion(session)
         }
@@ -613,11 +572,24 @@ final class WorkspaceSessionBindingTests: XCTestCase {
         try await waitUntil {
             page.isPageReady
         }
-        try await waitForDetail("正在补充 <详情>")
-        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
-        session.uiState.setStreaming(false)
-        try await waitForDetail(nil)
-        XCTAssertTrue(session.workspace.isShown)
+        XCTAssertEqual(card.accessibilityLabel, "正在生成…")
+        XCTAssertFalse(card.isHidden)
+        session.uiState.setPendingDecision(.privateNetworkAccess(host: "secret", url: "http://secret"))
+        try await waitUntil {
+            card.accessibilityLabel == "等待确认"
+        }
+        session.uiState.clearPendingDecision()
+        try await waitUntil {
+            card.accessibilityLabel == "正在生成…"
+        }
+        session.cancel()
+        try await waitUntil {
+            card.isHidden
+        }
+        try await waitUntil {
+            session.turnRecord(turnID: turn)?.isFinished == true
+        }
+        XCTAssertFalse(session.workspace.isShown, "Cancelling discarded this run's unpublished page")
     }
 
     func testReplyButtonsSelectContentIndependentlyOfWorkspaceVisibility() async throws {

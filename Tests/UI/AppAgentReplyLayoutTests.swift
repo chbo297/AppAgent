@@ -78,6 +78,56 @@ final class AppAgentReplyLayoutTests: XCTestCase {
         XCTAssertEqual(height(in: list, row: 0), 400)
     }
 
+    func testExpandedSummaryScrollsInsideReservedReply() throws {
+        let list = AppAgentChatMessageListView(frame: CGRect(x: 0, y: 0, width: 375, height: 700))
+        list.updateLatestReplyInitialHeight(halfScreenVisibleHeight: 412.5, bottomInset: 90)
+        var activity = AppAgentActivityTimeline()
+        activity.setStage(.tooling)
+        let message = ChatMessage(role: .assistant, text: "", status: .streaming, turnID: 1,
+                                  activity: activity, isActivityExpanded: true)
+        list.setMessages([message])
+        list.layoutIfNeeded()
+        let initial = height(in: list, row: 0)
+        XCTAssertGreaterThan(initial, 200)
+        let view = AppAgentActivityView()
+        for i in 1...10 {
+            let id = String(i)
+            activity.startTool(.init(id: id, name: "private_api", arguments: ["key": .string("secret")]))
+            activity.completeTool(id: id, result: .json(.object(["count": .number(7)])))
+        }
+        activity.prepareSummaries { items, _ in
+            let id = items[0].id
+            XCTAssertEqual(items.first?.structuredResult?["count"], .number(7))
+            return [id: .init(title: "步骤" + id, details: ["已查到7项", "核对中", "不应显示"])]
+        }
+        activity.setStage(.requesting)
+        XCTAssertEqual(activity.displayItems.count, 10)
+        XCTAssertEqual(activity.displayItems.last?.detail, "已查到7项\n核对中")
+        list.updateActivity(activity, expanded: true, messageID: message.id)
+        XCTAssertEqual(height(in: list, row: 0), initial)
+        view.frame = CGRect(x: 0, y: 0, width: 375, height: 194)
+        view.configure(with: activity, expanded: true)
+        view.layoutIfNeeded()
+        let scroll = view.detailScrollView
+        XCTAssertFalse(scroll.isHidden)
+        XCTAssertEqual(scroll.bounds.height, 140, accuracy: 0.5)
+        XCTAssertGreaterThan(scroll.bo_maximumContentOffsetY, 100)
+        XCTAssertEqual(scroll.contentOffset.y, scroll.bo_maximumContentOffsetY, accuracy: 0.5)
+        activity.startTool(id: "next", name: "web_search", argumentsPreview: "secret")
+        view.configure(with: activity, expanded: true,
+                       detailPosition: .init(offsetY: 20, isPinnedToBottom: false))
+        view.layoutIfNeeded()
+        XCTAssertEqual(scroll.contentOffset.y, 20, accuracy: 0.5)
+        view.configure(with: activity, expanded: false)
+        XCTAssertTrue(scroll.isHidden)
+        list.toggleActivityExpanded(messageID: message.id)
+        XCTAssertEqual(height(in: list, row: 0), initial)
+        list.toggleActivityExpanded(messageID: message.id)
+        XCTAssertEqual(height(in: list, row: 0), initial)
+        list.updateMessage(text: "完成", status: .complete, messageID: message.id)
+        XCTAssertEqual(height(in: list, row: 0), initial)
+    }
+
     private func height(in list: AppAgentChatMessageListView, row: Int) -> CGFloat {
         let table = list.participantScrollView as! UITableView
         return table.delegate?.tableView?(table, heightForRowAt: IndexPath(row: row, section: 0)) ?? 0

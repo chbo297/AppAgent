@@ -1,169 +1,19 @@
 #if canImport(UIKit)
 import UIKit
-import WebKit
 
-/// A transient excerpt of the displayed Workspace run.
-struct AppAgentWorkspaceProgress: Equatable {
-    let isGenerating: Bool
-    let title: String
-    let detail: String
-
-    init(stage: AIAgentRunStage, text: String, toolTitle: String?,
-         request: SessionRunActivity.RequestProgress? = nil) {
-        if stage == .streaming, request?.phase == .backoff, let action = request?.actionTitle {
-            isGenerating = false
-            detail = ""
-            title = action + "…"
-            return
-        }
-        isGenerating = stage == .streaming
-        detail = isGenerating ? text.split(whereSeparator: \.isWhitespace).joined(separator: " ") : ""
-        switch stage {
-        case .preparing:
-            title = "正在准备…"
-        case .requesting:
-            title = (request?.actionTitle ?? "等待模型响应") + "…"
-        case .streaming:
-            title = "正在生成"
-        case .tooling:
-            title = toolTitle ?? "正在处理…"
-        case .finished:
-            title = ""
-        }
-    }
-
-    /// Private to the SDK's WebKit content world. The generated page only sees the inert host element.
-    @MainActor
-    static func display(_ progress: Self?, in webView: WKWebView,
-                        completion: (@MainActor (Result<Any, any Error>) -> Void)? = nil) {
-        webView.callAsyncJavaScript(script, arguments: [
-            "title": progress?.title ?? "",
-            "generating": progress?.isGenerating == true,
-            "detail": progress?.detail ?? ""
-        ], in: nil, in: .defaultClient, completionHandler: completion)
-    }
-
-    private static let script = """
-        let card = globalThis.appAgentProgressCard;
-        if (!title) {
-            if (card) {
-                card.host.remove();
-                delete globalThis.appAgentProgressCard;
-            }
-            return;
-        }
-        if (!card) {
-            const host = document.createElement('div');
-            host.setAttribute('data-appagent-progress', '');
-            const root = host.attachShadow({
-                mode: 'closed'
-            });
-            const style = document.createElement('style');
-            style.textContent = `
-                :host {
-                    all: initial !important;
-                    position: fixed !important;
-                    top: calc(env(safe-area-inset-top, 0px) + 10px) !important;
-                    right: calc(env(safe-area-inset-right, 0px) + 10px) !important;
-                    width: min(256px, 62vw) !important;
-                    z-index: 2147483647 !important;
-                    pointer-events: none !important;
-                }
-                aside {
-                    box-sizing: border-box;
-                    padding: 8px 12px;
-                    border-radius: 14px;
-                    background: rgba(31, 39, 50, .94);
-                    color: white;
-                    box-shadow: 0 2px 10px rgba(0, 0, 0, .16);
-                    font: 13px/18px -apple-system, sans-serif;
-                    text-align: start;
-                }
-                strong {
-                    display: block;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                    font-size: 12px;
-                }
-                strong::before {
-                    content: '';
-                    display: inline-block;
-                    width: 6px;
-                    height: 6px;
-                    margin-right: 6px;
-                    border-radius: 50%;
-                    background: #8de3bc;
-                    vertical-align: 2px;
-                }
-                .dots:not([hidden]) {
-                    display: inline-block;
-                    font-family: monospace;
-                    width: 3ch;
-                    animation: generation-dots 1.2s step-end infinite;
-                }
-                @keyframes generation-dots {
-                    0%, 100% {
-                        clip-path: inset(0 2ch 0 0);
-                    }
-                    33.333% {
-                        clip-path: inset(0 1ch 0 0);
-                    }
-                    66.667% {
-                        clip-path: inset(0);
-                    }
-                }
-                @media (prefers-reduced-motion: reduce) {
-                    .dots:not([hidden]) {
-                        animation: none;
-                    }
-                }
-                div {
-                    max-height: 36px;
-                    overflow: hidden;
-                    overflow-wrap: anywhere;
-                    color: #e0e6ec;
-                }
-            `;
-            const panel = document.createElement('aside');
-            const heading = document.createElement('strong');
-            const label = document.createTextNode('');
-            const dots = document.createElement('span');
-            dots.className = 'dots';
-            dots.textContent = '...';
-            dots.setAttribute('aria-hidden', 'true');
-            heading.append(label, dots);
-            const body = document.createElement('div');
-            panel.append(heading, body);
-            root.append(style, panel);
-            card = {
-                host, label, dots, body
-            };
-            globalThis.appAgentProgressCard = card;
-        }
-        if (!card.host.isConnected) {
-            document.documentElement.append(card.host);
-        }
-        card.label.data = title;
-        card.dots.hidden = !generating;
-        card.body.textContent = detail;
-        card.body.scrollTop = card.body.scrollHeight;
-        return true;
-        """
-}
-
-/// Used over a native slot or while the existing H5 document is getting ready.
+/// One passive overlay above the entire canvas, independent of the document and native slots.
 @MainActor
 final class AppAgentWorkspaceProgressView: UIView {
+    private let dot = UIView()
     private let title = UILabel()
     private let detail = UILabel()
-    private var progress: AppAgentWorkspaceProgress?
+    private var summary: ToolActivitySummary?
 
     init() {
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
         isUserInteractionEnabled = false
         isAccessibilityElement = true
+        accessibilityIdentifier = "appagent.workspace.progress"
         isHidden = true
         backgroundColor = UIColor(red: 31 / 255, green: 39 / 255, blue: 50 / 255, alpha: 0.94)
         layer.cornerRadius = 14
@@ -172,23 +22,18 @@ final class AppAgentWorkspaceProgressView: UIView {
         layer.shadowRadius = 5
         layer.shadowOffset = CGSize(width: 0, height: 2)
 
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        dot.backgroundColor = UIColor(red: 141 / 255, green: 227 / 255, blue: 188 / 255, alpha: 1)
+        dot.layer.cornerRadius = 3
+        title.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .semibold))
+        title.adjustsFontForContentSizeCategory = true
         title.textColor = .white
-        detail.font = .systemFont(ofSize: 13)
-        detail.textColor = UIColor(white: 0.91, alpha: 1)
+        detail.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13))
+        detail.adjustsFontForContentSizeCategory = true
+        detail.textColor = UIColor(red: 224 / 255, green: 230 / 255, blue: 236 / 255, alpha: 1)
         detail.numberOfLines = 2
-
-        let stack = UIStackView(arrangedSubviews: [title, detail])
-        stack.axis = .vertical
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
-        ])
+        addSubview(dot)
+        addSubview(title)
+        addSubview(detail)
     }
 
     @available(*, unavailable)
@@ -196,23 +41,46 @@ final class AppAgentWorkspaceProgressView: UIView {
         fatalError("init(coder:) is unavailable")
     }
 
-    func display(_ progress: AppAgentWorkspaceProgress?) {
-        guard self.progress != progress else {
+    func display(_ next: ToolActivitySummary?) {
+        guard summary != next else {
             return
         }
-        self.progress = progress
-        isHidden = progress == nil
-        title.text = progress.map {
-            $0.title + ($0.isGenerating ? "…" : "")
+        summary = next
+        isHidden = next == nil
+        title.text = next?.title
+        detail.text = next?.details.joined(separator: "\n")
+        accessibilityLabel = next.map {
+            ([$0.title] + $0.details).joined(separator: " ")
         }
-        detail.text = progress?.detail
-        detail.isHidden = progress?.detail.isEmpty != false
-        accessibilityLabel = [title.text, detail.text].compactMap { text in
-            guard let text, !text.isEmpty else {
-                return nil
+        superview?.setNeedsLayout()
+    }
+
+    func place(in safeArea: CGRect, avoiding obstacles: [CGRect]) {
+        guard let summary, safeArea.width > 60, safeArea.height > 20 else {
+            return
+        }
+        let safe = safeArea.insetBy(dx: 10, dy: 10)
+        let width = min(256, ceil(safeArea.width * 0.62))
+        let headingHeight = ceil(title.font.lineHeight)
+        let bodyHeight = summary.details.isEmpty ? 0 : ceil(detail.sizeThatFits(
+            CGSize(width: width - 24, height: .greatestFiniteMagnitude)
+        ).height) + 2
+        var box = CGRect(x: safe.maxX - width, y: safe.minY, width: width, height: headingHeight + 16 + bodyHeight)
+        for obstacle in obstacles.sorted(by: {
+            $0.minY < $1.minY
+        }) where box.intersects(obstacle) {
+            if obstacle.maxY + 8 + box.height <= safe.maxY {
+                box.origin.y = obstacle.maxY + 8
+            } else {
+                box.origin.x = max(safe.minX, obstacle.minX - width - 8)
+                box.size.height = headingHeight + 16
             }
-            return text
-        }.joined(separator: " ")
+        }
+        frame = box
+        dot.frame = CGRect(x: 12, y: 8 + (headingHeight - 6) / 2, width: 6, height: 6)
+        title.frame = CGRect(x: 24, y: 8, width: width - 36, height: headingHeight)
+        detail.frame = CGRect(x: 12, y: 10 + headingHeight, width: width - 24,
+                              height: max(0, box.height - headingHeight - 18))
     }
 }
 #endif

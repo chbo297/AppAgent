@@ -291,6 +291,47 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertEqual(restored.workspace.slots["canvas"]?.state["zoom"], "3")
     }
 
+    func testProgressTracksOpeningPageUntilHistoryIsSelected() throws {
+        let session = AISession(id: "progress")
+        let history = UUID()
+        let opening = UUID()
+        for id in [history, opening] {
+            let turn = session.addUserMessage("Page")
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: id)
+            try AIAgentTurnRecord.$executingRunID.withValue(id) {
+                _ = try session.updateWorkspace {
+                    $0.h5.files["index.html"] = id.uuidString
+                }
+            }
+            session.closeTurnRecord(turnID: turn, outcome: .answered, runID: id)
+        }
+        let owner = ObjectIdentifier(session)
+        session.setUIBinding(.init(isUIVisible: true, isChatPanelExpanded: true, isWorkspaceExpanded: true,
+                                   isApplicationActive: true), owner: owner, takesOver: true)
+        let run = UUID()
+        let turn = session.addUserMessage("Update")
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 2, runID: opening))
+        XCTAssertEqual(session.workspaceProgressRecord(runID: run, pageID: opening)?.runID, run)
+        XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: history))
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try WorkspaceMode.$current.withValue(.new) {
+                try session.updateSlotContent(["lines": "pending"], slot: "canvas")
+            }
+        }
+        XCTAssertEqual(session.selectedWorkspaceRunID, opening)
+        XCTAssertNotNil(session.workspaceProgressRecord(runID: run, pageID: opening))
+        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 1, runID: history))
+        XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: history))
+        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 2, runID: opening))
+        XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: opening))
+        session.closeTurnRecord(turnID: turn, outcome: .cancelled, runID: run)
+        session.clearUIBinding(owner: owner)
+        let next = UUID()
+        session.openTurnRecord(turnID: session.addUserMessage("Hidden"), modelRef: nil, runID: next)
+        XCTAssertNil(session.workspaceProgressRecord(runID: next, pageID: opening))
+    }
+
     func testIndependentResultStartsEmptyAndCommitsPageAndSlotsTogether() async throws {
         let owner = agent(InMemorySessionStorage())
         let session = await owner.createSession()

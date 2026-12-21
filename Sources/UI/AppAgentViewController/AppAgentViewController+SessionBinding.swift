@@ -102,6 +102,7 @@ struct ChatContentVersion: Equatable {
     let activity: UInt64
     let running: Bool
     let showsThinking: Bool
+    let showsRawDetails = AppAgentSettingsStore.showsRawActivityDetails
 
     init(_ session: AISession) {
         self.session = ObjectIdentifier(session)
@@ -388,6 +389,9 @@ extension AppAgentViewController {
                }) {
                 assembled[index].failure?.removeRetry()
             }
+            if !assembled[index].suppressResolvedActivity {
+                activity.prepareSummaries(uiOwner?.toolActivitySummaries)
+            }
             assembled[index].activity = activity
         }
 
@@ -407,7 +411,6 @@ extension AppAgentViewController {
         }
 
         chatMessages = assembled
-        workspace?.scheduleProgressRefresh()
 
         if isViewLoaded {
             chatPanelView.listView.setMessages(
@@ -492,7 +495,6 @@ extension AppAgentViewController {
               chatPanelCoordinator.isFullyCollapsed || chatPanelCoordinator.pendingMessageRefresh else {
             return false
         }
-        workspace?.scheduleProgressRefresh()
         return true
     }
 
@@ -501,6 +503,16 @@ extension AppAgentViewController {
         guard let session = currentSession else { return }
         // 运行状态的每一次通知都顺手同步输入栏右侧的发送↔停止（切换本身会判等短路）。
         refreshInputBarRunState()
+        // Workspace stays live even when the collapsed message list defers all updates.
+        switch key {
+        case SessionUIState.runActivityKey:
+            workspace?.refreshProgress(coalescing: true)
+        case SessionUIState.runStageKey, SessionUIState.pendingDecisionKey,
+             SessionUIState.runEndedKey, "isStreaming", "lastError":
+            workspace?.refreshProgress()
+        default:
+            break
+        }
         switch key {
         case "streamingText":
             guard !deferChatUpdatesIfNeeded() else {
@@ -601,12 +613,10 @@ extension AppAgentViewController {
            !expandedActivityTurnIDs.contains(turnID),
            chatMessages[index].activity?.shouldDisplayActivity == true {
             let needsChange = AppAgentSettingsStore.alwaysShowThinkingProcess
-                ? chatMessages[index].isActivityExpanded          // 开：要从展开收成一行
+                ? chatMessages[index].isActivityExpanded          // 开：只留一行
                 : !chatMessages[index].suppressResolvedActivity   // 关：要把过程入口藏掉
             if needsChange, !streamingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // 重建会让组装器按 finalAnswerStarted 置 autoExpandWhileStreaming=false（收起）
-                // 或 suppressResolved=true（隐藏）；下一个 delta 目标态已达成，needsChange 即为
-                // false，不会反复重建。运行通知必须 preservingReplyHeight 保住已分配高度。
+                // 只在首个正文片段重建。继续保留本次回复已分配的整行高度。
                 #if APPAGENT_LONG_CHAT_BENCHMARK
                 let sample = AppAgentChatBenchmarkHooks.beginRefresh?()
                 defer {
@@ -629,7 +639,6 @@ extension AppAgentViewController {
         }
         #endif
         chatMessages[index].text = streamingText
-        workspace?.scheduleProgressRefresh()
         chatPanelView.listView.updateMessage(
             text: streamingText,
             status: .streaming,
@@ -797,7 +806,7 @@ extension AppAgentViewController {
         detachStreamConsumer()
 
         let userMessage = ChatMessage(role: .user, text: trimmed, attachments: attachments)
-        // 过程区：本轮的思考 / 工具执行时间线，进行中默认展开（参考 Codex CLI / ChatGPT app）。
+        // 乐观占位与重建的回复都默认展开精简步骤。
         var timeline = AppAgentActivityTimeline(roundCount: 1)
         timeline.setStage(.preparing)
         let assistantMessage = ChatMessage(
@@ -925,8 +934,8 @@ extension AppAgentViewController {
             timeline.setStage(furthest)
         }
         ChatMessageAssembler.apply(record, to: &timeline)
+        timeline.prepareSummaries(uiOwner?.toolActivitySummaries)
         chatMessages[index].activity = timeline
-        workspace?.scheduleProgressRefresh()
         // 用户的明确选择优先于自动收尾折叠；不能终止事件刚收起、重建又弹开。
         let turnID = chatMessages[index].turnID
         let preferredExpanded: Bool?

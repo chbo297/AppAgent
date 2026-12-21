@@ -2,7 +2,7 @@
 //  AppAgentRunStageStripView.swift
 //  AppAgentUI
 //
-//  一轮回答的「阶段指示条」：准备 › 请求 › 输出 › 工具 › 完成 五格，卡在哪一步一眼可见。
+//  一轮回答的「阶段指示条」：准备 › 思考 › 整理 › 处理 › 完成 五格，卡在哪一步一眼可见。
 //
 //  为什么需要它：以前 UI 只有一个 `isStreaming`，于是「请求还没发出去」「发出去了
 //  没首字」「工具在跑」三种完全不同的卡法长得一模一样。阶段由 Core 的
@@ -34,11 +34,11 @@ final class AppAgentRunStageStripView: UIView, UIGestureRecognizerDelegate {
     /// 阶段中文名：指示条上当前那一格显示它，时间线的失败文案也复用这一份。
     nonisolated static func title(for stage: AIAgentRunStage) -> String {
         switch stage {
-        case .preparing:  return "准备"
-        case .requesting: return "请求"
-        case .streaming:  return "输出"
-        case .tooling:    return "工具"
-        case .finished:   return "完成"
+        case .preparing:  return ActivityCopy.text("准备")
+        case .requesting: return ActivityCopy.text("思考")
+        case .streaming:  return ActivityCopy.text("整理")
+        case .tooling:    return ActivityCopy.text("处理")
+        case .finished:   return ActivityCopy.text("完成")
         }
     }
 

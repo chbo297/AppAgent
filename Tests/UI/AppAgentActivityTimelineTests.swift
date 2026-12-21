@@ -126,9 +126,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
                                "第 1 轮 · 重试 1 · " + title + " · 已等 65 秒")
             }
             XCTAssertEqual(timeline.stage, .requesting)
-            let workspace = AppAgentWorkspaceProgress(stage: .requesting, text: "", toolTitle: nil,
-                                                      request: runtime.requestProgress)
-            XCTAssertEqual(workspace.title, action + "…")
+            XCTAssertEqual(timeline.runningSummary().title, "正在思考…")
             timeline.setStage(.streaming)
             XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 正在输出…")
         }
@@ -140,10 +138,8 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.headerTitle(now: start.addingTimeInterval(47)), "第 1 轮 · 准备第 2 次重试…")
         timeline.setStage(.streaming)
         XCTAssertEqual(timeline.headerTitle(), "第 1 轮 · 准备第 2 次重试…")
-        let workspace = AppAgentWorkspaceProgress(stage: .streaming, text: "半截", toolTitle: nil,
-                                                  request: waiting.requestProgress)
-        XCTAssertEqual(workspace.title, "准备第 2 次重试…")
-        XCTAssertTrue(workspace.detail.isEmpty)
+        XCTAssertEqual(timeline.runningSummary().title, "正在重试…")
+        XCTAssertTrue(timeline.runningSummary().details.isEmpty)
     }
 
     func testRecoveredRequestsDoNotAppendOrCloseThinkingOnReload() {
@@ -183,7 +179,61 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(rebuilt.noticeCount, 0)
     }
 
-    /// 摘要取最新一段思考的最后一行；没有思考时退化成工具名序列。
+    func testWorkspaceUsesLatestBatchDuringStreamingWithoutDiagnosticText() {
+        let state = SessionUIState()
+        let run = UUID()
+        state.beginRunActivity(runID: run)
+        state.openRunActivity(runID: run, turnID: 1, startedAt: Date())
+        func append(_ payload: SessionRunActivity.Payload) {
+            state.appendRunActivity(payload, runID: run, turnID: 1)
+        }
+        append(.toolStarted(.init(id: "old", name: "old", arguments: [:])))
+        append(.toolCompleted(id: "old", result: .text("private result")))
+        append(.reasoning("private reasoning"))
+        append(.toolStarted(.init(id: "a", name: "internal", arguments: [:])))
+        append(.toolStarted(.init(id: "b", name: "internal", arguments: [:])))
+        guard let activity = state.runActivity else {
+            return XCTFail("Missing run")
+        }
+        var chat = AppAgentActivityTimeline(activity: activity)
+        var overlay = AppAgentActivityTimeline(activity: activity, latestToolsOnly: true)
+        let provider: ToolActivitySummary.Provider = { items, _ in
+            Dictionary(uniqueKeysWithValues: items.map {
+                ($0.id, ToolActivitySummary(title: $0.id, details: ["安全详情"]))
+            })
+        }
+        chat.showsRawDetails = false
+        chat.setStage(.streaming)
+        chat.prepareSummaries(provider)
+        overlay.setStage(.streaming)
+        overlay.prepareSummaries(provider)
+        XCTAssertEqual(overlay.items.map(\.id), ["a", "b"])
+        XCTAssertEqual(overlay.runningSummary().title, chat.displayTitle())
+        XCTAssertEqual(overlay.runningSummary().title, "a")
+        XCTAssertEqual(overlay.runningSummary().details, ["安全详情"])
+        XCTAssertEqual(overlay.runningSummary(actionsOnly: true).details, [])
+    }
+
+    func testUnknownToolsAndFailuresNeverExposeRawTextInOrdinaryMode() {
+        var timeline = AppAgentActivityTimeline()
+        timeline.appendThinking("private reasoning")
+        timeline.startTool(id: "a", name: "internal_lookup", argumentsPreview: "secret")
+        timeline.finishTool(id: "a", resultPreview: "raw result")
+        timeline.startTool(id: "b", name: "internal_action", argumentsPreview: "secret")
+        timeline.failTool(id: "b", name: "internal_action", message: "raw error")
+        XCTAssertEqual(timeline.displayTitle(), "这一步未能完成")
+        let view = AppAgentActivityView()
+        timeline.showsRawDetails = true
+        view.configure(with: timeline, expanded: true)
+        XCTAssertTrue(Self.hasVisibleText(in: view, containing: "raw error"))
+        timeline.showsRawDetails = false
+        view.configure(with: timeline, expanded: true)
+        for privateText in ["internal_", "secret", "private reasoning", "raw result", "raw error"] {
+            XCTAssertFalse(Self.hasVisibleText(in: view, containing: privateText))
+        }
+        XCTAssertTrue(Self.hasVisibleText(in: view, containing: "这一步未能完成"))
+    }
+
     func testHeaderSummaryPrefersLatestThinkingLine() {
         var timeline = AppAgentActivityTimeline()
         timeline.appendThinking("# 标题\n先检查协议探查\n再看模型列表")
@@ -456,6 +506,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
     /// 过程区真实出布局：展开看全文，折叠看最新动作预览，成功只保留摘要。
     func testActivityViewLaysOutCollapsedAndExpandedStates() {
         var timeline = AppAgentActivityTimeline(startedAt: Date().addingTimeInterval(-2.5))
+        timeline.showsRawDetails = true
         timeline.appendThinking("先确认设置页的探查逻辑\n再看模型可用性实测")
         timeline.startTool(id: "c1", name: "file_read", argumentsPreview: "path=AppAgentModelDiscovery.swift")
         timeline.finishTool(id: "c1", resultPreview: "读到 214 行")
@@ -569,6 +620,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         let startedAt = Date(timeIntervalSince1970: 100)
         let endedAt = startedAt.addingTimeInterval(1)
         var finished = AppAgentActivityTimeline(startedAt: startedAt)
+        finished.showsRawDetails = true
         finished.startTool(id: "a", name: "waiting", argumentsPreview: "")
         finished.startTool(id: "b", name: "empty_output", argumentsPreview: "")
         finished.completeTool(id: "b", result: .text(""))
@@ -606,15 +658,14 @@ final class AppAgentActivityTimelineTests: XCTestCase {
 
         let view = AppAgentActivityView()
         view.configure(with: timeline, expanded: false)
-        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "第 1 轮 · 思考中…"))
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "正在生成…"))
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "• 思考"),
                        "收起后不许再出现第二个「思考」块")
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "先看清楚这段代码在干什么"))
         XCTAssertTrue(view.detailScrollView.isHidden, "收起时整块明细区域都不占位")
 
         view.configure(with: timeline, expanded: true)
-        XCTAssertTrue(Self.hasVisibleText(in: view, containing: "先看清楚这段代码在干什么"),
-                      "展开仍给全文")
+        XCTAssertFalse(Self.hasVisibleText(in: view, containing: "先看清楚这段代码在干什么"))
     }
 
     @MainActor
@@ -634,7 +685,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         view.configure(with: timeline, expanded: false)
         XCTAssertFalse(strip.isHidden)
         XCTAssertTrue(timeline.headerTitle().isEmpty)
-        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "请求"))
+        XCTAssertTrue(Self.hasVisibleLabel(in: view, text: "思考"))
         XCTAssertFalse(Self.hasVisibleText(in: view, containing: "请求失败"))
         var toggled = false
         view.onToggle = { toggled = true }
@@ -698,6 +749,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
 
     func testRecoveredToolFailureKeepsDiagnosticStageAndFullError() {
         var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = true
         let error = String(repeating: "详细失败原因\n", count: 100) + "原始错误尾部"
         timeline.startTool(id: "1", name: "web_fetch", argumentsPreview: "")
         timeline.failTool(id: "1", name: "web_fetch", message: error)
@@ -719,6 +771,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
     @MainActor
     func testExpandedTranscriptUsesSelectableNonScrollingTextViews() throws {
         var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = true
         timeline.appendThinking("可复制的思考内容")
         timeline.startTool(id: "1", name: "file_read", argumentsPreview: "path=a.swift")
         timeline.finishTool(id: "1", resultPreview: "可复制的工具结果")
@@ -736,6 +789,7 @@ final class AppAgentActivityTimelineTests: XCTestCase {
 
     func testCollapseExpandAndReuseDoNotLoseTranscriptRows() {
         var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = true
         timeline.appendThinking("原来的思考")
         let view = AppAgentActivityView()
         view.configure(with: timeline, expanded: true)

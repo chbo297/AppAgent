@@ -427,42 +427,31 @@ public final class AgentWorkspaceUI: NSObject {
         container?.currentChild?.prepareProgressForBrowsing()
     }
 
-    func scheduleProgressRefresh() {
-        page?.scheduleProgressRefresh()
+    func refreshProgress(coalescing: Bool = false) {
+        container?.currentChild?.refreshProgress(coalescing: coalescing)
     }
 
-    func progress(for session: AISession, runID: UUID) -> AppAgentWorkspaceProgress? {
-        guard chatViewController?.currentSession === session, session.selectedWorkspaceRunID == runID,
-              !session.workspaceResultIsReady(runID: runID),
-              let record = session.turnRecord(turnID: session.currentTurnID), record.runID == runID,
-              !record.isFinished, record.stage != .finished else {
+    func progress(for session: AISession, runID pageID: UUID) -> ToolActivitySummary? {
+        guard let controller = chatViewController, controller.currentSession === session,
+              controller.canRenderSession, controller.chatPanelView.displayedDecisionID == nil,
+              let runID = session.executor.activeRunID,
+              let record = session.workspaceProgressRecord(runID: runID, pageID: pageID) else {
             return nil
         }
-        let activity = session.uiState.runActivity.flatMap {
-            $0.runID == runID ? $0 : nil
+        if session.uiState.pendingDecision != nil {
+            return .init(title: ActivityCopy.text("等待确认"))
         }
-        let title = record.stage == .tooling ? activity.flatMap(pendingToolTitle) : nil
-        let text = record.stage == .streaming ? session.uiState.currentAttemptTextExcerpt(runID: runID) : ""
-        return AppAgentWorkspaceProgress(stage: record.stage, text: text, toolTitle: title, request: activity?.requestProgress)
-    }
-
-    private func pendingToolTitle(_ activity: SessionRunActivity) -> String? {
-        var pending: [String: AIAgentMessage.ToolCall] = [:]
-        for event in activity.events {
-            switch event.value {
-            case .toolStarted(let call):
-                pending[call.id] = call
-            case .toolCompleted(let id, _), .toolFailed(let id, _, _):
-                pending.removeValue(forKey: id)
-            default:
-                break
-            }
+        var timeline = AppAgentActivityTimeline(startedAt: record.startedAt)
+        if let activity = session.uiState.runActivity, activity.runID == runID,
+           activity.turnID == record.turnID, activity.startedAt == record.startedAt {
+            timeline = AppAgentActivityTimeline(activity: activity, latestToolsOnly: true)
         }
-        guard let call = pending.values.first else {
+        ChatMessageAssembler.apply(record, to: &timeline)
+        timeline.prepareSummaries(controller.uiOwner?.toolActivitySummaries)
+        guard session.executor.activeRunID == runID else {
             return nil
         }
-        return AppAgentActivityTimeline.pendingToolTitle(count: pending.count,
-            single: host?.workspaceProgressTitle(for: call) ?? "正在执行 \(call.name)…")
+        return timeline.runningSummary(actionsOnly: pageID != runID)
     }
 
     func chatViewControllerDidHidePanel(_ sender: AppAgentViewController) {

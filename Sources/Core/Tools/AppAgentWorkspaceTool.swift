@@ -341,8 +341,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 guard target == .workspace || trigger == "now" else {
                     return .error("trigger preview requires target workspace")
                 }
-                if let error = try await switchForegroundView(target, binding: binding, arguments: arguments, fullscreen: fullscreen,
-                                                          resultIsReady: trigger == "now") {
+                if let error = try await switchForegroundView(target, binding: binding, arguments: arguments, fullscreen: fullscreen) {
                     return .error(error)
                 }
                 if target == .workspace {
@@ -406,8 +405,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 }
                 if revealLayout {
                     // 写入成功与前台切换是两个结果；后台会话保留已提交的文件。
-                    previewError = try await switchForegroundView(.workspace, binding: binding, arguments: arguments, fullscreen: fullscreen,
-                                                               resultIsReady: trigger == "now")
+                    previewError = try await switchForegroundView(.workspace, binding: binding, arguments: arguments, fullscreen: fullscreen)
                 }
                 // 文件和状态提交即完成。WebView 在通知后异步加载，此刻的诊断可能属于上一个文档。
                 if !changesVisibility {
@@ -460,14 +458,14 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     }
 
     private func switchForegroundView(
-        _ target: AppAgentViewTarget, binding: SessionUIOperationBinding?, arguments: [String: JSONValue], fullscreen: Bool, resultIsReady: Bool
+        _ target: AppAgentViewTarget, binding: SessionUIOperationBinding?, arguments: [String: JSONValue], fullscreen: Bool
     ) async throws -> String? {
         do {
             try Task.checkCancellation()
             guard let binding else { return AppAgentViewSwitchError.notForeground.rawValue }
             let switched = try await binding.commit(self, arguments: arguments) {
                 guard let switchView = Self.switchView else { return false }
-                try applyViewSwitch(target, session: binding.session, fullscreen: fullscreen, resultIsReady: resultIsReady, switchView: switchView)
+                try switchView(target, binding.session, fullscreen)
                 return true
             }
             return switched == true ? nil : AppAgentViewSwitchError.notForeground.rawValue
@@ -477,22 +475,6 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             return error.rawValue
         } catch {
             return error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func applyViewSwitch(
-        _ target: AppAgentViewTarget, session: AISession, fullscreen: Bool, resultIsReady: Bool,
-        switchView: (AppAgentViewTarget, AISession, Bool) throws -> Void
-    ) throws {
-        let previous = target == .workspace ? session.setWorkspaceResultReady(resultIsReady) : nil
-        do {
-            try switchView(target, session, fullscreen)
-        } catch {
-            if let previous {
-                session.setWorkspaceResultReady(previous)
-            }
-            throw error
         }
     }
 

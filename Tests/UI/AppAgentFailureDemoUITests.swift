@@ -69,7 +69,8 @@ final class AppAgentFailureDemoUITests: XCTestCase {
             $0.turnID == 10
         })
         XCTAssertEqual(cancelled.text, "（已停止）")
-        let cancelledActivity = try XCTUnwrap(cancelled.activity)
+        var cancelledActivity = try XCTUnwrap(cancelled.activity)
+        cancelledActivity.showsRawDetails = true
         let cancelledTools = cancelledActivity.items.filter {
             $0.kind == .tool
         }

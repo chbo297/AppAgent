@@ -123,6 +123,16 @@ public final class AgentUI {
             viewController.chatPanelView.navigationBar.quickActionsPressDuration = duration
         }
     }
+    /// Optional host formatting of tool batches. Does not change tool execution or stored messages.
+    public var toolActivitySummaries: ToolActivitySummary.Provider? {
+        didSet {
+            if viewController.isViewLoaded {
+                viewController.reloadFromSession(reason: .runningUpdate)
+                workspace.refreshProgress()
+            }
+        }
+    }
+
     public var delegate: AppAgentUIDelegate? {
         get {
             viewController.uiDelegate

@@ -1445,8 +1445,10 @@ final class AgentWorkspaceUITests: XCTestCase {
     }
 
     func testNativeSlotShowsProgressWithoutLoadingH5() async throws {
-        let agent = agent()
-        let session = await agent.createSession()
+        let demo = await AppAgentFailureDemo.make(stepDelay: 30_000_000_000)
+        await demo.prepare(.firstRequest)
+        let agent = demo.agent
+        let session = demo.session
         let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
         let host = WorkspaceExtensionSpy()
         ui.workspace.configure(host: host)
@@ -1456,12 +1458,15 @@ final class AgentWorkspaceUITests: XCTestCase {
             ui.workspace.tearDown()
         }
 
-        let turn = session.addUserMessage("绘制路线")
-        let run = UUID()
-        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
-        let record = try XCTUnwrap(session.turnRecord(turnID: turn))
-        session.uiState.beginRunActivity(runID: run)
-        session.uiState.openRunActivity(runID: run, turnID: turn, startedAt: record.startedAt)
+        _ = session.sendMessage("绘制路线")
+        defer {
+            session.cancel()
+        }
+        for _ in 0..<200 where demo.provider.requestCount == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let turn = session.currentTurnID
+        let run = try XCTUnwrap(session.executor.activeRunID)
         let tool = AppAgentWorkspaceTool(slots: host.workspaceSlots)
         let result = try await AIAgentTurnRecord.$executingRunID.withValue(run) {
             try await tool.execute(arguments: [
@@ -1476,7 +1481,7 @@ final class AgentWorkspaceUITests: XCTestCase {
             child as? AppAgentWorkspaceContainerVC
         }.first)
         let page = try XCTUnwrap(container.currentChild)
-        let progress = try XCTUnwrap(page.canvas.subviews.compactMap { view in
+        let progress = try XCTUnwrap(page.view.subviews.compactMap { view in
             view as? AppAgentWorkspaceProgressView
         }.first)
         XCTAssertFalse(progress.isHidden)
@@ -1488,31 +1493,34 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertFalse(page.isPageReady)
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
 
+        ui.toolActivitySummaries = { items, _ in
+            var result: [String: ToolActivitySummary] = [:]
+            for item in items where item.id == "draw" {
+                result[item.id] = .init(title: item.state == .running ? "绘制地图" : "已标记", details: ["两个地点"])
+            }
+            return result
+        }
         session.advanceTurnStage(turnID: turn, stage: .tooling, runID: run)
         session.uiState.appendRunActivity(.toolStarted(.init(id: "draw", name: "canvas_draw", arguments: [:])),
                                           runID: run, turnID: turn)
-        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") != true {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        XCTAssertTrue(progress.accessibilityLabel?.contains("canvas_draw") == true)
         session.uiState.appendRunActivity(.toolStarted(.init(id: "read", name: "lookup", arguments: [:])),
                                           runID: run, turnID: turn)
-        for _ in 0..<100 where progress.accessibilityLabel != "等待 2 项工具返回" {
+        for _ in 0..<100 where progress.accessibilityLabel != "绘制地图 两个地点" {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertEqual(progress.accessibilityLabel, "等待 2 项工具返回")
-        session.uiState.appendRunActivity(.toolCompleted(id: "read", result: .text("found")),
+        XCTAssertEqual(progress.accessibilityLabel, "绘制地图 两个地点")
+        session.uiState.appendRunActivity(.toolCompleted(id: "draw", result: .text("private")),
                                           runID: run, turnID: turn)
-        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") != true {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        XCTAssertTrue(progress.accessibilityLabel?.contains("canvas_draw") == true)
-        session.uiState.appendRunActivity(.toolCompleted(id: "draw", result: .text("drawn")),
-                                          runID: run, turnID: turn)
-        for _ in 0..<100 where progress.accessibilityLabel?.contains("canvas_draw") == true {
+        for _ in 0..<100 where progress.accessibilityLabel != "正在处理…" {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(progress.accessibilityLabel, "正在处理…")
+        session.uiState.appendRunActivity(.toolCompleted(id: "read", result: .text("found")),
+                                          runID: run, turnID: turn)
+        for _ in 0..<100 where progress.accessibilityLabel != "已标记 两个地点" {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(progress.accessibilityLabel, "已标记 两个地点")
 
         try ui.switchView(to: .chatPanel, for: session, animated: false)
         XCTAssertTrue(progress.isHidden)
@@ -1525,11 +1533,13 @@ final class AgentWorkspaceUITests: XCTestCase {
             ], session: session)
         }
         XCTAssertEqual(readyView.stringValue, "workspace")
-        XCTAssertTrue(progress.isHidden)
+        XCTAssertFalse(progress.isHidden)
         XCTAssertFalse(session.turnRecord(turnID: turn)?.isFinished == true)
         session.advanceTurnStage(turnID: turn, stage: .requesting, runID: run)
         session.uiState.setRunStage(.requesting)
-        XCTAssertNil(ui.workspace.progress(for: session, runID: run))
+        let waiting = try XCTUnwrap(ui.workspace.progress(for: session, runID: run))
+        XCTAssertEqual(waiting.title, "正在整理信息…")
+        XCTAssertEqual(waiting.details, ["两个地点"])
 
         session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
         session.uiState.setStreaming(false)

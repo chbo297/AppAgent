@@ -28,7 +28,7 @@ struct WorkspaceTurnDraft {
     var pending: SessionWorkspace?
     var detached: SessionWorkspace?
     var hasWorkspaceContent = false
-    var resultIsReady = false
+    let openingPageRunID: UUID?
     var keepHidden = false
 }
 
@@ -217,27 +217,29 @@ extension AISession {
         }
     }
 
-    func workspaceResultIsReady(runID: UUID) -> Bool {
+    /// The opening page may carry this run's status until the first visible write.
+    /// This exception never grants write access. A history selection detaches the draft for good.
+    func workspaceProgressRecord(runID: UUID, pageID: UUID) -> AIAgentTurnRecord? {
         workspaceLock.lock()
         defer {
             workspaceLock.unlock()
         }
-        return workspaceDraft?.runID == runID && workspaceDraft?.resultIsReady == true
-    }
-
-    /// A ready result can be browsed while the model is still writing the reply.
-    @discardableResult
-    func setWorkspaceResultReady(_ ready: Bool) -> Bool? {
-        workspaceLock.lock()
-        defer {
-            workspaceLock.unlock()
-        }
-        guard let runID = AIAgentTurnRecord.executingRunID, workspaceDraft?.runID == runID,
-              let previous = workspaceDraft?.resultIsReady else {
+        guard let draft = workspaceDraft, draft.runID == runID, draft.detached == nil,
+              let record = turnRecord(turnID: currentTurnID), record.runID == runID,
+              !record.isFinished, record.stage != .finished else {
             return nil
         }
-        workspaceDraft?.resultIsReady = ready
-        return previous
+        if pageID == runID, selectedWorkspaceRunID == runID {
+            return record
+        }
+        guard pageID == draft.openingPageRunID else {
+            return nil
+        }
+        if selectedWorkspaceRunID == pageID, draft.previous == nil {
+            return record
+        }
+        // The main-thread page rebind can trail the first write by one notification.
+        return selectedWorkspaceRunID == runID && draft.previous?.runID == pageID ? record : nil
     }
 
     func offerWorkspaceForCurrentTurn(preserveHidden: Bool = false) -> Bool {

@@ -40,7 +40,7 @@ public enum ChatMessageAssembler {
     ///     只有这一项仍来自 uiState——它是还没落盘的内容本身，不是状态。
     ///   - expandedTurnIDs: 用户手动展开过的轮次。每轮结束后过程区默认折叠，但用户
     ///     自己点开的要在后续重建里保持展开。
-    ///   - collapsedTurnIDs: 用户手动收起过的轮次，优先于运行中默认展开。
+    ///   - collapsedTurnIDs: 用户手动收起时仅保留标题。
     ///   - alwaysShowThinkingProcess: 宿主是否保留成功回答的处理过程。默认隐藏，失败和中断仍保留。
     public static func assemble(
         _ messages: [AIAgentMessage],
@@ -140,8 +140,6 @@ public enum ChatMessageAssembler {
             let hasFinalResult = isAnsweredTurn || (isStreamingTurn && finalAnswerStarted)
             let suppressResolved = hasFinalResult && !alwaysShowThinkingProcess
 
-            // 流式期间：开始输出最终结果前默认展开思考过程；结果一开始输出就自动收起，
-            // 让结果显示在收起后的过程入口下方（用户手动展开过该轮的除外）。
             let autoExpandWhileStreaming = isStreamingTurn && !finalAnswerStarted
 
             var reply = ChatMessage(
@@ -152,8 +150,6 @@ public enum ChatMessageAssembler {
                 // 时间线始终保留在展示快照中供状态合并使用；cell 会隐藏没有明细的
                 // 已完成纯文本回复，避免显示空的「处理过程」入口。
                 activity: timeline,
-                // 进行中且还没有最终结果时默认展开让人看到它在干什么；一旦开始输出结果
-                // 或本轮结束就自动折叠成一行摘要，除非用户自己点开过。
                 isActivityExpanded: !collapsedTurnIDs.contains(turn.key)
                     && (autoExpandWhileStreaming || expandedTurnIDs.contains(turn.key)),
                 suppressResolvedActivity: suppressResolved,
@@ -364,8 +360,7 @@ public enum ChatMessageAssembler {
                 timeline.appendRecordedThinking(text, id: id)
             case .toolUse(let call):
                 timeline.setStage(.streaming)
-                timeline.startTool(id: call.id, name: call.name,
-                                   argumentsPreview: activityDetail(arguments: call.arguments))
+                timeline.startTool(call)
             case .toolResult(let result):
                 // 后续请求失败时仍保留已经执行过的工具阶段，包括从历史重建的路径。
                 timeline.setStage(.tooling)

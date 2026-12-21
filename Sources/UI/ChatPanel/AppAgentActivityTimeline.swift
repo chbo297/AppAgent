@@ -63,6 +63,11 @@ public struct AppAgentActivityItem: Equatable {
     public var finishedAt: Date?
     /// 区分真正的工具返回（含失败）与整轮 finish 自动关闭的条目。
     var hasToolResult = false
+    public internal(set) var arguments: [String: JSONValue] = [:]
+    var liveJSON: JSONValue?
+    var receipt: String?
+    var batch = 0
+    var summary: ToolActivitySummary?
 
     public init(
         id: String,
@@ -91,7 +96,8 @@ public struct AppAgentActivityItem: Equatable {
 /// 一轮回答的完整过程。值类型，UI 直接持有快照渲染。
 public struct AppAgentActivityTimeline: Equatable {
 
-    public private(set) var items: [AppAgentActivityItem] = []
+    public internal(set) var items: [AppAgentActivityItem] = []
+    var showsRawDetails = AppAgentSettingsStore.showsRawActivityDetails
     public private(set) var startedAt: Date
     public private(set) var finishedAt: Date?
     /// 模型执行轮数，与工具数分开；历史缺记录时由 assembler 按 assistant 消息回退。
@@ -116,19 +122,43 @@ public struct AppAgentActivityTimeline: Equatable {
     }
 
     /// 只转换当前 run 的临时内容；阶段/终局仍由 assembler 应用 turnRecord。
-    init(activity: SessionRunActivity) {
+    init(activity: SessionRunActivity, latestToolsOnly: Bool = false) {
         self.init(startedAt: activity.startedAt)
         requestProgress = activity.requestProgress
-        for event in activity.events {
+        // A batch is declared before any of its results. For the overlay, replay only
+        // the declarations and receipts since the preceding batch, never reasoning.
+        var events = activity.events[...]
+        if latestToolsOnly {
+            showsRawDetails = false
+            guard let lastStart = events.lastIndex(where: {
+                if case .toolStarted = $0.value {
+                    return true
+                }
+                return false
+            }) else {
+                return
+            }
+            let previousReceipt = events[..<lastStart].lastIndex {
+                switch $0.value {
+                case .toolCompleted, .toolFailed: return true
+                default: return false
+                }
+            }
+            events = events[(previousReceipt.map {
+                $0 + 1
+            } ?? events.startIndex)...]
+        }
+        for event in events {
             let count = items.count
             let finished = items.map(\.finishedAt)
             switch event.value {
             case .reasoning(let text):
-                appendThinking(text)
+                if !latestToolsOnly {
+                    appendThinking(text)
+                }
             case .toolStarted(let call):
                 setStage(.tooling)
-                startTool(id: call.id, name: call.name,
-                          argumentsPreview: ChatMessageAssembler.activityDetail(arguments: call.arguments))
+                startTool(call)
             case .toolCompleted(let id, let result):
                 completeTool(id: id, result: result)
             case .toolFailed(let id, let name, let message):
@@ -222,6 +252,9 @@ public struct AppAgentActivityTimeline: Equatable {
                 if item.kind == .tool, !item.hasToolResult, previous.hasToolResult {
                     updated = previous
                 } else {
+                    if item.hasToolResult && item.state == .done {
+                        updated.liveJSON = previous.liveJSON
+                    }
                     updated.startedAt = previous.startedAt
                     if item.state == previous.state {
                         updated.finishedAt = previous.finishedAt
@@ -263,11 +296,25 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 已有的执行器说明条数（实时事件按它给下一条编号）。
     public var noticeCount: Int { items.filter { $0.kind == .notice }.count }
 
+    mutating func startTool(_ call: AIAgentMessage.ToolCall) {
+        startTool(id: call.id, name: call.name,
+                  argumentsPreview: ChatMessageAssembler.activityDetail(arguments: call.arguments))
+        items[items.count - 1].arguments = call.arguments
+    }
+
     /// 工具开始执行；同时把仍在进行的思考步骤收尾。
     public mutating func startTool(id: String, name: String, argumentsPreview: String) {
         closeRunningThinking()
         let detail = argumentsPreview.isEmpty ? "" : "参数：\(argumentsPreview)"
-        items.append(AppAgentActivityItem(id: id, kind: .tool, title: name, detail: detail))
+        // The executor declares a batch before dispatching it. The next declaration after
+        // a receipt begins a new batch, even if the next request has no intervening text.
+        var item = AppAgentActivityItem(id: id, kind: .tool, title: name, detail: detail)
+        if let previous = items.last(where: {
+            $0.kind == .tool
+        }) {
+            item.batch = previous.batch + (previous.hasToolResult ? 1 : 0)
+        }
+        items.append(item)
     }
 
     public mutating func finishTool(id: String, resultPreview: String) {
@@ -275,6 +322,7 @@ public struct AppAgentActivityTimeline: Equatable {
         items[index].state = .done
         items[index].hasToolResult = true
         items[index].finishedAt = Date()
+        items[index].receipt = resultPreview
         if !resultPreview.isEmpty {
             items[index].detail += items[index].detail.isEmpty ? "结果：\(resultPreview)" : "\n结果：\(resultPreview)"
         }
@@ -287,6 +335,12 @@ public struct AppAgentActivityTimeline: Equatable {
             failTool(id: id, name: name, message: message)
         } else {
             finishTool(id: id, resultPreview: ChatMessageAssembler.activityDetail(output: result))
+            if case .json(let value) = result,
+               let index = items.lastIndex(where: {
+                   $0.id == id && $0.kind == .tool
+               }) {
+                items[index].liveJSON = value
+            }
         }
     }
 
