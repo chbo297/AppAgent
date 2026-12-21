@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
 ### 新增
 
 - 宿主可按需启用 `app_state(scope: "page", field: "visibleContent")`，分开返回当前页屏内与已加载的屏外文字，保留明确的选择状态。自动摘要不变。
