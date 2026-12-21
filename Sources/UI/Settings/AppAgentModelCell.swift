@@ -15,7 +15,7 @@ enum AppAgentModelCell {
         return cell
     }
 
-    static func make(row: AppAgentModelList.Row, rank: Int?, live: Bool, movable: Bool) -> UITableViewCell {
+    static func make(row: AppAgentModelList.Row, rank: Int?, live: Bool, compactStatus: Bool, movable: Bool) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.backgroundColor = AppAgentAppearance.inputBarBackground
         cell.imageView?.image = UIImage(systemName: row.enabled ? "checkmark.circle.fill" : "circle")
@@ -61,7 +61,9 @@ enum AppAgentModelCell {
         } else {
             cell.detailTextLabel?.attributedText = Self.statusLine(for: row, priority: priority)
         }
-        cell.detailTextLabel?.numberOfLines = 0
+
+        // 测速中状态和耗时会改变可用宽度，避免换行把后面的点击目标推走。
+        cell.detailTextLabel?.numberOfLines = compactStatus ? 1 : 0
         cell.detailTextLabel?.lineBreakMode = .byTruncatingTail
         cell.accessibilityLabel = [row.candidate.modelId, priority, Self.statusText(for: row),
                                    row.enabled ? "已启用" : "未启用"].compactMap {

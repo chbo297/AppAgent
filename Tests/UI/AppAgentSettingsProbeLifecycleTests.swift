@@ -1151,15 +1151,22 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         XCTAssertEqual(modelNames(page), ["model-5.1", "model-3.5", "base"])
         page.tableView(table(page), didSelectRowAt: IndexPath(row: 1, section: 1))
         XCTAssertEqual(saved?.enabledModels.first?.modelId, "model-3.5")
+        let action = try liveAction(page)
         await gate.finish("model-5.1", 0.4)
         await gate.finish("base", 0.1)
         try await waitUntil {
-            self.modelNames(page) == ["model-3.5", "base", "model-5.1"]
+            action.configuration?.title == "停止 2/3"
         }
+        XCTAssertEqual(modelNames(page), ["model-3.5", "model-5.1", "base"])
+        let row = page.tableView(table(page), cellForRowAt: IndexPath(row: 2, section: 1))
+        XCTAssertEqual((row.editingAccessoryView as? UILabel)?.text, "100 ms")
+        XCTAssertEqual(row.detailTextLabel?.numberOfLines, 1)
         XCTAssertNotNil(page.probeTask)
         await gate.finish("model-3.5", 1.1)
         await task.value
         XCTAssertEqual(modelNames(page), ["model-3.5", "base", "model-5.1"])
+        let finished = page.tableView(table(page), cellForRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertEqual(finished.detailTextLabel?.numberOfLines, 0)
     }
 
     private func livePage(_ ids: [String], gate: ModelProbeGate, limit: Int) -> AppAgentSettingsViewController {
@@ -1221,19 +1228,70 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         }
         let fifth = await gate.starts.last
         XCTAssertEqual(fifth, "v-1.0")
-        XCTAssertEqual(modelNames(page), ["v-1.0", "v-3.0", "v-4.10", "v-4.9", "v-2.0"])
+        XCTAssertEqual(modelNames(page), ["v-1.0", "v-4.10", "v-4.9", "v-3.0", "v-2.0"])
         await gate.finish("v-4.9", nil)
         try await waitUntil {
             await gate.starts.count == 6
         }
         try filter("", in: page)
-        XCTAssertEqual(modelNames(page), ["plain", "v-1.0", "v-3.0", "v-4.10", "v-2.0", "v-4.9"])
+        XCTAssertEqual(modelNames(page), ["plain", "v-1.0", "v-4.10", "v-4.9", "v-3.0", "v-2.0"])
         await gate.finish("v-2.0", 0.1)
         await gate.finish("v-1.0", 1.3)
         await task.value
         XCTAssertEqual(modelNames(page), ["plain", "v-1.0", "v-2.0", "v-3.0", "v-4.10", "v-4.9"])
         let all = await gate.starts
         XCTAssertEqual(all.count, Set(all).count)
+    }
+
+    func testRetestKeepsPreviousOrderThroughSelectionSearchAndPause() async throws {
+        let gate = ModelProbeGate()
+        let page = livePage(["v-3.0", "v-2.0", "v-1.0"], gate: gate, limit: 3)
+        let first = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 3
+        }
+        await gate.finish("v-3.0", 0.3)
+        await gate.finish("v-2.0", 0.2)
+        await gate.finish("v-1.0", 0.1)
+        await first.value
+        let previous = ["v-1.0", "v-2.0", "v-3.0"]
+        XCTAssertEqual(modelNames(page), previous)
+
+        page.liveProbeLimit = 1
+        let action = try liveAction(page)
+        try invokeRegisteredAction(action)
+        let retest = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 4
+        }
+        XCTAssertEqual(modelNames(page), previous)
+        await gate.finish("v-3.0", 0.05)
+        try await waitUntil {
+            await gate.starts.count == 5
+        }
+        try filter("v-2", in: page)
+        page.tableView(table(page), didSelectRowAt: IndexPath(row: 0, section: 1))
+        try filter("", in: page)
+        let pinned = ["v-2.0", "v-1.0", "v-3.0"]
+        XCTAssertEqual(modelNames(page), pinned)
+        try invokeRegisteredAction(action)
+        XCTAssertEqual(modelNames(page), pinned)
+        await gate.finish("v-2.0", 0.01)
+        await retest.value
+
+        try invokeRegisteredAction(action)
+        let resumed = try XCTUnwrap(page.probeTask)
+        try await waitUntil {
+            await gate.starts.count == 6
+        }
+        XCTAssertEqual(modelNames(page), pinned)
+        await gate.finish("v-2.0", 0.4)
+        try await waitUntil {
+            await gate.starts.count == 7
+        }
+        await gate.finish("v-1.0", 0.2)
+        await resumed.value
+        XCTAssertEqual(modelNames(page), ["v-2.0", "v-3.0", "v-1.0"])
     }
 
     func testLiveResultsWaitForHighlightedRowWithoutDelayingQueue() async throws {
@@ -1420,7 +1478,7 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         try await waitUntil {
             await gate.starts.count == 4
         }
-        XCTAssertEqual(modelNames(second), ["v-1.0", "v-3.0", "v-4.0", "v-2.0"])
+        XCTAssertEqual(modelNames(second), ["v-1.0", "v-4.0", "v-3.0", "v-2.0"])
         try closeLivePage(second)
         await gate.finish("v-2.0", 0.1)
         await task.value

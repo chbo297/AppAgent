@@ -55,6 +55,8 @@ Each `AIAgent` lazily owns an `AppAgentModelProbeManager`. The overlay and the n
 
 The editor owns credential entry and catalog discovery. Once a catalog loads, the manager schedules up to eight probes. Closing the editor detaches its observer. Reopening it on the same agent shows the current results and progress. Switching tabs leaves the batch running. Starting a batch for another endpoint pauses the first one. Stopping a batch preserves completed measurements for a manual resume.
 
+During a test, the editor updates status and timing in place. Users can select and reorder models immediately. Once the full batch finishes and the user releases the list, selected models stay first in their current priority order and the remaining models are ranked by first-token latency. Pausing a batch leaves the order unchanged.
+
 Saved endpoints retain their catalog and measurements across launches. Restoring an interrupted batch waits for user action before sending more requests. Changing credentials invalidates results, and clearing settings removes the cache. A setup with no saved selection stays in memory. Agent release cancels active work. Hosts retaining a long-lived agent can call `agent.stopModelProbes()` on the main actor when shutting down. Hiding the overlay leaves the agent active. iOS may suspend execution in the background.
 
 For a dedicated import screen with manual confirmation, use the following initializer. Supply model hints only for the same account and endpoint.

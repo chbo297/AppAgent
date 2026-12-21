@@ -205,20 +205,19 @@ struct AppAgentModelList {
             if lhs.element.enabled != rhs.element.enabled {
                 return lhs.element.enabled
             }
-            if byLatency && !lhs.element.enabled {
-                let left = latency(lhs.element)
-                let right = latency(rhs.element)
-                if left != right {
-                    return left < right
-                }
+            guard byLatency else {
+                return lhs.offset < rhs.offset
             }
-            if live && !lhs.element.enabled {
-                if byLatency {
-                    let leftFailed = lhs.element.failed
-                    let rightFailed = rhs.element.failed
-                    if leftFailed != rightFailed {
-                        return rightFailed
-                    }
+            let left = latency(lhs.element)
+            let right = latency(rhs.element)
+            if left != right {
+                return left < right
+            }
+            if live {
+                let leftFailed = lhs.element.failed
+                let rightFailed = rhs.element.failed
+                if leftFailed != rightFailed {
+                    return rightFailed
                 }
                 let left = lhs.element.version
                 let right = rhs.element.version

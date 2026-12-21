@@ -316,12 +316,13 @@ public final class AppAgentSettingsViewController: UIViewController {
             return
         }
         view.endEditing(true)
-        // 取消页面发起的目录请求，解除对旧服务测速的订阅。
-        cancelProbe()
-        updateProbeControls(false)
         if editor.models.matches != nil || appliesChangesImmediately {
             sortModelRows(byLatency: true)
         }
+
+        // 取消页面发起的目录请求，解除对旧服务测速的订阅。
+        cancelProbe()
+        updateProbeControls(false)
         editor.select(target)
         resetModelSearch()
         displayConnection()
@@ -646,11 +647,17 @@ public final class AppAgentSettingsViewController: UIViewController {
         runProbe(refetchList: true)
     }
 
+    private var selectionHint: String? {
+        editor.models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
+    }
+
     @objc private func didTapRetest() {
         if progress.running {
             if appliesChangesImmediately && !loadingCatalog {
                 probes?.stop(editor.draft.endpointID)
-                statusMessage = "已停止，保留已完成的结果。"
+
+                // 有已选模型时由“继续测速”按钮提示暂停，不额外插入一行。
+                statusMessage = selectionHint == nil ? nil : "已停止，保留已完成的结果。"
             } else {
                 cancelProbe()
                 statusMessage = appliesChangesImmediately ? nil : "已停止检测。可重新获取列表或手动选择模型。"
@@ -684,7 +691,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         if live {
             pendingProbeRefresh?.cancel()
             pendingProbeRefresh = nil
-            statusMessage = refetchList ? "正在加载模型列表…" : nil
+            statusMessage = refetchList ? "正在加载模型列表…" : selectionHint
             if !refetchList {
                 resumeOrStartProbes(settings)
                 return
@@ -780,7 +787,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func finishDraftTesting() {
-        cancelRowReorderIfNeeded()
+        updateProbeControls(false)
         if editor.models.matches == nil {
             sortModelRows(byLatency: true)
         }
@@ -795,7 +802,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
         suggesting = false
         pageTask = nil
-        setBusy(false)
+        refreshModels()
     }
 
     // MARK: - 即时配置。目录请求随页面取消，测速由 Agent 管理。
@@ -809,9 +816,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         editor.restoreCatalog(snapshot, for: settings)
         observeLiveProbes(settings)
         receive(snapshot, restoring: true)
-        if editor.models.selectedRows.isEmpty {
-            statusMessage = "请选择模型，选中后立即生效。"
-        }
+        statusMessage = selectionHint
     }
 
     private func observeLiveProbes(_ settings: AppAgentEndpointSettings) {
@@ -874,9 +879,9 @@ public final class AppAgentSettingsViewController: UIViewController {
             statusMessage = "未能应用，原配置未变。"
             return nil
         }
-        loadingCatalog = false
-        statusMessage = editor.models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
+        statusMessage = selectionHint
         sortModelRows(byLatency: true)
+        loadingCatalog = false
         rebuildMatches()
         setConnectionExpanded(false)
         let applied = editor.settings
@@ -934,8 +939,10 @@ public final class AppAgentSettingsViewController: UIViewController {
             }
             return
         }
-        sortModelRows(byLatency: true)
-        rebuildMatches()
+        if canRankResults {
+            sortModelRows(byLatency: true)
+            rebuildMatches()
+        }
         let paths = tableView.indexPathsForVisibleRows?.filter {
             $0.section == Section.models.rawValue && $0.row < editor.models.visibleModelCount
         } ?? []
@@ -966,7 +973,7 @@ public final class AppAgentSettingsViewController: UIViewController {
                 editor.models = before
                 return false
             }
-            statusMessage = editor.models.selectedRows.isEmpty ? "请选择模型，选中后立即生效。" : nil
+            statusMessage = selectionHint
         } else if importOptions != nil {
             importOptions?.userSelected = true
             suggesting = false
@@ -1060,9 +1067,14 @@ public final class AppAgentSettingsViewController: UIViewController {
         tableView.setEditing(true, animated: false)
     }
 
-    /// 已选项保持用户优先级；其余可用项按首 token 耗时升序，缺少耗时或失败项置后。
+    /// 测速中或暂停时，勾选、搜索和恢复页面只调整已选项，未选项保持原顺序。
+    private var canRankResults: Bool {
+        let testing = progress.running && !loadingCatalog
+        return !testing && !progress.paused
+    }
+
     private func sortModelRows(byLatency: Bool) {
-        editor.models.sort(byLatency: byLatency, live: appliesChangesImmediately)
+        editor.models.sort(byLatency: byLatency && canRankResults, live: appliesChangesImmediately)
     }
 
     /// 探查失败、或接口没列出想用的模型时，手动补一条（需指定协议）。
@@ -1204,6 +1216,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             let row = editor.models.rows[editor.models.matches?[indexPath.row] ?? indexPath.row]
             return AppAgentModelCell.make(row: row, rank: editor.models.rank(of: row),
                                           live: appliesChangesImmediately,
+                                          compactStatus: appliesChangesImmediately && !canRankResults,
                                           movable: self.tableView(tableView, canMoveRowAt: indexPath))
         case .clear:
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
