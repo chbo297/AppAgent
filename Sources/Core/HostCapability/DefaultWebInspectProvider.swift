@@ -232,7 +232,8 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
     // 与探针 A.pageURL 一致。仅缩短输出，实例寻址仍使用 webviewId。
     private static func displayURL(_ url: String) -> String {
         guard url.utf8.count > 512 else {
-            return url
+            // A serialized object in a query can dominate an otherwise short preview.
+            return url.replacingOccurrences(of: #"(?i)=(%7b|%5b)[^&#]{32,}"#, with: "=…", options: .regularExpression)
         }
         return String(url.prefix(512).prefix {
             $0 != "?" && $0 != "#"
@@ -761,7 +762,10 @@ A.walk = function (el, depth, lines, count, maxNodes) {
     }
 };
 A.pageURL = function (url) {
-    return url.length <= 512 ? url : url.slice(0, 512).split(/[?#]/, 1)[0] + '…';
+    if (url.length > 512) {
+        return url.slice(0, 512).split(/[?#]/, 1)[0] + '…';
+    }
+    return url.replace(/=(%7b|%5b)[^&#]{32,}/ig, '=…');
 };
 A.head = function () {
     return 'url=' + A.pageURL(location.href) + ' readyState=' + document.readyState

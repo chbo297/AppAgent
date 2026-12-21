@@ -105,6 +105,8 @@ func clearHighlight(webviewId: String?, context: HostInspectionContext) async ->
 
 ### 宿主读取指定页面
 
+容器清单和 DOM 头部只展示地址预览，长地址省略查询串，较长的 URL 编码 JSON 参数值缩写为 `…`。实际 URL 保留在页面快照中。宿主如需精确展示或传递较长字段，可以使用[本地值引用](Tools.md#local-values-in-tool-results)。
+
 UIKit 宿主可在主线程通过 `DefaultWebInspectProvider.withVisibleTarget(webviewId:context:_:)` 读取指定实例的 `WebInspectTarget` 快照。在同步闭包内读取容器私有标识，跨异步调用只保存快照。找不到目标、页面不可见或超出场景与权限范围时拒绝读取。原始 URL 仅供宿主本机比对，输出前需脱敏。
 
 `domSummary(for:maxNodes:)` 复用隔离环境的 DOM 摘要脚本，读前和读后复核容器、URL、导航历史项和加载状态。宿主若有文档标识，还应比对该标识，防止同一 URL 重新加载后混用证据。读取限时 3 秒，取消或超时后丢弃迟到结果。上次回调结束前，同一 provider 的下一次快照读取返回 `WebInspectError.busy`。

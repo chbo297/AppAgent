@@ -867,6 +867,7 @@ public final class LLMExecutor: @unchecked Sendable {
         var preparation: Tool.PreviousResult?
         var loadedGroup: String?
         var inspection = InspectionSequence()
+        let localValues = ToolLocalValues()
 
         // An empty retry consumes the request budget without advancing the tool sequence.
         var emptyRetries = 0
@@ -1078,6 +1079,17 @@ public final class LLMExecutor: @unchecked Sendable {
             // Consume the stream
             journal.beginAttempt()
             var assistantText = ""
+            var renderer = ToolValueRenderer(localValues)
+            var template: String?
+
+            func emit(_ text: String) {
+                guard !text.isEmpty else {
+                    return
+                }
+                assistantText += text
+                journal.contentDelta(text)
+            }
+
             var toolCalls: [AIAgentMessage.ToolCall] = []
             var toolCallIDs: Set<String> = []
             var discardedToolNames: [String] = []
@@ -1097,8 +1109,17 @@ public final class LLMExecutor: @unchecked Sendable {
                         if firstText == nil && !delta.isEmpty {
                             firstText = ProcessInfo.processInfo.systemUptime
                         }
-                        assistantText += delta
-                        journal.contentDelta(delta)
+                        // Ordinary text stays on the streaming fast path. Retain a compact copy
+                        // only from the first possible reference, even across delta boundaries.
+                        if template == nil && delta.contains("{") {
+                            template = assistantText
+                        }
+                        if template != nil {
+                            template?.append(delta)
+                            emit(renderer.render(delta, final: false))
+                        } else {
+                            emit(delta)
+                        }
 
                     case .reasoningDelta(let delta):
                         // 思考过程只用于展示：进 uiState 与事件流，不写入消息历史。
@@ -1124,6 +1145,7 @@ public final class LLMExecutor: @unchecked Sendable {
                         continuation.yield(.usage(inputTokens: input, outputTokens: output))
                     }
                 }
+                emit(renderer.render(""))
                 streamEnded = ProcessInfo.processInfo.systemUptime
                 guard receivedStopReason else {
                     await discardPreparedHostContext(preparedHostContext)
@@ -1302,9 +1324,9 @@ public final class LLMExecutor: @unchecked Sendable {
                 // 最终流错误仍保留本次尝试已输出的正文，供终局 UI 接上错误详情。
                 // 只在重试/回退都结束后写入；未执行的 toolCall 不能作为无结果的调用落库。
                 if !assistantText.isEmpty {
-                    state.currentMessages.append(AIAgentMessage(
-                        role: .assistant, content: [.text(assistantText)], turnID: turnID
-                    ))
+                    var partial = AIAgentMessage(role: .assistant, content: [.text(assistantText)], turnID: turnID)
+                    partial.providerTemplate = renderer.changed ? template : nil
+                    state.currentMessages.append(partial)
                 }
                 finishWithError(error, messages: state.currentMessages)
                 return
@@ -1442,11 +1464,12 @@ public final class LLMExecutor: @unchecked Sendable {
                 assistantParts.append(.toolUse(call))
             }
             if !assistantParts.isEmpty {
-                let assistantMessage = AIAgentMessage(
+                var assistantMessage = AIAgentMessage(
                     role: .assistant, content: assistantParts, turnID: turnID
                 )
+                assistantMessage.providerTemplate = renderer.changed ? template : nil
                 state.currentMessages.append(assistantMessage)
-                state.providerMessages.append(assistantMessage)
+                state.providerMessages.append(assistantMessage.forModel)
             }
             if toolCalls.isEmpty {
                 journal.commitMessages(state.currentMessages)
@@ -1459,6 +1482,23 @@ public final class LLMExecutor: @unchecked Sendable {
                 state.continuedText = ""
                 // 工具阶段：卡在这里要么是工具自己慢/挂住，要么是在等用户拍板。
                 setStage(.tooling)
+                // History retains the model's tokens. Only the execution copy gets the real values.
+                var invalidReferences = Set<String>()
+                for index in toolCalls.indices {
+                    let call = toolCalls[index]
+                    guard call.arguments.values.contains(where: ToolValueRenderer.containsReference) else {
+                        continue
+                    }
+                    var resolver = ToolValueRenderer(localValues)
+                    let arguments = call.arguments.mapValues { value in
+                        resolver.argument(value)
+                    }
+                    if resolver.invalid {
+                        invalidReferences.insert(call.id)
+                    } else {
+                        toolCalls[index] = .init(id: call.id, name: call.name, arguments: arguments)
+                    }
+                }
                 let batchStart = ProcessInfo.processInfo.systemUptime
                 // Each step must be a single intact call, with no partial answer or discarded work.
                 let intact = isPlainRequest && stopReason == .toolUse
@@ -1479,12 +1519,15 @@ public final class LLMExecutor: @unchecked Sendable {
                         session.tool(named: call.name)?.directCompletion
                     } != nil
                 let (toolResultParts, terminalError, output, allSucceeded) = await Tool.$directCompletionRequested.withValue(direct) {
-                    await executeToolsConcurrently(
-                        calls: toolCalls,
-                        session: session,
-                        loopDetector: &state.loopDetector,
-                        journal: journal
-                    )
+                    await ToolLocalValues.$current.withValue(localValues) {
+                        await executeToolsConcurrently(
+                            calls: toolCalls,
+                            invalidReferences: invalidReferences,
+                            session: session,
+                            loopDetector: &state.loopDetector,
+                            journal: journal
+                        )
+                    }
                 }
 
                 toolBatchMs = Int((ProcessInfo.processInfo.systemUptime - batchStart) * 1000)
@@ -1665,6 +1708,7 @@ public final class LLMExecutor: @unchecked Sendable {
     /// Phase 3: Reconstruct results in original call order
     private func executeToolsConcurrently(
         calls: [AIAgentMessage.ToolCall],
+        invalidReferences: Set<String>,
         session: AISession,
         loopDetector: inout ToolLoopDetector,
         journal: TurnJournal
@@ -1675,6 +1719,12 @@ public final class LLMExecutor: @unchecked Sendable {
         var executableCalls: [AIAgentMessage.ToolCall] = []
 
         for call in calls {
+            if invalidReferences.contains(call.id) {
+                let message = "Local value reference unavailable or too large. Read the field again in this turn."
+                let receipt = AIAgentMessage.ToolCallResult(toolCallId: call.id, content: message, isError: true)
+                preResults[call.id] = (.toolResult(receipt), .toolCallCompleted(toolCallId: call.id, result: .error(message)))
+                continue
+            }
             // 循环检测按「工具名 + 参数」做签名，所以必须用剥掉 `_why` 的那份：
             // 否则模型每次换一句理由就是新签名，精确重复检测直接失效。
             let loopResult = loopDetector.record(name: call.name,
@@ -2498,8 +2548,12 @@ public final class LLMExecutor: @unchecked Sendable {
         }
 
         var projected = SimpleContextCompressor.compactingEarlierSkillLoads(messages, currentTurnID: turnID)
-        for index in projected.indices where projected[index].resultReference != nil {
-            projected[index] = projected[index].projectingResultReference(for: turnID)
+        for index in projected.indices {
+            if projected[index].providerTemplate != nil {
+                projected[index] = projected[index].forModel
+            } else if projected[index].resultReference != nil {
+                projected[index] = projected[index].projectingResultReference(for: turnID)
+            }
         }
         if session.executionPolicy.defersHistoricalScreenshots,
            let index = projected.lastIndex(where: {

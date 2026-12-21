@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-21
+
+### 新增
+
+- 宿主可以按 WebView 实例读取可见页面快照。DOM 摘要复用现有脚本，并在导航、超时或取消后丢弃过期结果。
+- 工具可以通过 `Tool.localValueReference(_:)` 返回本轮引用。SDK 在端上将完整值填入流式回复或后续工具参数，模型历史保留简短模板。
+
+### 优化
+
+- 网页清单与 DOM 摘要缩短地址中的长 JSON 参数，保留页面原始 URL 供宿主读取。
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

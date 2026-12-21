@@ -256,6 +256,21 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertEqual(next, "new page")
     }
 
+    func testEmbeddedJSONDoesNotCrowdOutTargetOrDOM() async throws {
+        let url = "https://webinspect.invalid/a?data=%7B%22id%22%3A%22ABCDEF0123456789ABCDEF%22%7D&from=test"
+        let page = try await page(url: url)
+        defer {
+            page.close()
+        }
+        let targets = await page.provider.targets(context: page.context)
+        let summary = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 30, context: page.context)
+        for preview in [targets, summary] {
+            XCTAssertTrue(preview.contains("data=…&from=test"), preview)
+            XCTAssertFalse(preview.contains("ABCDEF"))
+        }
+        XCTAssertEqual(page.web.url?.absoluteString, url)
+    }
+
     func testLongPageURLDoesNotCrowdOutDOM() async throws {
         let path = "https://webinspect.invalid/chat/index.html"
         let page = try await page(url: path + "?payload=" + String(repeating: "x", count: 3000))

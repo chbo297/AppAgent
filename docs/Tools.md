@@ -94,6 +94,12 @@ by `device_info` still includes AppAgent and other SDKs—there is no fabricated
 “SDK-subtracted” value. Public native provider APIs are trusted integration APIs,
 not substitutes for the tool authorization path.
 
+## Local values in tool results
+
+For a long, opaque value, call `Tool.localValueReference(value)` inside the tool. Return the resulting token alongside the field name. Tell the model to copy that exact token into its reply or a subsequent tool argument in this run. If registration returns `nil` (for example in a standalone call), provide a direct field lookup. Use ordinary output when the model needs to inspect the content.
+
+The executor inserts the original value on the device. A token occupying an entire argument value preserves its JSON type. Inline insertion uses text, including in streamed answers. Inserted text is never interpreted as another token. The display history saves the rendered answer and the provider receives its compact template. Argument resolution precedes validation and permissions. A missing or expired reference fails the call and requires a fresh lookup. Tokens represent a snapshot and expire at the end of the run.
+
 ## Files in assistant replies
 
 Use `file.list` to page through a resource directory. It returns 20 entries by

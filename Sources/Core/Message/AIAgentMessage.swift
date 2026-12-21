@@ -53,6 +53,22 @@ public struct AIAgentMessage: Sendable, Codable {
     public let causedByToolCallId: String?
     public let resultReference: AIAgentResultReference?
 
+    // Persist the compact wording alongside the rendered chat text, including after reload.
+    var providerTemplate: String?
+
+    var forModel: AIAgentMessage {
+        guard let providerTemplate, role == .assistant, case .text? = content.first else {
+            return self
+        }
+        var parts = content
+        parts[0] = .text(providerTemplate)
+        return AIAgentMessage(
+            id: id, role: role, content: parts, createdAt: createdAt, turnID: turnID,
+            messageType: messageType, source: source, displayPolicy: displayPolicy, trigger: trigger,
+            eventId: eventId, causedByToolCallId: causedByToolCallId, resultReference: resultReference
+        )
+    }
+
     /// 这条消息属于哪一轮「用户提问 → agent 答复」。
     ///
     /// 与 LLM 的来回（assistant 的工具调用、user 角色的工具结果）都属于**同一轮**：
