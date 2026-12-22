@@ -19,6 +19,7 @@ public final class ChatMessageCell: UITableViewCell {
     /// cell 只做透传：cell 会被复用，存在这里等于存在「谁碰巧复用了这一格」上。
     var onActivityDetailPositionChanged: ((AppAgentActivityDetailPosition) -> Void)?
 
+    private static let replySpacing: CGFloat = 8
     var onBrowseWorkspace: (() -> Void)?
     let browseButton = UIButton(type: .custom)
     private let browseRow = UIView()
@@ -62,6 +63,9 @@ public final class ChatMessageCell: UITableViewCell {
     private var userWidthConstraint: NSLayoutConstraint!
     private var textLeadingConstraint: NSLayoutConstraint!
     private var textTrailingConstraint: NSLayoutConstraint!
+    private var textBottom: NSLayoutConstraint!
+    private var browseHeight: NSLayoutConstraint!
+    private var glyphTop: NSLayoutConstraint!
 
     override public init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -128,15 +132,15 @@ public final class ChatMessageCell: UITableViewCell {
         browseRow.addSubview(browseButton)
         browseRow.isHidden = true
         rootStack.addArrangedSubview(browseRow)
-        let hitHeight = browseButton.heightAnchor.constraint(equalToConstant: 44)
-        hitHeight.priority = .defaultHigh
+        browseHeight = browseButton.heightAnchor.constraint(equalToConstant: 44)
+        browseHeight.priority = .defaultHigh
 
         // 单独展示时贴近正文。同排时以链接的实际文字为准，保留按钮下方的点击区域。
-        let glyphTop = browseGlyph.topAnchor.constraint(equalTo: browseButton.topAnchor)
+        glyphTop = browseGlyph.topAnchor.constraint(equalTo: browseButton.topAnchor)
         glyphTop.priority = .fittingSizeLevel
         NSLayoutConstraint.activate([
             browseButton.widthAnchor.constraint(equalToConstant: 44),
-            hitHeight,
+            browseHeight,
             browseButton.topAnchor.constraint(equalTo: browseRow.topAnchor),
             browseButton.bottomAnchor.constraint(equalTo: browseRow.bottomAnchor),
             browseButton.centerXAnchor.constraint(equalTo: browseGlyph.centerXAnchor),
@@ -151,6 +155,7 @@ public final class ChatMessageCell: UITableViewCell {
         rootStack.addArrangedSubview(fileCards)
         contentView.addSubview(rootStack)
 
+        textBottom = messageTextView.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor)
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             // 最新回复按当前面板的初始留白基准只增不减，cell 可能比内容高一截。
@@ -163,7 +168,7 @@ public final class ChatMessageCell: UITableViewCell {
             bubbleView.bottomAnchor.constraint(equalTo: bubbleRow.bottomAnchor),
 
             messageTextView.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: 8),
-            messageTextView.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: -8)
+            textBottom
         ])
 
         // 低优先级的 equal：测量（`systemLayoutSizeFitting`）时它决定内容高度；
@@ -223,11 +228,10 @@ public final class ChatMessageCell: UITableViewCell {
         activityDetailPosition: AppAgentActivityDetailPosition? = nil,
         markdownCache: AppAgentMarkdown.Cache?
     ) {
-        let hasReplyAction = message.offersWorkspace || message.chatAction != nil || !message.reminderIDs.isEmpty
         // 同行按钮已提供 44pt 的点击高度，不再额外垫高阶段栏与提示的距离。
         let compactFailure = message.failure?.action != nil && message.failure?.answer.isEmpty == true
         rootStack.setCustomSpacing(compactFailure ? 0 : UIStackView.spacingUseDefault, after: activityView)
-        rootStack.setCustomSpacing(hasReplyAction ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
+
         let baseFont = UIFont.systemFont(ofSize: 15)
         if displayedMessageID != message.id {
             messageTextView.selectedRange = NSRange(location: 0, length: 0)
@@ -308,6 +312,19 @@ public final class ChatMessageCell: UITableViewCell {
         let content = message.chatAction?.content
         let inline = message.offersWorkspace && content?.isPrimary == true
             && content?.subtitle == nil && content?.imageAsset == nil
+        let hasReplyContent = message.offersWorkspace || content != nil
+            || !message.reminderIDs.isEmpty || !message.files.isEmpty
+        rootStack.setCustomSpacing(hasReplyContent ? 0 : UIStackView.spacingUseDefault, after: bubbleRow)
+
+        // 文件紧跟工作区时，把正文下方的间距也留给按钮，避免按钮和文件的点击区域重叠。
+        let fileFollowsWorkspace = message.offersWorkspace && !message.files.isEmpty && (content == nil || inline)
+        textBottom.constant = fileFollowsWorkspace ? 0 : -Self.replySpacing
+        glyphTop.constant = fileFollowsWorkspace ? Self.replySpacing : 0
+        browseHeight.constant = fileFollowsWorkspace
+            ? browseGlyph.intrinsicContentSize.height + 2 * Self.replySpacing : 44
+        browseHeight.isActive = !(fileFollowsWorkspace && inline)
+        rootStack.setCustomSpacing(fileFollowsWorkspace ? 0 : UIStackView.spacingUseDefault, after: browseRow)
+
         if shownAction != message.chatAction || shownFiles != message.files || shownReminders != message.reminderIDs
             || (actionButton?.superview === browseRow) != inline {
             shownAction = message.chatAction
@@ -319,7 +336,7 @@ public final class ChatMessageCell: UITableViewCell {
                 card.removeFromSuperview()
             }
             if let actionContent = shownAction?.content {
-                let button = makeActionButton(actionContent)
+                let button = makeActionButton(actionContent, aboveFile: fileFollowsWorkspace)
                 actionButton = button
                 if inline {
                     button.translatesAutoresizingMaskIntoConstraints = false
@@ -380,7 +397,7 @@ public final class ChatMessageCell: UITableViewCell {
             || message.failure?.answer.isEmpty == true
     }
 
-    private func makeActionButton(_ actionContent: ChatActionContent) -> UIButton {
+    private func makeActionButton(_ actionContent: ChatActionContent, aboveFile: Bool) -> UIButton {
         let button = UIButton(type: .system)
         let subtitle = actionContent.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let thumbnail = actionContent.imageAsset.flatMap { asset in
@@ -393,7 +410,8 @@ public final class ChatMessageCell: UITableViewCell {
             style.cornerStyle = .fixed
             style.background.cornerRadius = 0
             style.baseForegroundColor = .systemBlue
-            style.contentInsets = .zero
+            let inset = aboveFile ? Self.replySpacing : 0
+            style.contentInsets = NSDirectionalEdgeInsets(top: inset, leading: 0, bottom: inset, trailing: 0)
             button.contentVerticalAlignment = .top
             style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
                 var text = attributes
@@ -415,7 +433,9 @@ public final class ChatMessageCell: UITableViewCell {
         style.imagePadding = isLink ? 4 : 8
         button.configuration = style
         button.contentHorizontalAlignment = .leading
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        if !aboveFile {
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
         button.addAction(UIAction { [weak self] _ in
             self?.onChatAction?()
         }, for: .touchUpInside)

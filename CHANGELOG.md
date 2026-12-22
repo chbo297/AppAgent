@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Allow skills to skip the automatic request index while remaining discoverable on demand. Hosts can defer previous turns’ skill references without changing saved history.
 
+- Align file cards 8 pt below the reply text or Workspace icon row.
+
 - Add optional bounded text rows with empty-field collapse and a scroll fallback in Workspace.
 
 - Add scoped batch reads for selected DOM fields with UTF-8 budgets, local HTML continuation and stale node checks.

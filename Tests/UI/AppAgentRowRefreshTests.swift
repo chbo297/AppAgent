@@ -8,6 +8,56 @@ import XCTest
 final class AppAgentRowRefreshTests: XCTestCase {
     private let answer = "今天是**周四**（2026年9月24日）。"
 
+    func testReplyFileSpacingWithAndWithoutWorkspace() throws {
+        let session = AISession(id: UUID().uuidString)
+        defer {
+            try? ChatFile.removeFiles(for: session.id)
+        }
+        var reply = ChatMessage(role: .assistant, text: "已生成文件")
+        reply.files = [try XCTUnwrap(session.exportFile(data: Data("hello".utf8), named: "notes.txt").chatFile)]
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        let cache = ChatMessageHeightCache()
+        let longLink = String(repeating: "查看文件", count: 8)
+        let cases: [(Bool, String?)] = [(true, nil), (false, nil), (true, "查看"), (true, longLink), (true, nil)]
+        for (showsWorkspace, link) in cases {
+            reply.workspaceRunID = showsWorkspace ? UUID() : nil
+            reply.chatAction = link.map {
+                ChatAction(toolName: "open", arguments: [:], content: ChatActionContent(title: $0, isPrimary: true))
+            }
+            cell.frame = CGRect(x: 0, y: 0, width: 320, height: cache.height(for: reply, width: 320))
+            cell.configure(with: reply)
+            cell.layoutIfNeeded()
+            let card = try XCTUnwrap(descendants(ChatFileCard.self, in: cell).first)
+            let file = card.convert(card.bounds, to: cell)
+            let text = cell.messageTextView.convert(cell.messageTextView.bounds, to: cell)
+            var previousBottom = text.maxY
+            if showsWorkspace {
+                let glyph = try XCTUnwrap(descendants(AppAgentPageToggleGlyph.self, in: cell.browseButton).first)
+                let icon = glyph.convert(glyph.bounds, to: cell)
+                var content = icon
+                if let link {
+                    let label = try XCTUnwrap(cell.actionButton?.titleLabel)
+                    content = label.convert(label.bounds, to: cell)
+                    if link == longLink {
+                        XCTAssertGreaterThan(content.height, label.font.lineHeight + 1)
+                    }
+                }
+                XCTAssertEqual(content.minY - text.maxY, 8, accuracy: 0.5)
+                XCTAssertTrue(cell.hitTest(CGPoint(x: icon.midX, y: icon.midY), with: nil) === cell.browseButton)
+                XCTAssertLessThanOrEqual(cell.browseButton.convert(cell.browseButton.bounds, to: cell).maxY, file.minY)
+                previousBottom = content.maxY
+            }
+            XCTAssertEqual(file.minY - previousBottom, 8, accuracy: 0.5)
+            XCTAssertTrue(cell.hitTest(CGPoint(x: file.minX + 9, y: file.minY + 1), with: nil) === card)
+            XCTAssertLessThanOrEqual(file.maxY, cell.bounds.height)
+        }
+        reply.files = []
+        cell.configure(with: reply)
+        cell.layoutIfNeeded()
+        XCTAssertEqual(cell.browseButton.bounds.height, 44)
+        XCTAssertTrue(descendants(ChatFileCard.self, in: cell).isEmpty)
+    }
+
     func testHeightChangingHeaderTapsKeepCellAndTextStorage() throws {
         let reply = completedReply()
         let list = makeList([reply, ChatMessage(role: .user, text: "下一问")])
