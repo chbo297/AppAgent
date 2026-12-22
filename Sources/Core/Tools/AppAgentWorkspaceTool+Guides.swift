@@ -178,7 +178,7 @@ extension AppAgentWorkspaceTool {
                 Reuse recent results. For changing inputs use a minimum interval plus a maximum wait during
                 continuous changes. Keep one request in flight and only the latest pending input. Drop stale
                 replies. Avoid feedback loops and unbounded retries. Pause when hidden. Test sustained input and idle.
-                Pass a JSON object. slot.invoke, hostApp.invoke and requestChanges share one in-flight call. Await ok and result
+                Pass a JSON object. slot.invoke, hostApp.invoke and requestChanges share one in-flight call by default. For independent reads hostApp.invoke(name,args,{allowSlotCommands:true}) lets one slot command run during the read. Await ok and result
                 or error. After changes reload verified data. The default invoke timeout is 12 s.
                 Accepted page opens reveal the App and minimize chat. hostApp.send(name, args) returns only
                 whether the request was sent. Use it only when no result is needed. Never use send or invoke

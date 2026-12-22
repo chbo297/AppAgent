@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Let independent Workspace reads opt into concurrent slot updates while keeping host actions serialized.
+
 - Reuse measured chat row heights and completed step summaries when reopening activity details. Keep the existing row animations and clear diagnostic text on collapse.
 
 - Keep transparent padding clear on Workspace buttons and tabs and soften pressed-state dimming on native controls.

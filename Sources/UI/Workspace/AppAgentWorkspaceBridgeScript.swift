@@ -127,14 +127,22 @@ enum AppAgentWorkspaceBridgeScript {
             let invokeSeq = 0;
             let pendingInvoke = null;
             const pendingRequests = new Map();
-            function request(body) {
+            // An opted-in read still occupies the host lane, but leaves synchronous slot commands available.
+            let pendingRead = null;
+            function request(body, allowSlotCommands = false) {
                 const callID = ++invokeSeq;
                 return new Promise(resolve => {
-                    if (["switchView", "setDisplayState", "setCachedData", "setShared"].includes(body.type)) {
+                    if (allowSlotCommands) {
+                        pendingRead = callID;
+                        pendingRequests.set(callID, result => {
+                            pendingRead = null;
+                            resolve(result);
+                        });
+                    } else if (["switchView", "setDisplayState", "setCachedData", "setShared"].includes(body.type)) {
                         pendingRequests.set(callID, resolve);
                     } else {
                         pendingInvoke = {
-                            callID, resolve
+                            callID, resolve, slot: body.type === "slotCommand"
                         };
                     }
                     body.callID = callID;
@@ -168,14 +176,14 @@ enum AppAgentWorkspaceBridgeScript {
                     type: "switchView", target, fullscreen: options?.fullscreen === true
                 });
             }
-            function invoke(tool, args) {
-                return callHost("invoke", tool, args);
+            function invoke(tool, args, options) {
+                return callHost("invoke", tool, args, options?.allowSlotCommands === true);
             }
             function requestChanges(tool, args) {
                 return callHost("requestChanges", tool, args);
             }
-            function callHost(type, tool, args) {
-                if (pendingInvoke) {
+            function callHost(type, tool, args, allowSlotCommands = false) {
+                if (pendingRead || (pendingInvoke && !(allowSlotCommands && pendingInvoke.slot))) {
                     return Promise.resolve({ok: false, code: "busy", error: "another invoke is running"});
                 }
                 const payload = actionPayload(tool, args);
@@ -184,7 +192,7 @@ enum AppAgentWorkspaceBridgeScript {
                 }
                 return request({
                     type, tool, args: payload
-                });
+                }, allowSlotCommands);
             }
             function send(tool, args) {
                 const payload = actionPayload(tool, args);

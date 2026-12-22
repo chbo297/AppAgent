@@ -2647,6 +2647,40 @@ extension H5Tests {
             _ = try browser.evaluate("window.__appAgentInvokeResult(\(callID), {ok: true, result: 'opened'}); null")
             try browser.waitForJS("window.invokeResults.length === 2 && window.invokeResults[1].result === 'opened'")
         }
+        run("bridge/independent read allows one slot command, keeps host exclusive and cancels both on rebind") {
+            let count = browser.messages(ofType: "invoke").count
+            let slots = browser.messages(ofType: "slotCommand").count
+            _ = try browser.evaluate("""
+                window.priorLayout = appAgent.workspace.layout;
+                window.__appAgentWorkspaceLayout({active:true,hasSlot:true,epoch:10,slot:'canvas',
+                    binding:'paint',width:400,height:800,commands:{paint:'draw'}});
+                window.replies = {};
+                window.paint = () => appAgent.workspace.slot('canvas').invoke('paint', {});
+                window.readRows = () => hostApp.invoke('rows', {}, {allowSlotCommands:true});
+                readRows().then(r => replies.read = r.code);
+                paint().then(r => replies.paint = r.result);
+                paint().then(r => replies.slotBlocked = r.code);
+                hostApp.requestChanges('save', {}).then(r => replies.blocked = r.code);
+                null
+                """)
+            try browser.wait("parallel read and slot") {
+                browser.messages(ofType: "invoke").count == count + 1 &&
+                    browser.messages(ofType: "slotCommand").count == slots + 1
+            }
+            let id = browser.messages(ofType: "slotCommand").last!["callID"] as! Int
+            _ = try browser.evaluate("window.__appAgentInvokeResult(\(id), {ok:true,result:42}); null")
+            try browser.waitForJS("replies.paint===42 && replies.blocked==='busy' && replies.slotBlocked==='busy'")
+            _ = try browser.evaluate("""
+                paint().then(r => replies.second = r.code);
+                window.__appAgentWorkspaceState({}, {}, 'parallel-turn', {});
+                paint().then(r => replies.third = r.code);
+                readRows().then(r => replies.fresh = r.code);
+                window.__appAgentWorkspaceState({}, {}, 'after-parallel', {});
+                window.__appAgentWorkspaceLayout(window.priorLayout);
+                null
+                """)
+            try browser.waitForJS("['second','read','third','fresh'].every(k => replies[k]==='stale')")
+        }
         run("bridge/rebinding settles old calls without releasing the new call on a late reply") {
             let count = browser.messages(ofType: "invoke").count
             _ = try browser.evaluate("""
