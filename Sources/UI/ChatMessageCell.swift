@@ -195,6 +195,7 @@ public final class ChatMessageCell: UITableViewCell {
 
     override public func prepareForReuse() {
         super.prepareForReuse()
+        activityView.clearRenderedDetails()
         // 复用前清掉上一条消息残留的选中态，避免选中高亮跟着 cell 漂移。
         messageTextView.selectedRange = NSRange(location: 0, length: 0)
         displayedMessageID = nil

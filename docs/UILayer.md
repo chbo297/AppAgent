@@ -119,12 +119,11 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   不用「创建时间 + 同秒编号」那一路：`ChatMessage.timestamp` 是 assemble 时的 `Date()`，不是消息真正
   的创建时刻，做不了稳定 key；真正稳定的时间戳是 `turnRecord.startedAt`，而它与 `turnID` 一一对应，
   再拼进身份只是冗余。`startedAt` 只用在 `isSameLatestReply` 判断「新旧快照是不是同一轮」。
-- 实际内容高度由 `ChatMessageHeightCache` 测量并缓存：**身份 → 宽度桶 → (测量输入, 高度)**，
+- 实际内容高度由 `ChatMessageHeightCache` 测量并缓存：**身份 → 宽度桶 → (共享测量输入, 收起高度, 展开高度)**，
   同时保留几个宽度（旋转 / 分屏 / 拖窗回来都能命中，桶数有上限 + LRU 淘汰，否则连续改宽会变成内存泄漏）。
   高度不挂在 `ChatMessage` 上：它是值类型，每次重建都是新实例，挂上去的高度会跟着实例一起消失。
-  失效用**计算式判等**（`Input` 的 `Equatable`，含 `suppressResolvedActivity` / `isActivityExpanded`），
-  不设 dirty flag —— 命令式标记漏一处就是行高偏小 + `clipsToBounds` 把正文裁掉。展开态不预存两份高度，
-  而是作为判等输入之一，变了才重测。
+  `isActivityExpanded` 选择收起或展开高度，首次用到才测。两种高度共用一份 `Input`，正文、过程、入口显隐等变化时一起失效。
+  已完成的普通步骤收起时只隐藏外层滚动视口，保持内部文字布局，重开时复用相同的富文本。诊断原文和运行中明细收起即清理。复用 cell 或隐藏整个过程区时清理旧明细。
 - 当前回复的**已分配高度**由列表独立持有（不是内容高度，是占位留白）：乐观占位转权威记录时保留，
   换会话显式重置；宽度变化只重测内容，不降低当前轮已分配高度。增长是一条显式命令
   （`reserveLatestReplyHeight()`），`rowHeight(at:)` / `heightForRowAt` **纯读不写** —— 把增长藏在

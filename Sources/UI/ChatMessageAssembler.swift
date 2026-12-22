@@ -178,6 +178,7 @@ public enum ChatMessageAssembler {
         guard let record = record else { return }
         timeline.requestStartedAt = record.requestStartedAt
         timeline.wasCancelled = record.outcome == .cancelled
+        timeline.wasAnswered = record.outcome == .answered
         timeline.setStage(record.stage)
         for (index, text) in (record.notices ?? []).enumerated() {
             // 旧会话把请求重试存成了永久通知，重建时不要让它盖住最新步骤。

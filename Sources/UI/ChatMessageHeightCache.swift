@@ -43,14 +43,13 @@ enum ChatRowIdentity: Hashable {
 @MainActor
 final class ChatMessageHeightCache {
 
-    /// 宽度以外、影响高度的全部输入；任一项变了就要重测。
+    /// 同一宽度下两种展开状态的共享输入；任一项变了都要重测。
     private struct Input: Equatable {
         let role: ChatMessage.Role
         let status: ChatMessage.Status
         let text: String
         let failure: ChatFailure?
         let offersWorkspace: Bool
-        let isActivityExpanded: Bool
         /// 决定整个过程区显隐（高度差可达上百 pt），必须进判等。
         let suppressResolvedActivity: Bool
         let activity: AppAgentActivityTimeline?
@@ -66,7 +65,6 @@ final class ChatMessageHeightCache {
             status = message.status
             text = message.text
             failure = message.failure
-            isActivityExpanded = message.isActivityExpanded
             suppressResolvedActivity = message.suppressResolvedActivity
             activity = message.activity
             action = message.chatAction?.content
@@ -85,8 +83,14 @@ final class ChatMessageHeightCache {
     /// 也要设上限，否则每个像素宽都留一份，缓存就变成内存泄漏。
     private static let maximumWidthBuckets = 3
 
-    /// 身份 → 宽度桶 → （测量输入, 高度）。
-    private var entries: [ChatRowIdentity: [CGFloat: (input: Input, height: CGFloat)]] = [:]
+    /// 同一份内容只保存一次。展开和收起各自在首次显示时测高，内容变化一起失效。
+    private struct Entry {
+        let input: Input
+        var collapsed: CGFloat?
+        var expanded: CGFloat?
+    }
+
+    private var entries: [ChatRowIdentity: [CGFloat: Entry]] = [:]
 
     /// 宽度桶的使用顺序，末尾最新；超过上限淘汰最老的那个宽度。
     private var widthBuckets: [CGFloat] = []
@@ -101,16 +105,23 @@ final class ChatMessageHeightCache {
         let bucket = Self.bucket(for: width)
         let identity = ChatRowIdentity(message)
         let input = Input(message)
+        touch(bucket)
+        var entry = Entry(input: input)
         if let cached = entries[identity]?[bucket], cached.input == input {
-            touch(bucket)
-            return cached.height
+            if let height = message.isActivityExpanded ? cached.expanded : cached.collapsed {
+                return height
+            }
+            entry = cached
         }
 
-        // 按桶宽（向下取整）测量：桶宽 ≤ 真实宽度，算出来的高度只会偏大不会偏小，
-        // 避免同桶内的零点几 pt 差异让文字少留一行、被 `clipsToBounds` 裁掉。
+        // 向下取整的桶宽不超过真实宽度，避免小数差异导致少算一行。
         let height = measure(message, width: bucket, markdownCache: markdownCache)
-        entries[identity, default: [:]][bucket] = (input, height)
-        touch(bucket)
+        if message.isActivityExpanded {
+            entry.expanded = height
+        } else {
+            entry.collapsed = height
+        }
+        entries[identity, default: [:]][bucket] = entry
         return height
     }
 

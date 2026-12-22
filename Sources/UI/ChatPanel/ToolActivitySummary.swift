@@ -114,7 +114,15 @@ extension AppAgentActivityTimeline {
             if pending.isEmpty && stage == .streaming {
                 return .init(title: ActivityCopy.text("正在生成…"))
             }
-            let actions = pending.isEmpty ? latest : pending
+            var actions = pending
+            if actions.isEmpty {
+                actions = latest.filter {
+                    $0.state != .failed
+                }
+            }
+            if actions.isEmpty {
+                return .init(title: ActivityCopy.text("正在整理信息…"))
+            }
             if let best = actions.map(\.safeSummary).max(by: {
                 $0.priority < $1.priority
             }) {
@@ -142,7 +150,7 @@ extension AppAgentActivityTimeline {
             return ""
         }
         guard isRunning else {
-            return ActivityCopy.text(failedToolCount > 0 ? "部分步骤未完成" : "处理过程")
+            return ActivityCopy.text(displayedFailedStage != nil ? "部分步骤未完成" : "处理过程")
         }
         if requestProgress?.phase != .backoff {
             if expanded, stage == .tooling {

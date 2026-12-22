@@ -106,6 +106,7 @@ public struct AppAgentActivityTimeline: Equatable {
     var requestStartedAt: Date?
     /// 由 turnRecord 的终局投影。取消后，缺回执的工具需要单独的文案。
     var wasCancelled = false
+    var wasAnswered = false
 
     /// 本轮走到哪一步（nil = 这一轮没有阶段信息，比如历史记录恢复出来的旧轮次）。
     public private(set) var stage: AIAgentRunStage?
@@ -188,9 +189,12 @@ public struct AppAgentActivityTimeline: Equatable {
     /// 工具调用数，仅用于过程统计，不能当作模型执行轮数。
     public var stepCount: Int { items.filter { $0.kind == .tool }.count }
     public var failedToolCount: Int { items.filter { $0.kind == .tool && $0.state == .failed }.count }
-    /// 整轮失败优先；工具失败即使后来恢复，也保留工具阶段的排查入口。
+    /// 执行中和已回答的轮次仅在展开的步骤里展示工具错误。其余终局保留原有诊断。
     var displayedFailedStage: AIAgentRunStage? {
-        failedStage ?? (failedToolCount > 0 ? .tooling : nil)
+        if let failedStage {
+            return failedStage
+        }
+        return !isRunning && !wasAnswered && failedToolCount > 0 ? .tooling : nil
     }
     var displayedErrorText: String? {
         errorText ?? items.last(where: { $0.state == .failed })?.detail
@@ -460,7 +464,7 @@ public struct AppAgentActivityTimeline: Equatable {
             }
             if stage == .tooling || stage == nil, let last = latestActivity, last.kind == .tool {
                 if last.state == .failed {
-                    return round + "调用失败 · \(last.title)，继续处理…"
+                    return round + "继续处理…"
                 }
                 return round + "已完成 \(last.title)，继续处理…"
             }
@@ -482,7 +486,9 @@ public struct AppAgentActivityTimeline: Equatable {
         if failedStage != nil {
             return ""
         }
-        if failedToolCount > 0 { return "\(failedToolCount) 次工具失败" }
+        if displayedFailedStage != nil {
+            return "\(failedToolCount) 次工具失败"
+        }
         return "处理过程"
     }
 

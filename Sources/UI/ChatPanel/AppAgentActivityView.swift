@@ -51,6 +51,7 @@ final class AppAgentActivityView: UIView {
     private var bodyTextViews: [UITextView] = []
     private var renderedItems: [AppAgentActivityItem] = []
     private var renderedWasCancelled = false
+    private var renderedRawDetails = false
     /// 当前该应用的阅读位置。只是「上一次 configure 传进来的值」的暂存，不是真相来源。
     private var detailPosition = AppAgentActivityDetailPosition.pinnedToBottom
 
@@ -155,6 +156,7 @@ final class AppAgentActivityView: UIView {
     override var isHidden: Bool {
         didSet {
             if isHidden {
+                clearRenderedDetails()
                 waitingTimeline = nil
                 updateWaitTimer()
             }
@@ -213,6 +215,16 @@ final class AppAgentActivityView: UIView {
         textView.translatesAutoresizingMaskIntoConstraints = false
     }
 
+    func clearRenderedDetails() {
+        guard !renderedItems.isEmpty else {
+            return
+        }
+        for view in bodyTextViews {
+            view.attributedText = nil
+        }
+        renderedItems.removeAll()
+    }
+
     @objc private func didTapHeader() { onToggle?() }
 
     func configure(
@@ -248,19 +260,25 @@ final class AppAgentActivityView: UIView {
 
         // 失败时从阶段栏开合实际过程，避免再占一行标题。
         // 没有明细的已完成纯文本回复由 cell 隐藏整个过程区，不会走到这里。
-        bodyStack.isHidden = !expanded || rows.isEmpty
+        // 收起同一份普通摘要时只隐藏滚动视口。再隐藏内部 stack 会把每条
+        // UITextView 压到零高，重新展开又要逐条排版。
+        let keepDetails = !expanded && !renderedItems.isEmpty && !renderedRawDetails
+            && !timeline.showsRawDetails && !timeline.isRunning && renderedItems == timeline.displayItems
+        if !keepDetails {
+            bodyStack.isHidden = rows.isEmpty
+        }
         emptyDetailLabel.isHidden =
             !expanded || timeline.isRunning || !rows.isEmpty || timeline.displayedFailedStage != nil
-        detailScrollView.isHidden = [emptyDetailLabel, bodyStack].allSatisfy(\.isHidden)
+        detailScrollView.isHidden = !expanded || (emptyDetailLabel.isHidden && bodyStack.isHidden)
         setNeedsLayout()
         emptyDetailLabel.text = ActivityCopy.text("暂无更多步骤")
         guard expanded else {
-            // Do not retain previously expanded debug contents in a reused compact cell.
-            if !renderedItems.isEmpty {
-                for view in bodyTextViews {
-                    view.attributedText = nil
+            if keepDetails {
+                for view in bodyTextViews where view.selectedRange.length > 0 {
+                    view.selectedRange = NSRange(location: 0, length: 0)
                 }
-                renderedItems.removeAll()
+            } else {
+                clearRenderedDetails()
             }
             return
         }
@@ -279,6 +297,7 @@ final class AppAgentActivityView: UIView {
         for (index, item) in rows.enumerated() {
             let lacksResult = item.kind == .tool && item.state == .done && !item.hasToolResult
             if bodyTextViews[index].attributedText == nil
+                || renderedRawDetails != timeline.showsRawDetails
                 || index >= renderedItems.count || renderedItems[index] != item
                 || (lacksResult && renderedWasCancelled != timeline.wasCancelled) {
                 bodyTextViews[index].attributedText = attributedRow(
@@ -287,13 +306,17 @@ final class AppAgentActivityView: UIView {
             }
         }
         renderedItems = rows
+        renderedRawDetails = timeline.showsRawDetails
         renderedWasCancelled = timeline.wasCancelled
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard !detailScrollView.isHidden else {
+            return
+        }
         detailScrollView.layoutIfNeeded()
-        guard !detailScrollView.isHidden, !detailScrollView.isTracking,
+        guard !detailScrollView.isTracking,
               !detailScrollView.isDragging, !detailScrollView.isDecelerating else {
             return
         }

@@ -221,7 +221,10 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         timeline.finishTool(id: "a", resultPreview: "raw result")
         timeline.startTool(id: "b", name: "internal_action", argumentsPreview: "secret")
         timeline.failTool(id: "b", name: "internal_action", message: "raw error")
-        XCTAssertEqual(timeline.displayTitle(), "这一步未能完成")
+        timeline.showsRawDetails = false
+        XCTAssertEqual(timeline.displayTitle(), "正在整理信息…")
+        XCTAssertEqual(timeline.runningSummary(actionsOnly: true).title, "正在整理信息…")
+        XCTAssertNil(timeline.displayedFailedStage)
         let view = AppAgentActivityView()
         timeline.showsRawDetails = true
         view.configure(with: timeline, expanded: true)
@@ -747,20 +750,30 @@ final class AppAgentActivityTimelineTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
-    func testRecoveredToolFailureKeepsDiagnosticStageAndFullError() {
+    func testAnsweredTurnKeepsToolFailureOnlyInExpandedDetails() {
         var timeline = AppAgentActivityTimeline()
         timeline.showsRawDetails = true
         let error = String(repeating: "详细失败原因\n", count: 100) + "原始错误尾部"
         timeline.startTool(id: "1", name: "web_fetch", argumentsPreview: "")
         timeline.failTool(id: "1", name: "web_fetch", message: error)
-        timeline.finish()
+        timeline.setStage(.tooling)
+        XCTAssertFalse(timeline.headerTitle().contains("失败"))
+        XCTAssertNil(timeline.displayedFailedStage)
+        let record = AIAgentTurnRecord(turnID: 1, startedAt: timeline.startedAt, endedAt: Date(),
+                                       stage: .finished, outcome: .answered)
+        ChatMessageAssembler.apply(record, to: &timeline)
         XCTAssertEqual(timeline.failedToolCount, 1)
-        XCTAssertEqual(timeline.displayedFailedStage, .tooling)
-        XCTAssertTrue(timeline.showsStageStrip)
-        XCTAssertTrue(timeline.headerTitle().contains("1 次工具失败"))
+        XCTAssertNil(timeline.displayedFailedStage)
+        XCTAssertFalse(timeline.showsStageStrip)
 
         let view = AppAgentActivityView()
-        view.configure(with: timeline, expanded: false)
+        for raw in [false, true] {
+            timeline.showsRawDetails = raw
+            XCTAssertEqual(timeline.displayTitle(), "处理过程")
+            view.configure(with: timeline, expanded: false)
+            XCTAssertFalse(Self.hasVisibleText(in: view, containing: "失败"))
+            XCTAssertFalse(Self.hasVisibleText(in: view, containing: "未能完成"))
+        }
         view.configure(with: timeline, expanded: true)
         XCTAssertTrue(Self.hasVisibleText(
             in: view,

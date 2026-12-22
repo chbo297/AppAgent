@@ -46,6 +46,72 @@ final class AppAgentRowRefreshTests: XCTestCase {
         assertHeightsMatch(in: list)
     }
 
+    func testExpansionHeightsInvalidateTogetherWhenContentChanges() {
+        let cache = ChatMessageHeightCache()
+        var timeline = AppAgentActivityTimeline()
+        timeline.startTool(id: "one", name: "search", argumentsPreview: "")
+        timeline.finishTool(id: "one", resultPreview: "ok")
+        timeline.finish()
+        var reply = ChatMessage(role: .assistant, text: answer, turnID: 1, activity: timeline)
+        for width: CGFloat in [390, 320, 390] {
+            for expanded in [false, true, false, true] {
+                reply.isActivityExpanded = expanded
+                XCTAssertEqual(cache.height(for: reply, width: width),
+                               ChatMessageHeightCache().height(for: reply, width: width))
+            }
+        }
+        reply.text = String(repeating: "更新后的正文。", count: 45)
+        for expanded in [true, false, true] {
+            reply.isActivityExpanded = expanded
+            XCTAssertEqual(cache.height(for: reply, width: 390),
+                           ChatMessageHeightCache().height(for: reply, width: 390))
+        }
+    }
+
+    func testOrdinaryDetailReopensWithoutRewritingTextAndClearsOnReuse() throws {
+        var timeline = AppAgentActivityTimeline()
+        timeline.showsRawDetails = false
+        timeline.startTool(id: "one", name: "search", argumentsPreview: "")
+        timeline.finishTool(id: "one", resultPreview: "ok")
+        timeline.finish()
+        var reply = ChatMessage(role: .assistant, text: answer, activity: timeline, isActivityExpanded: true)
+        let cell = ChatMessageCell(style: .default, reuseIdentifier: nil)
+        cell.configure(with: reply)
+        let activity = try XCTUnwrap(descendants(AppAgentActivityView.self, in: cell).first)
+        let text = try XCTUnwrap(descendants(UITextView.self, in: activity.detailScrollView).first)
+        activity.frame = CGRect(x: 0, y: 0, width: 390, height: 100)
+        activity.layoutIfNeeded()
+        let originalSize = text.bounds.size
+        XCTAssertGreaterThan(originalSize.height, 0)
+        let original = try XCTUnwrap(text.attributedText)
+        XCTAssertGreaterThan(original.length, 0)
+        let edits = RowRefreshTextEditProbe()
+        text.textStorage.delegate = edits
+        defer {
+            text.textStorage.delegate = nil
+        }
+        reply.isActivityExpanded = false
+        cell.configure(with: reply)
+        activity.layoutIfNeeded()
+        XCTAssertTrue(activity.detailScrollView.isHidden)
+        XCTAssertEqual(text.bounds.size, originalSize)
+        reply.isActivityExpanded = true
+        cell.configure(with: reply)
+        XCTAssertFalse(activity.detailScrollView.isHidden)
+        XCTAssertEqual(text.attributedText, original)
+        XCTAssertEqual(edits.count, 0)
+        cell.prepareForReuse()
+        XCTAssertTrue(text.text.isEmpty)
+
+        timeline.showsRawDetails = true
+        reply.activity = timeline
+        cell.configure(with: reply)
+        XCTAssertFalse(text.text.isEmpty)
+        reply.isActivityExpanded = false
+        cell.configure(with: reply)
+        XCTAssertTrue(text.text.isEmpty, "诊断原文收起就清理")
+    }
+
     func testReserved400PointReplyOnlyChangesInternalLayout() throws {
         let reply = completedReply()
         let list = makeList([])
@@ -149,6 +215,52 @@ final class AppAgentRowRefreshTests: XCTestCase {
         XCTAssertEqual(configurations, 1, "同一正文仍要应用终局状态")
         XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
         XCTAssertTrue(cell.streamingCaretView.isHidden)
+    }
+
+    func testReassembledStreamingTailPreservesHistorySelectionAndUsesCurrentMessage() throws {
+        let history = completedReply(turnID: 1)
+        let live = AppAgentActivityTimeline()
+        let reply = ChatMessage(role: .assistant, text: "开始", status: .streaming, turnID: 2, activity: live)
+        let list = makeList([history, reply])
+        let path = IndexPath(row: 0, section: 0)
+        let cell = try visibleCell(in: list, at: path)
+        let selection = NSRange(location: 0, length: 2)
+        cell.messageTextView.selectedRange = selection
+        let rebuilt = ChatMessage(role: .assistant, text: history.text, turnID: 1, activity: history.activity)
+        let next = ChatMessage(role: .assistant, text: "继续", status: .streaming, turnID: 2, activity: live)
+        XCTAssertNotEqual(history.id, rebuilt.id)
+        list.setMessages([rebuilt, next], forceScrollToBottom: false)
+
+        XCTAssertTrue(try visibleCell(in: list, at: path) === cell)
+        XCTAssertEqual(cell.messageTextView.selectedRange, selection)
+        XCTAssertEqual(list.visibleMessageCell(at: 1)?.messageTextView.text, "继续")
+        var tapped: UUID?
+        list.onActivityToggled = {
+            tapped = $0.id
+        }
+        cell.onToggleActivity?()
+        XCTAssertEqual(tapped, rebuilt.id)
+        XCTAssertTrue(list.messages[0].isActivityExpanded)
+        assertHeightsMatch(in: list)
+    }
+
+    func testHistoryChangeAndFinishedTailReleaseStillRebuildRows() throws {
+        var question = ChatMessage(role: .user, text: "原问题", turnID: 1)
+        var reply = ChatMessage(role: .assistant, text: "回答", status: .streaming, turnID: 1)
+        let list = makeList([question, reply])
+        let table = table(in: list)
+        question.text = "修订的问题"
+        list.setMessages([question, reply], forceScrollToBottom: false)
+        let cell = try visibleCell(in: list, at: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(cell.messageTextView.text, question.text)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        reply.status = .complete
+        list.setMessages([question, reply], forceScrollToBottom: false)
+        XCTAssertNotNil(table.tableFooterView)
+        list.releaseFinishedReplySpace()
+        assertHeightsMatch(in: list)
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
     }
 
     func testReadingHistoryStaysInPlaceAfterHeightChanges() throws {

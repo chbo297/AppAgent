@@ -40,7 +40,14 @@ final class AppAgentFailureDemoUITests: XCTestCase {
         XCTAssertEqual(replies.count, 10)
         XCTAssertEqual(replies.compactMap { $0.activity?.displayedFailedStage },
                        [.preparing, .requesting, .requesting, .tooling,
-                        .streaming, .requesting, .streaming, .tooling])
+                        .streaming, .requesting, .streaming])
+        let recoveredReply = replies.first {
+            $0.turnID == 8
+        }
+        let recovered = try XCTUnwrap(recoveredReply?.activity)
+        XCTAssertEqual(recovered.failedToolCount, 1)
+        XCTAssertEqual(recovered.displayTitle(), "处理过程")
+        XCTAssertFalse(recovered.showsStageStrip)
         XCTAssertEqual(replies.compactMap { $0.activity?.furthestStage },
                        [.preparing, .requesting, .requesting, .tooling,
                         .streaming, .tooling, .streaming, .finished, .finished, .finished])

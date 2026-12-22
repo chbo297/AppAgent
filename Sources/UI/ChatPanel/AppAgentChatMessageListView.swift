@@ -235,16 +235,35 @@ final class AppAgentChatMessageListView: UIView {
         } else if !preservingReplyHeight {
             resetLatestReplyHeight()
         }
+        // 阶段通知会重新组装整段对话。只有同轮尾回复在变时，保留历史 cell 和文本选区。
+        let updateFooterOnly = sameLatestReply && preservingReplyHeight && latestReplyFooter != nil
+            && self.messages.count == messages.count
+            && self.messages.dropLast().elementsEqual(messages.dropLast()) {
+                ChatRowIdentity($0) == ChatRowIdentity($1) && $0.hasEquivalentContent(to: $1)
+            }
         self.messages = messages
         let identities = Set(messages.map(ChatRowIdentity.init))
         heightCache.retain(identities)
         // 已经不在列表里的行不再保留阅读位置：换会话 / 清历史走的就是这条路
         // （`setMessages([])` → identities 为空 → 全清）。
         activityDetailPositions = activityDetailPositions.filter { identities.contains($0.key) }
-        reserveLatestReplyHeight()
-        scrollTrace.observe("reloadData", on: tableView,
-                            details: "rows=\(messages.count) forceFollow=\(forceScrollToBottom) follow=\(wasFollowingLatestMessage)") {
-            reloadTableData(keepingLatestReplyFooter: sameLatestReply)
+        if updateFooterOnly, shouldShowLatestReplyFooter(keepingExisting: true), let footer = latestReplyFooter {
+            let index = messages.count - 1
+            let height = reserveLatestReplyHeight() ?? rowHeight(at: index)
+            configure(footer.cell, at: index)
+            resizeLatestReplyFooter(to: height)
+            // 工作区和操作入口的可用性还取决于会话状态。
+            for path in tableView.indexPathsForVisibleRows ?? [] where path.row < index {
+                if let cell = visibleMessageCell(at: path.row) {
+                    updateButtons(cell, for: messages[path.row])
+                }
+            }
+        } else {
+            reserveLatestReplyHeight()
+            scrollTrace.observe("reloadData", on: tableView,
+                                details: "rows=\(messages.count) forceFollow=\(forceScrollToBottom) follow=\(wasFollowingLatestMessage)") {
+                reloadTableData(keepingLatestReplyFooter: sameLatestReply)
+            }
         }
         if messages.isEmpty {
             workspaceReadingPosition = nil
@@ -444,21 +463,37 @@ final class AppAgentChatMessageListView: UIView {
         #endif
         let message = messages[index]
         let identity = ChatRowIdentity(message)
-        cell.onToggleActivity = { [weak self, messageID = message.id] in
-            self?.toggleActivityExpanded(messageID: messageID)
+        // 同一历史行重组后 UUID 会变化，已展示或预取的 cell 点击时取当前消息。
+        let currentMessage = { [weak self] () -> ChatMessage? in
+            guard let self, self.messages.indices.contains(index),
+                  ChatRowIdentity(self.messages[index]) == identity else {
+                return nil
+            }
+            return self.messages[index]
+        }
+        cell.onToggleActivity = { [weak self] in
+            guard let message = currentMessage() else {
+                return
+            }
+            self?.toggleActivityExpanded(messageID: message.id)
         }
         cell.onActivityDetailPositionChanged = { [weak self] position in
             self?.activityDetailPositions[identity] = position
         }
-        updateWorkspaceButton(cell, for: message)
         cell.onBrowseWorkspace = { [weak self] in
+            guard let message = currentMessage() else {
+                return
+            }
             self?.onBrowseWorkspace?(message)
         }
         cell.onFailureAction = { [weak self] in
+            guard let message = currentMessage() else {
+                return
+            }
             self?.onFailureAction?(message)
         }
         cell.onChatAction = { [weak self, weak cell] in
-            guard let self, let action = message.chatAction else {
+            guard let self, let message = currentMessage(), let action = message.chatAction else {
                 return
             }
             if self.chatActionAvailable?(action) == true {
@@ -470,6 +505,11 @@ final class AppAgentChatMessageListView: UIView {
         cell.onOpenReminder = onOpenReminder
         cell.configure(with: message, activityDetailPosition: activityDetailPositions[identity],
                        markdownCache: markdownCache(forRow: index))
+        updateButtons(cell, for: message)
+    }
+
+    private func updateButtons(_ cell: ChatMessageCell, for message: ChatMessage) {
+        updateWorkspaceButton(cell, for: message)
         if let action = message.chatAction {
             cell.setChatActionAvailable(chatActionAvailable?(action) == true)
         }
