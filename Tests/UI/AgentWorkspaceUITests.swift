@@ -1335,8 +1335,9 @@ final class AgentWorkspaceUITests: XCTestCase {
             throw XCTSkip("Workspace page motion requires an active UIKit application with animations")
         }
 
-        let frame = UIScreen.main.bounds
-        let host = UIWindow(frame: frame)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let host = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         let hostController = UIViewController()
         hostController.view.backgroundColor = UIColor(red: 0.84, green: 0.91, blue: 0.90, alpha: 1)
         host.rootViewController = hostController
@@ -1374,7 +1375,8 @@ final class AgentWorkspaceUITests: XCTestCase {
             """
         }
 
-        let ui = AgentUI(agent: agent, session: session, window: AppAgentWindow(frame: frame))
+        let window = scene.map { AppAgentWindow(windowScene: $0) } ?? AppAgentWindow(frame: host.frame)
+        let ui = AgentUI(agent: agent, session: session, window: window)
         let controller = ui.viewController
         let hostBottomLift: CGFloat = 64
         controller.hostReservedBottomHeight = hostBottomLift
@@ -1474,7 +1476,9 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         let root = UIViewController()
         let container = AppAgentWorkspaceContainerVC()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = root
         window.isHidden = false
         defer {

@@ -751,16 +751,17 @@ public final class AISession: @unchecked Sendable {
                          runID: UUID? = nil, failureReason: FailoverReason? = nil) {
         workspaceLock.lock()
         var published = false
-        var restoredDraft = false
+        var windowChanged = false
         $turnRecords.mutate {
             guard var record = $0[turnID], turnRecord(record, isOwnedBy: runID), record.outcome == nil else {
                 return
             }
             if let draft = workspaceDraft, draft.runID == runID {
                 var result = draft.staged ?? displayedWorkspace
-                if outcome == .answered || outcome == .empty, draft.hasWorkspaceContent, result.hasContent,
-                   draft.pending.isEmpty, !draft.invalidated, SessionWorkspaceLimits.violation(in: result) == nil,
-                   workspaceStore.latest(draft.target) == draft.head {
+                let canCommit = (outcome == .answered || outcome == .empty) && draft.hasWorkspaceContent
+                    && draft.pending.isEmpty && !draft.invalidated && workspaceStore.latest(draft.target) == draft.head
+                    && SessionWorkspaceLimits.violation(in: result) == nil
+                if canCommit && result.hasContent {
                     result.isShown = !draft.keepHidden
                     result.togglePosition = displayedWorkspace.togglePosition
                     if !draft.detached && draft.previous == nil { workspaceStore.remember(displayedWorkspace) }
@@ -779,13 +780,20 @@ public final class AISession: @unchecked Sendable {
                         displayedWorkspace = refreshed
                     }
                     published = true
+                } else if canCommit, !draft.detached, !draft.explicitTarget, draft.previous == nil,
+                          workspaceStore.selection == nil, !displayedWorkspace.hasContent, !result.slots.isEmpty {
+                    // A host may prepare hidden slots before the first page. Preserve their data
+                    // without publishing a blank version or replacing an existing selection.
+                    displayedWorkspace.slots = result.slots
+                    displayedWorkspace.slotTypes = result.slotTypes
+                    windowChanged = true
                 } else if !draft.detached, selectedWorkspaceRunID == draft.runID, let previous = draft.previous {
                     var restored = previous.content
                     restored.togglePosition = displayedWorkspace.togglePosition
                     displayedWorkspace = restored
                     selectedWorkspaceRunID = previous.runID
                     workspaceBindingGeneration = UUID()
-                    restoredDraft = true
+                    windowChanged = true
                 }
                 workspaceDraft = nil
             }
@@ -796,7 +804,7 @@ public final class AISession: @unchecked Sendable {
             $0[turnID] = record
         }
         workspaceLock.unlock()
-        if published || restoredDraft {
+        if published || windowChanged {
             workspaceDidChange()
         }
     }

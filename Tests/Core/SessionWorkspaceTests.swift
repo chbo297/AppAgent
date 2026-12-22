@@ -13,6 +13,26 @@ final class SessionWorkspaceTests: XCTestCase {
                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: storage)
     }
 
+    func testHiddenSlotWritesCommitWithoutPublishingAnEmptyPage() throws {
+        let session = AISession(id: "hidden")
+        for outcome in [AIAgentTurnRecord.Outcome.answered, .cancelled] {
+            let run = UUID()
+            let turn = session.addUserMessage("prepare")
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+            try AIAgentTurnRecord.$executingRunID.withValue(run) {
+                try session.updateSlotState(["owner": String(turn)], slot: "canvas")
+                try session.updateSlotContent(["result": String(turn)], slot: "canvas")
+            }
+            session.closeTurnRecord(turnID: turn, outcome: outcome, runID: run)
+            let saved = session.toSnapshot()
+            XCTAssertNil(session.turnRecord(turnID: turn)?.workspaceReference)
+            XCTAssertTrue(saved.workspaceStore.items.isEmpty)
+            XCTAssertFalse(session.workspace.hasContent)
+            XCTAssertEqual(saved.workspace?.slots["canvas"]?.state["owner"], "1")
+            XCTAssertEqual(saved.workspace?.slots["canvas"]?.content["result"], "1")
+        }
+    }
+
     func testSchemaFallbackIsTemporaryAndStateIsSharedAcrossRevisions() throws {
         let session = AISession(id: "schema")
         var runs = [UUID]()
