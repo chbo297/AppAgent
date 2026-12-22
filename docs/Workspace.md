@@ -113,13 +113,13 @@ SDK 按视口和祖先的溢出边界裁剪，滚动时保留原生视图的完�
 
 ## H5 控件与宿主边界
 
-自定义页面先用 `workspace read guide=h5` 查看手册。需要将 H5 与原生插槽联动时另读 `guide=<插槽名>` 获取绑定与宿主要求。已读过的说明直接复用。
+自定义页面先用 `workspace read guide=h5` 查看手册。需要联动原生插槽时读 `guide=<插槽名>`。多个已知主题可用 `{"op":"read","guides":["h5","map","h5.sheet"]}` 一次获取（需已注册 map）。每批 1–8 项，按首次出现的顺序去重，合计最多 24 KiB。单读和批读互斥。已读过的说明直接复用。
 
 通用组件遵循「默认可用、按需定制、自由实现」。只传完成任务所需的内容或动作即可使用。外观、交互与布局可分别覆盖，组合中的单项也能独立使用。超出组件能力时可保留部分原子能力或完全自绘。
 
 - 常用组件包括 Bottom Sheet、悬浮按钮、输入栏、玻璃、图标和图文。首层提供核心能力和最小用法，默认使用无需再查。
 - 其他组件只列名称和索引。底栏读 `h5.tabbar`，选中背景读 `h5.selection`，短提示、加载、空状态、骨架屏和异步按钮共用 `h5.feedback`。例如 `workspace read guide=h5.tabbar` 一次返回底栏用法、切换事件和定制选项。
-- 首次构建时可在普通写入回执中看到可选组件建议 `componentHints`，显式验证步骤不重复返回建议。插槽锚点或祖先的不透明底色、拖动后脱离面板等布局问题放在 `layoutWarnings`。两者都不自动替换页面实现。
+- 首次构建时可在普通写入回执中看到可选组件建议 `componentHints`，显式验证步骤不重复返回建议。插槽锚点或祖先的不透明底色、拖动后脱离面板等布局问题放在 `layoutWarnings`。两者都不自动替换页面实现。 离屏验证按当前视口的安全区解析已加载样式中的 CSS 安全区变量。浮动工具随面板完全裁掉时视为不可见，仍有一部分露出时保留遮挡提示。显式步骤的通过状态只描述断言，布局提醒独立返回。失败步骤附操作、实际观察的选择器和属性，布尔或数值断言还返回预期值。数组不匹配时，错误说明列出预期与实际数量，等长时指出首个差异的下标（从 0 开始），不回显预期文本。
 
 `AppAgentWorkspaceTool+Guides.swift` 的条目同时生成索引和可读键。首读先说明文件与视图、布局与触摸、状态、原生动作、验证和演示，再列组件。长度仅作评审参考，重点检查默认用法能否直接使用、提交与验证边界是否清楚、定制参数是否留在详情。宿主通用补充 `hostGuide` 随 H5 首层返回，业务细节通过 `hostTopics` 按需读取 `guide=h5.host.<key>`。宿主手册不创建图层、不注册页面动作。插槽用 `AppAgentWorkspaceSlot.Topic` 按主题提供详细命令、事件和用法，读取 `guide=<插槽名>.<主题名>` 时展开。详情键不参与图层选择，主题里的命令和事件仍注册到原插槽。
 
@@ -139,17 +139,34 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致，配色�
 
 先划分页面层级、组件归属与滚动边界，搭好框架再填充内容。跨页面导航独立于面板，面板内切换仅作用于本面板。优先直接使用上传的设计图，需要重看历史附件时用 `session read_image`。设计链接由宿主工具提供指定画板图片，文件封面或登录页不能用于还原画板。没有画板且缺少参考图时，请用户补充截图。页面控件可独立操作，应对照截图并在副本中验证关键交互。保存会话预览不会改变宿主原页。用户明确要求长期替换时，使用宿主提供的保存与启用能力，核对目标页效果并告知关闭入口。
 
-悬浮按钮用 `<button data-aa-floating>…</button>`。多个按钮共用一块背景时只标记外层 `<div data-aa-floating>`。默认纵排、按钮最小 44 px，无额外描边和分隔线。插槽工具在主面板下，面板上滑同步裁切图标、材质和点击区域。页面级操作可在外层加 `data-aa-layer="page"`，放在面板上方。在面板外加 `data-aa-above` 跟随主面板，也能指定面板 ID。跟随时由组件管理纵向位置，移除标记后恢复页面定位。默认留出 12 px，可用 `--aa-gap` 调整。上方空间不足时自动隐藏，空间恢复后重新显示。
+### Button（通用按钮）
+
+在标准按钮上加 `data-aa-button`，直接放文字、`aa-icon` 或 `aa-label`。点击沿用原事件。按钮最小 44 × 44 px，单图标为圆形，文字和图文为胶囊。单图标默认 22 px，图文按钮的图标随字号在 16–20 px 间变化，图文间距 6 px。显式 `aa-icon` 优先，其次为 `icon` 属性，再使用宿主动作提供的默认图标。`icon=""` 可关闭自动配图。按需设置 `--aa-button-size`、`--aa-radius` 和 `--aa-gap`。旧按钮保持原有样式。
+
+```html
+<button data-aa-button>完成</button>
+<button data-aa-button icon="star">收藏</button>
+<button data-aa-button aria-label="账户"><aa-icon name="host:member"></aa-icon></button>
+<button data-aa-button data-aa-floating data-aa-above aria-label="定位"><aa-icon name="location.fill"></aa-icon></button>
+```
+
+宿主在定义组件后调用 `customElements.get('aa-icon').registerAvatar('host:member')` 声明头像资源。直接放在通用按钮中的头像默认居中、等比满铺并裁圆。其他图片默认等比完整显示。单张满铺图片四周留 3 px，默认得到 38 px 的展示框。可设 `--aa-image-inset:0px` 贴边。图片可用 `size`、`fit="contain|cover"`、`shape="circle|square|rounded"`、`--aa-icon-radius` 和 `--aa-image-position` 覆盖大小、缩放、形状、圆角和焦点。
+
+在透明插槽上，悬浮按钮默认使用 Regular，玻璃面板内的独立按钮使用 Clear。输入栏和工具组内的操作共享外层材质。面板、输入栏和组优先分配原生层，同屏最多八层。超出预算或被不透明容器遮挡的独立按钮使用 CSS 模糊，不支持时回退到纯色。纯色按钮可设置 `--aa-fill` 和 `--aa-shadow`。详见 `workspace read guide=h5.button`。
+
+### 悬浮和分组
+
+悬浮按钮用 `<button data-aa-floating>…</button>`。多个按钮共用一块背景时只标记外层 `<div data-aa-floating>`。默认纵排、按钮最小 44 px，无额外描边和分隔线。插槽工具在主面板下，面板上滑同步裁切图标、材质和点击区域。页面级操作可在外层加 `data-aa-layer="page"`，放在面板上方。在面板外加 `data-aa-above` 跟随主面板，也能指定面板 ID。组件从面板的实际高度和底距计算跟随位置。默认间距 12 px，可用 `--aa-gap` 调整。多档面板超过可用高度的 50% 时，标记了 `data-aa-floating data-aa-above` 的工具和材质开始同步淡出，达到 62% 或上方空间不足时隐藏并释放触摸。收回时反向恢复。固定工具、页面级操作和普通跟随内容不参与渐隐。
 
 用 CSS 调整位置、尺寸、圆角、排列和前景色。`--aa-tint` 设置玻璃颜色，`data-aa-press="none"` 关闭原生按压反馈，保留普通点击。`data-aa-floating="plain"` 可自绘材质。完整选项见 `workspace read guide=h5.floating`。
 
-原生插槽上的常规主滑动面板默认使用系统玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
+原生插槽上的常规主滑动面板、浮钮、输入栏和悬浮导航默认使用浅色系统玻璃。可用 `--aa-tint` 指定颜色，页面负责前景对比度。工作区截图单独绘制网页和材质底色，近似呈现原生玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
 
-iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按钮组支持系统按压反馈，面板保留网页手势。早期系统使用模糊材质，无原生插槽时使用 CSS 模糊，悬浮底栏仍可接收原生按压。离屏截图以半透明底色近似原生材质。
+iOS 26 起使用系统液态玻璃，旧系统使用 `UIBlurEffect(.systemMaterial)`。开启「降低透明度」时使用系统纯色。两类玻璃都不叠加网页底色、描边、阴影或第二次模糊。仅液态玻璃接受显式 `--aa-tint`。短边不超过 100 pt 的交互式液态玻璃支持原生按压反馈，面板保留网页手势。
 
 ### Field（输入区域）
 
-`data-aa-field` 把子控件排成一行。首项可用真实的 `input` 或打开宿主搜索页的按钮，尾部操作用并列按钮。保留输入、选区和点击行为。无业务依赖，可放在独立顶栏或面板头部。默认使用玻璃，最小高度 52 px、圆角 12 px。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-tint`。完全自绘用 `data-aa-field="plain"`。自绘控件重复使用半透明背景或自行模糊时，现有验证最多附一条材质建议，不阻止保存。
+`data-aa-field` 包裹真实 `input` 或启动搜索的按钮，尾部操作作为并列按钮放在同一块材质中。默认字号 17 px，最小高度 52 px，圆角 12 px，独立顶栏和悬浮面板头部使用胶囊。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-icon-size`，内层操作可单独覆盖。保留 `data-aa-field="plain"` 自绘用法。
 
 ### Bottom Sheet（底部滑动面板）
 
@@ -168,13 +185,13 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 <details data-appagent-sheet="floating">
   <summary>
     <div data-aa-field><input placeholder="搜索"></div>
-    <button data-appagent-glass aria-label="账户"><aa-icon name="person"></aa-icon></button>
+    <button data-aa-button aria-label="账户"><aa-icon name="person"></aa-icon></button>
   </summary>
   <div>…</div>
 </details>
 ```
 
-原生插槽中，玻璃面板或玻璃容器内的输入栏和玻璃按钮默认共享底层材质，使用浅色填充，保留网页点击、编辑和拖动。内层用 `--aa-fill`、`--aa-inset-shadow` 调整填充和边缘，显式需要独立原生材质时可指定 `data-aa-material="glass"`。渐隐背景上方的输入栏默认独立使用玻璃。
+输入栏默认在独立悬浮和渐隐头部使用 Regular，在系统玻璃或毛玻璃面板上使用 Clear，在纯色面板上使用柔和填充。用 `data-appagent-sheet-material` 指定面板材质（`glass`、`blur`、`solid`、`plain`）。输入栏和通用按钮可用 `data-aa-material` 覆盖默认值，支持 `glass`（Regular）、`clear`、`blur`、`solid` 和 `inset`（填充可用 `--aa-fill`）、`outline`（线色可用 `--aa-stroke`）及 `plain`（自绘）。
 
 按需修改 `--aa-sheet-inset`（左右外距）、`--aa-sheet-bottom`（底距）、`--aa-header-inset`（头部内距）和 `--aa-header-gap`（相邻控件间距），均可设为 0。通栏默认外距为 0，头部内距和相邻间距为 8 px。圆角用 CSS `border-radius`，渐隐长度和底色用 `--aa-fade`、`--aa-sheet-color`。展开时头部自动避让 Workspace 切换按钮。
 
@@ -363,7 +380,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - 离屏验证复用组件的布局与吸附计算，在微任务中完成排版，按合成触摸的时间间隔计算滑动速度，直接检查吸附终点。原生回执、真实惯性和触感需另行验收。
 - `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
 - `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
-- 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。`layoutWarnings` 提示图标、裁切、选中偏移与重叠等问题。偏好视口面板的插槽仅在疑似固定的底部滚动区或紧贴面板的外部栏出现时，在同一离屏副本中试拖一次。顶部独立搜索和已声明的单档面板不要求跟随。没有问题时不增加模型回执。自绘实现可以保留。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
+- 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。`layoutWarnings` 提示图标、裁切、选中偏移与重叠等问题。偏好视口面板的插槽仅在疑似固定的底部滚动区或紧贴面板的外部栏出现时，在同一离屏副本中试拖一次。顶部独立搜索和已声明的单档面板不要求跟随。同行同尺寸按钮即使外框对齐，内部图标容器也可能因文字行数不同而错位。对可见的同类图标容器提示超过 3 CSS px 的顶部偏差，跳过显式变换、独立定位和上下留白不同的布局。提示不改变步骤结果。没有问题时不增加模型回执。自绘实现可以保留。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
 - 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。`domPassed` 在涉及原生调用或不支持的动作时单独说明网页断言的结果。用 `top` 验证控件位置，用 `open` 验证面板的逻辑展开状态。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、插槽反馈需在设备验证。
 - 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
 - 文件和状态变更提交到会话后立即返回概览。前台的 `show_layer`、`hide_layer` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
@@ -418,8 +435,13 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - 页面到原生的消息（`webkit.messageHandlers`，带 documentID）：`ready`、`setState`、`setTouchRegions`
   （epoch、revision、viewport、mode、rects、polygons、blocks）、`switchView`（target、可选 fullscreen、callID）、`slotCommand`、`invoke`、`send`、`requestChanges`、`error`。
 - 隔离：每份文档独立的内存 scheme origin、CSP（只允许本 origin 和 inline 脚本样式），非持久化数据存储，
+  宿主可用 `workspaceAllowsRemoteImages` 在展示与校验中统一允许 HTTP(S) 图片，默认为 false。保存页可复用 `AppAgentWorkspacePolicy.contentSecurityPolicy`。开启后会产生外部图片请求，脚本和 connect-src 权限保持原样。
   不加载远程页面和本地文件，不注入宿主的通用 JS 桥。实现见 `AppAgentWorkspaceBridgeScript`、
   `AppAgentWorkspaceSchemeHandler`、`AppAgentWorkspaceUIPolicy`。
+
+## 有限空间中的短文本
+
+卡片或结果行可用 `<div data-aa-text-stack>` 包含独立文本块。每个直接子项默认最多两行，单项可用 `data-aa-lines="1"` 或 `"3"`，也可在独立文本块上使用。空节点不参与布局，只有空白的字段应在渲染前 trim 并跳过。优先用内容撑开卡片。容器高度受限时，每个非空字段尽量保留一行，连一行都放不下时容器可滚动。完整长文案应能从展开区或详情访问。图片和按钮放在文本组外，避免裁掉操作。原生页面、外部网页、正文和未标记的旧模板保持原样。
 
 ## 规则
 

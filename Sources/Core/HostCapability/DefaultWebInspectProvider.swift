@@ -278,8 +278,21 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
 
     public func domSummary(webviewId: String?, path: String?, maxNodes: Int, context: HostInspectionContext = .init()) async -> String {
         let root = Self.jsString(path)
+        return await perform(webviewId: webviewId, context: context) { view in
+            let host = Self.owningController(view).map { String(describing: type(of: $0)) } ?? "-"
+            let path = DefaultRuntimeInspectProvider.addressablePath(of: view, context: context)
+            let container = Self.jsString("container=\(type(of: view)) host=\(host)" + (path.map { " viewPath=" + $0 } ?? ""))
+            return Self.script(Self.salientTextJS + Self.regionJS + "return A.summary(\(root), \(maxNodes), \(container));")
+        }
+    }
+
+    public func read(webviewId: String?, requests: [JSONValue], maxBytes: Int, context: HostInspectionContext = .init()) async -> String {
+        guard let data = try? JSONEncoder().encode(requests), let json = String(data: data, encoding: .utf8) else {
+            return "Failed to encode requests."
+        }
+        let budget = min(524288, max(1024, maxBytes))
         return await perform(webviewId: webviewId, context: context) { _ in
-            Self.script("return A.summary(\(root), \(maxNodes));")
+            Self.script(Self.readJS + "return A.read(JSON.parse(\(Self.jsString(json))), \(budget));")
         }
     }
 
@@ -549,6 +562,101 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
         probeJSCore + probeJSSummary + probeJSWalk + probeJSDetail + probeJSWhy + probeJSMisc + probeJSGeometry
     }
 
+    private static let readJS = #"""
+A.read = function (requests, budget) {
+    const encoder = new TextEncoder();
+    const size = value => encoder.encode(JSON.stringify(value)).length;
+    const output = {results: []}, matches = new Map();
+    function field(el, name) {
+        switch (name) {
+        case 'text': return el.innerText ?? el.textContent;
+        case 'tag': return el.localName;
+        case 'path': return A.path(el);
+        case 'ref': return A.ref(el);
+        case 'rect': return A.rectOf(el);
+        case 'html': return el.outerHTML;
+        }
+        if (name.startsWith('attr.')) return el.getAttribute(name.slice(5));
+        if (name.startsWith('style.')) return el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue(name.slice(6));
+        throw new Error('unknown field');
+    }
+    // A node can stay alive while its content changes. Bind a continuation to the exact field value.
+    function version(el, field, text) {
+        let hash = 0;
+        for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
+        return A.ref(el) + ':' + field + ':' + text.length + ':' + hash;
+    }
+    function query(q, available) {
+        const key = JSON.stringify([q.path, q.selector]);
+        if (!matches.has(key)) {
+            const root = A.node(q.path);
+            if (!root) throw new Error('path not found');
+            matches.set(key, q.selector ? root.querySelectorAll(q.selector) : [root]);
+        }
+        const nodes = matches.get(key), offset = q.offset ?? 0;
+        const result = {total: nodes.length, rows: []};
+        if (q.ref && (!nodes[offset] || A.ref(nodes[offset]) !== q.ref.split(':')[0])) throw new Error('stale ref');
+        const end = Math.min(nodes.length, offset + (q.ref || q.start > 0 ? 1 : q.limit ?? 10));
+        let i = offset;
+        for (; i < end; i++) {
+            const el = nodes[i], row = {};
+            for (const name of q.fields) row[name] = field(el, name);
+            const name = q.fields[0], original = row[name];
+            if (q.start > 0) {
+                if (q.ref !== version(el, name, row[name] ?? '')) throw new Error('stale content');
+                if (typeof row[name] !== 'string') throw new Error('expected string');
+                row[name] = row[name].slice(q.start);
+            }
+            if (size(row) > available) {
+                if (result.rows.length) break;
+                if (q.fields.length !== 1 || typeof row[name] !== 'string') {
+                    return {error:'row too large; select a single field or increase maxBytes', nextOffset:i};
+                }
+                const text = row[name];
+                let lo = 0, hi = Math.min(text.length, available);
+                while (lo < hi) {
+                    const mid = Math.ceil((lo + hi) / 2);
+                    if (size(text.slice(0, mid)) <= available - 40) lo = mid;
+                    else hi = mid - 1;
+                }
+                if (/[\uD800-\uDBFF]/.test(text.charAt(lo - 1))) lo--;
+                row[name] = text.slice(0, lo);
+                result.nextStart = (q.start ?? 0) + lo;
+                result.ref = version(el, name, original);
+                result.offset = i;
+                result.rows.push(row);
+                i++;
+                break;
+            }
+            available -= size(row) + 1;
+            result.rows.push(row);
+        }
+        if (i < nodes.length) result.nextOffset = i;
+        return result;
+    }
+    let remaining = budget - 64;
+    for (const [index, q] of requests.entries()) {
+        if (remaining < 384) {
+            output.nextRequest = index;
+            break;
+        }
+        let result;
+        try {
+            result = query(q, remaining - 176);
+        } catch (e) {
+            result = {error:String(e.message).slice(0, 100)};
+        }
+        remaining -= size(result) + 1;
+        if (remaining < 0) {
+            output.nextRequest = index;
+            break;
+        }
+        output.results.push(result);
+    }
+    return JSON.stringify(output);
+};
+"""#
+
     private static let probeJSCore = #"""
 var A = {};
 A.SKIP = ['script', 'style', 'link', 'meta', 'noscript', 'template'];
@@ -568,6 +676,12 @@ A.text = function (el) {
         t = t.slice(0, 60) + '…';
     }
     return t;
+};
+// Isolated world, weak node identities only. No DOM attributes, retained nodes or observers.
+A.ref = function (el) {
+    const ids = globalThis.__agentNodeIds ??= new WeakMap();
+    if (!ids.has(el)) ids.set(el, Math.random().toString(36).slice(2));
+    return ids.get(el);
 };
 A.path = function (el) {
     var doc = el.ownerDocument;
@@ -706,6 +820,134 @@ A.deep = function (el) {
 
 """#
 
+    private static let regionJS = #"""
+// Find a prominent repeated region before a long header can exhaust the output budget.
+// Stay in the requested subtree and document. The samples describe layout, not event handlers.
+A.repeatedRegion = function (root, maxNodes) {
+    if (maxNodes < 10) {
+        return null;
+    }
+    const win = root.ownerDocument.defaultView, queue = [root];
+    let remaining = 1200;
+    let best = null;
+    function rendered(el) {
+        const style = win.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0;
+    }
+    function area(rect) {
+        return Math.max(0, Math.min(rect.right, win.innerWidth) - Math.max(rect.left, 0)) *
+            Math.max(0, Math.min(rect.bottom, win.innerHeight) - Math.max(rect.top, 0));
+    }
+    for (let i = 0; i < queue.length && remaining > 0; i++) {
+        const parent = queue[i];
+        const groups = new Map();
+        for (let j = 0; j < parent.children.length && remaining-- > 0; j++) {
+            const child = parent.children[j];
+            if (A.SKIP.includes(child.localName) || !rendered(child)) {
+                continue;
+            }
+            queue.push(child);
+            const rect = child.getBoundingClientRect();
+            if (rect.height < 38 || rect.width < 64 || !child.childElementCount) {
+                continue;
+            }
+            const key = child.localName + '.' + (child.classList[0] || child.firstElementChild.localName);
+            if (!groups.has(key)) {
+                groups.set(key, {parent, samples: [], score: 0, count: 0});
+            }
+            const group = groups.get(key);
+            group.count++;
+            const visible = area(rect);
+            if (visible > 0) {
+                group.score += visible;
+                group.samples.push({child, visible});
+            }
+        }
+        for (const group of groups.values()) {
+            if (group.count >= 3 && group.samples.length >= 2 &&
+                group.score > (best ? best.score : win.innerWidth * win.innerHeight * 0.08)) {
+                best = group;
+            }
+        }
+    }
+    if (!best) {
+        return null;
+    }
+    const sample = best.samples.reduce((a, b) => a.visible >= b.visible ? a : b).child;
+    const next = best.samples.find(s => s.child !== sample).child;
+    const lines = [];
+    function describe(el) {
+        const style = win.getComputedStyle(el);
+        const link = el.matches('a[href]') ? ' link' : '';
+        const role = el.getAttribute('role');
+        const text = el.matches('input,textarea') ? '' : A.text(el);
+        return A.path(el) + ' ' + A.label(el).slice(0, 86) + link +
+            (role ? ' role=' + role.slice(0, 28) : '') +
+            (el.localName === 'img' && el.alt ? ' alt=' + JSON.stringify(el.alt.slice(0,64)) : '') +
+            (style.backgroundImage !== 'none' ? ' background' : '') +
+            (text ? ' ' + JSON.stringify(text) : '');
+    }
+    const ancestry = [];
+    for (let el = best.parent; el && el.nodeType === 1 && ancestry.length < 3; el = el.parentElement) {
+        ancestry.unshift(describe(el));
+        if (el === root) {
+            break;
+        }
+    }
+    lines.push(...ancestry, 'repeat sample (' + best.samples.length + ' in viewport, ' +
+        best.count + ' observed, 2 sampled) ' + describe(sample) + ' ref=' + A.ref(sample));
+    // Keep media, controls and larger text even in cards with many small annotations.
+    const fields = [];
+    const nodes = [sample];
+    remaining = 240;
+    for (let i = 0; i < nodes.length && remaining > 0; i++) {
+        const el = nodes[i];
+        for (let j = 0; j < el.children.length && remaining-- > 0; j++) {
+            const c = el.children[j];
+            if (A.SKIP.includes(c.localName) || !rendered(c)) {
+                continue;
+            }
+            nodes.push(c);
+            const r = c.getBoundingClientRect();
+            if (!r.width || !r.height) {
+                continue;
+            }
+            const style = win.getComputedStyle(c);
+            const media = c.matches('img,video,canvas,svg') || style.backgroundImage !== 'none';
+            const control = c.matches('a[href],button,input,select,[role],[onclick]');
+            const text = A.text(c);
+            if (media || control || text || el === sample) {
+                const priority = (media ? Math.min(60, Math.min(r.width, r.height)) : 0) +
+                    (control ? 22 : 0) + (text ? parseFloat(style.fontSize) : 0) + (salientText(c,text) ? 48 : 0);
+                fields.push({c, priority});
+            }
+        }
+    }
+    const budget = Math.min(maxNodes - lines.length - 1, 14);
+    const selected = new Set();
+    // Preserve the layout chain of prominent media and text for local follow-up queries.
+    for (const field of fields.sort((a, b) => b.priority - a.priority)) {
+        if (selected.size >= budget) {
+            break;
+        }
+        selected.add(field.c);
+        if (selected.size <= budget / 2 && field.priority >= 16) {
+            for (let parent = field.c.parentElement; parent && parent !== sample && selected.size < budget - 1; parent = parent.parentElement) {
+                if (parent.childElementCount > 1 || parent === field.c.parentElement) {
+                    selected.add(parent);
+                }
+            }
+        }
+    }
+    for (const node of [...selected].sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1)) {
+        lines.push(describe(node));
+    }
+    lines.push('peer ' + describe(next) + ' ' + JSON.stringify((next.innerText || '').trim().slice(0, 64)));
+    return lines;
+};
+
+"""#
+
     private static let probeJSWalk = #"""
 A.emit = function (el, depth, lines) {
     var line = A.indent(depth) + A.path(el) + ' ' + A.label(el) + ' rect=' + A.rectOf(el);
@@ -773,17 +1015,21 @@ A.head = function () {
         + ' dpr=' + (window.devicePixelRatio || 1)
         + ' scroll=' + Math.round(window.scrollX) + ',' + Math.round(window.scrollY);
 };
-A.summary = function (rootPath, maxNodes) {
+A.summary = function (rootPath, maxNodes, container) {
     var root = A.node(rootPath);
     if (!root) {
         return '(no node at path ' + rootPath + ')';
     }
-    var lines = [];
-    var count = {
-        n: 0
-    };
-    A.walk(root, 0, lines, count, maxNodes);
-    return A.head() + '\nrect coordinates: CSS px in each node owner-document layout viewport\n' + lines.join('\n');
+    const region = A.repeatedRegion(root, maxNodes);
+    const lines = region || [];
+    const count = {n: lines.length};
+    if (count.n < maxNodes) {
+        if (region) {
+            lines.push('outline (expand by path)');
+        }
+        A.walk(root, 0, lines, count, region ? Math.min(maxNodes, count.n + 16) : maxNodes);
+    }
+    return A.head() + ' ' + container + '\nrect coordinates: CSS px in each node owner-document layout viewport\n' + lines.join('\n');
 };
 
 """#
@@ -936,8 +1182,12 @@ A.html = function (maxBytes) {
     } catch (e) {
         return 'Failed to serialize DOM: ' + e;
     }
-    if (s.length > maxBytes) {
-        return s.slice(0, maxBytes) + '\n…(truncated, ' + s.length + ' chars total)';
+    const encoder = new TextEncoder(), bytes = encoder.encode(s);
+    if (bytes.length > maxBytes) {
+        const suffix = '\n…(truncated, ' + bytes.length + ' bytes total; read html by path to resume)';
+        let end = maxBytes - encoder.encode(suffix).length;
+        while (end > 0 && (bytes[end] & 192) === 128) end--;
+        return new TextDecoder().decode(bytes.subarray(0, end)) + suffix;
     }
     return s;
 };

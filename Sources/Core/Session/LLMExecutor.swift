@@ -2067,7 +2067,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     toolCallId: call.id, content: "Error: \(rejection)", isError: true
                 ))
                 let err = AIAgentError.toolExecutionFailed(toolName: call.name,
-                                                           underlying: AIAgentError.toolExecutionDenied(rejection))
+                                                           underlying: PreflightError(errorDescription: rejection))
                 return (call.id, content, .toolCallFailed(toolCallId: call.id, name: call.name, error: err))
             }
 
@@ -2268,6 +2268,10 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             body()
         }
+    }
+
+    private struct PreflightError: LocalizedError {
+        let errorDescription: String?
     }
 
     private struct DisabledToolError: LocalizedError {

@@ -15,7 +15,7 @@ import Foundation
 public struct SkillTool: ToolProtocol {
     public let name = "skill"
     public let description = """
-        catalog lists categories, list expands one, load reads a skill or linked file.
+        Load a known skill or linked file directly with load. Discover categories with catalog and skills with list.
         Use create/delete only to manage user skills.
         """
     public let parameters = Tool.Schema(
@@ -128,7 +128,7 @@ public struct SkillTool: ToolProtocol {
         return .json(.object([
             "categories": .array(categories),
             "skill_count": .number(Double(skills.count)),
-            "next": .string("Use op='list' with a category before loading a specific skill.")
+            "next": .string("Use load for a known name or list by category to discover skills.")
         ]))
     }
 

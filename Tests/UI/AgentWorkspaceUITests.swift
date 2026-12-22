@@ -30,6 +30,21 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
     }
 
+    func testVerificationMatchesCSSAndNativeSafeArea() async throws {
+        let html = """
+            <div id="tool" style="position:fixed;top:calc(env(safe-area-inset-top) + 42px)">Tool</div>
+            <div id="bar" style="height:env(safe-area-inset-bottom)"></div>
+            """
+        let workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
+        let layout: [String: Any] = ["width":430, "height":932, "epoch":1, "active":true, "hasSlot":false,
+                                     "insets":["top":59, "bottom":34]]
+        let result = try await AppAgentWorkspaceVerifier.run(workspace: workspace, layout: layout, steps: [
+            .object(["action":.string("assert"),"target":.string("#tool"),"property":.string("top"),"equals":.number(101)]),
+            .object(["action":.string("assert"),"target":.string("#bar"),"property":.string("height"),"equals":.number(34)])
+        ])
+        XCTAssertEqual(result["passed"], .bool(true), "\(result)")
+    }
+
     func testDefaultEnabledAndConfigurationNeverCreatesUI() async throws {
         let agent = agent()
         let session = await agent.createSession()
@@ -928,6 +943,78 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertEqual(slot.disposeCount, 1)
         XCTAssertTrue(first.workspace.isShown)
         XCTAssertTrue(second.workspace.isShown)
+    }
+
+    func testWorkspaceGlassRespectsReducedTransparency() {
+        XCTAssertEqual(WorkspaceGlassMaterial.resolve("glass", reduceTransparency: true), .solid)
+        XCTAssertEqual(WorkspaceGlassMaterial.resolve("blur", reduceTransparency: true), .solid)
+        XCTAssertEqual(WorkspaceGlassMaterial.resolve("clear", reduceTransparency: true), .inset)
+        XCTAssertEqual(WorkspaceGlassMaterial.resolve("blur", reduceTransparency: false), .blur)
+    }
+
+    func testWorkspaceGlassDefaultsToLightAndPreservesTintOnReuse() throws {
+        let web = AppAgentWorkspaceGlassWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
+                                               configuration: WKWebViewConfiguration())
+        web.overrideUserInterfaceStyle = .dark
+        func paint(_ tint: [UInt8]? = nil, material: String = "glass") throws -> UIVisualEffectView {
+            var item: [String: Any] = [
+                "id": 1, "material": material, "rect": [8, 24, 160, 48] as [CGFloat],
+                "radius": CGFloat(24), "buttons": [[CGFloat]]()
+            ]
+            item["tint"] = tint
+            web.updateGlass(["epoch": 1, "width": CGFloat(320), "height": CGFloat(480), "items": [item]], epoch: 1)
+            return try XCTUnwrap(web.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        }
+
+        let surface = try paint()
+        XCTAssertEqual(surface.overrideUserInterfaceStyle, .light)
+        XCTAssertEqual(web.overrideUserInterfaceStyle, .dark)
+        XCTAssertTrue(try paint([0, 0, 0, 255]) === surface)
+        let supportsTint = WorkspaceGlassMaterial.resolve("glass", reduceTransparency: UIAccessibility.isReduceTransparencyEnabled) == .regular
+        XCTAssertEqual(surface.overrideUserInterfaceStyle, supportsTint ? .unspecified : .light)
+        XCTAssertTrue(try paint() === surface)
+        XCTAssertEqual(surface.overrideUserInterfaceStyle, .light)
+
+        guard !UIAccessibility.isReduceTransparencyEnabled else { return }
+        let blur = try paint([0, 0, 255, 255], material: "blur")
+        XCTAssertTrue(blur.effect is UIBlurEffect)
+        XCTAssertNil(blur.contentView.backgroundColor)
+        XCTAssertEqual(blur.layer.borderWidth, 0)
+        XCTAssertEqual(blur.layer.shadowOpacity, 0)
+        let clear = try paint(material: "clear")
+        XCTAssertNil(clear.contentView.backgroundColor)
+        XCTAssertEqual(web.subviews.filter { $0 is UIVisualEffectView }.count, 1)
+        if supportsTint { XCTAssertNil(blur.superview) }
+    }
+
+    func testOffscreenGlassDrawsLightOrTintedFillOnlyInsideVisibleArea() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let web = AppAgentWorkspaceGlassWebView(frame: bounds, configuration: WKWebViewConfiguration())
+        func draw(_ tint: [UInt8]? = nil) -> UIImage {
+            var item: [String: Any] = [
+                "id": 1, "rect": [20, 20, 280, 320] as [CGFloat], "radius": CGFloat(10),
+                "buttons": [[CGFloat]](), "cut": CGFloat(40)
+            ]
+            item["tint"] = tint
+            web.updateGlass(["epoch": 1, "width": bounds.width, "height": bounds.height, "items": [item]], epoch: 1)
+            return UIGraphicsImageRenderer(size: bounds.size).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(bounds)
+                web.drawGlassFallback(in: bounds)
+            }
+        }
+
+        let capture = draw()
+        XCTAssertNil(web.glassDocumentImage(WKSnapshotConfiguration()), "Offscreen views must use WebKit")
+        XCTAssertGreaterThan(try sampleColor(capture)[0], 220)
+        XCTAssertLessThan(try sampleColor(capture, at: CGPoint(x: 160, y: 320))[0], 10)
+        let tinted = try sampleColor(draw([0, 0, 255, 255]))
+        if WorkspaceGlassMaterial.resolve("glass", reduceTransparency: UIAccessibility.isReduceTransparencyEnabled) == .regular {
+            XCTAssertLessThan(tinted[0], 10)
+            XCTAssertGreaterThan(tinted[2], 240)
+        } else {
+            XCTAssertGreaterThan(tinted[0], 220)
+        }
     }
 
     func testInactiveH5KeepsDocumentAcrossDisabledHostRefresh() async throws {

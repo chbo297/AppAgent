@@ -25,20 +25,28 @@ public struct WebInspectTool: ToolProtocol {
     public let parameters = Tool.Schema(
         properties: [
             "op": .string(description: "Operation; see the usage guide for what each one needs.",
-                          enumValues: ["targets", "dom_summary", "dom_query", "why_hidden", "probe",
+                          enumValues: ["targets", "dom_summary", "read", "dom_query", "why_hidden", "probe",
                                        "highlight", "clear_highlight", "page_source", "eval",
                                        "console_start", "console_read", "console_stop"]),
             "scope": HostInspectionScope.parameter,
             "webviewId": .string(description: "Container id from 'targets'. Omit to use the largest visible container."),
             "selector": .string(description: "CSS selector for dom_query / why_hidden / highlight, searched inside 'path' when both are given."),
             "path": .string(description: "Element child indexes from document.body, e.g. \"0/2/1\". \"frame\" enters a same-origin iframe, \"shadow\" an open shadow root: \"0/frame/1/shadow/0\"."),
+            "requests": .array(description: "read: one or more projections in this container.", items: .object(properties: [
+                "selector": .string(), "path": .string(),
+                "fields": .array(description: "text, tag, path, ref, rect, html, attr.NAME or style.NAME",
+                                 items: .string(), maxItems: 16),
+                "ref": .string(description: "Optional expected node identity at this path or match."),
+                "offset": .integer(minimum: 0), "limit": .integer(minimum: 1, maximum: 50),
+                "start": .integer(description: "UTF-16 offset for one long field. For nextStart, copy ref and offset from the same result.", minimum: 0)
+            ], required: ["fields"]), maxItems: 16),
             "maxNodes": .integer(description: "dom_summary node budget (default 120).", minimum: 10, maximum: 1000),
             "x": .number(description: "probe only: x in points, web view coordinates."),
             "y": .number(description: "probe only: y in points, web view coordinates."),
             "kind": .string(description: "page_source only: 'html' (live DOM, default) or 'resources' (loaded and failed resources).",
                             enumValues: ["html", "resources"],
                             defaultValue: .string("html")),
-            "maxBytes": .integer(description: "page_source truncation budget (default 65536).", minimum: 1024, maximum: 524288),
+            "maxBytes": .integer(description: "UTF-8 budget for read (default 8192) or page_source HTML (65536).", minimum: 1024, maximum: 524288),
             "script": .string(description: "eval only: JavaScript whose result must be JSON-serializable."),
             "pageWorld": .boolean(description: "eval only: run in the page's own JS world to reach its globals (default false)."),
             "limit": .integer(description: "console_read only: max records (default 100).", minimum: 1, maximum: 1000),
@@ -54,7 +62,7 @@ public struct WebInspectTool: ToolProtocol {
     /// 原生标注是可逆的 UI 修改；任意 JS 不继承 DOM 读取或标注的权限。
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
-        case "targets", "dom_summary", "dom_query", "why_hidden", "probe", "page_source", "console_read":
+        case "targets", "dom_summary", "read", "dom_query", "why_hidden", "probe", "page_source", "console_read":
             return .safe
         case "highlight", "clear_highlight", "console_start", "console_stop":
             return .moderate
@@ -75,6 +83,14 @@ public struct WebInspectTool: ToolProtocol {
 
     /// Validate before permission checks and before default-target resolution. A present but
     /// malformed optional argument must never acquire the semantics of an omitted argument.
+    private static func isField(_ name: String?) -> Bool {
+        guard let name else {
+            return false
+        }
+        return ["text", "tag", "path", "ref", "rect", "html"].contains(name)
+            || name.range(of: #"^(attr|style)\.[a-zA-Z_:-][a-zA-Z0-9_:-]*$"#, options: .regularExpression) != nil
+    }
+
     private func validationError(_ arguments: [String: JSONValue]) -> String? {
         for key in ["op", "webviewId", "selector", "path", "kind", "script", "scope"] {
             guard let raw = arguments[key] else {
@@ -116,6 +132,33 @@ public struct WebInspectTool: ToolProtocol {
             }
         }
         switch arguments["op"]?.stringValue {
+        case "read":
+            guard let requests = arguments["requests"]?.arrayValue, (1...16).contains(requests.count) else {
+                return "read requires 1–16 requests."
+            }
+            for request in requests {
+                guard let item = request.objectValue,
+                      item.keys.allSatisfy({ ["path", "selector", "fields", "ref", "offset", "limit", "start"].contains($0) }),
+                      item["path"] != nil || item["selector"] != nil,
+                      let fields = item["fields"]?.arrayValue, (1...16).contains(fields.count),
+                      fields.allSatisfy({ Self.isField($0.stringValue) }) else {
+                    return "Each read needs a selector or path and 1–16 fields (text, tag, path, ref, rect, html, attr.NAME or style.NAME)."
+                }
+                for key in ["path", "selector", "ref"] where item[key] != nil {
+                    guard let value = item[key]?.stringValue, key == "path" || !value.isEmpty else {
+                        return "Invalid read \(key)."
+                    }
+                }
+                for key in ["offset", "limit", "start"] where item[key] != nil {
+                    guard let number = item[key]?.numberValue, let value = Int32(exactly: number),
+                          key == "limit" ? (1...50).contains(value) : value >= 0 else {
+                        return "Invalid read \(key)."
+                    }
+                }
+                if (item["start"]?.numberValue ?? 0) > 0 && (fields.count != 1 || item["ref"] == nil) {
+                    return "For more matches use offset. To resume one field use nextStart as start with that result’s ref and offset."
+                }
+            }
         case "dom_query", "why_hidden", "highlight":
             if arguments["selector"] == nil && arguments["path"] == nil {
                 return "'selector' or 'path' is required for \(arguments["op"]?.stringValue ?? "")."
@@ -161,6 +204,10 @@ public struct WebInspectTool: ToolProtocol {
         switch op {
         case "targets":
             return output(await provider.targets(context: context))
+        case "read":
+            let budget = arguments["maxBytes"]?.numberValue.flatMap(Int.init(exactly:)) ?? 8192
+            return output(await provider.read(webviewId: webviewId, requests: arguments["requests"]?.arrayValue ?? [],
+                                              maxBytes: min(524288, max(1024, budget)), context: context))
         case "dom_summary":
             let maxNodes = arguments["maxNodes"]?.numberValue.map { value in
                 Int(exactly: value) ?? 120
@@ -231,8 +278,11 @@ extension WebInspectTool {
         which container the user means; other ops default to the largest visible one.
 
         SEE WHAT IT RENDERS
-        - dom_summary (path?, maxNodes?): meaningful nodes only (text, interactive, has id, large \
-        enough); big subtrees collapse to "⊞ N nodes" with the path to expand.
+        - dom_summary (path?, maxNodes?): container and outline, including a sample of prominent \
+        repeated content when detected. Expand specific subtrees by path.
+        - read (requests): selected fields for one or more targets in one snapshot. Example \
+        [{"selector":"article","fields":["path","ref","text"]},{"path":"0/2","fields":["html"]}]. \
+        Resume with nextOffset or nextStart and ref. A stale ref requires a fresh selection.
         - dom_query (selector | path): one node: nested text preview, box model, styles, scrollWidth \
         vs clientWidth, ancestor chain and the ancestor that limits the width ("why is it not full \
         width").
@@ -257,9 +307,5 @@ extension WebInspectTool {
         console_start and only later logs are captured: start, have the user retry, then read.
         - For a JS-bridge problem, also check the host app's own bridge-message capture tool if it \
         provides one; the native side of a bridge is not visible from the page.
-
-        TYPICAL FLOW
-        - Rendering bug: targets → dom_summary → why_hidden / dom_query.
-        - Bridge bug: console_start → user retries → console_read (+ the host's bridge capture, if any).
         """
 }

@@ -573,7 +573,7 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         pageState = state
         loadFailure = nil
         scriptErrors = []
-        let handler = AppAgentWorkspaceSchemeHandler(content: next)
+        let handler = AppAgentWorkspaceSchemeHandler(content: next, remoteImages: host?.workspaceAllowsRemoteImages == true)
         let bridge = AppAgentWorkspaceBridgeHandler(owner: self)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -1033,6 +1033,10 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         for session: AISession, maxPixelWidth: CGFloat, wait: Bool = true,
         isStillPresented: @MainActor () -> Bool,
         takeWebSnapshot: WebSnapshot = { webView, configuration, finish in
+            if let image = (webView as? AppAgentWorkspaceGlassWebView)?.glassDocumentImage(configuration) {
+                finish(image)
+                return
+            }
             webView.takeSnapshot(with: configuration) { image, error in
                 finish(error == nil ? image : nil)
             }

@@ -364,19 +364,22 @@ private struct VisiblePageText {
         for inViewport in [true, false] {
             let labels = inViewport ? native : outside
             let duplicates = Set(labels)
-            func add(_ source: String, _ texts: [String]) {
-                var values: [JSONValue] = []
-                for text in texts {
+            func add(_ source: String, _ texts: [String], preferred: [Int] = []) {
+                let priority = Set(preferred)
+                var kept = IndexSet()
+                for index in preferred + texts.indices.filter({ !priority.contains($0) }) {
+                    let text = texts[index]
                     if source == "web" && duplicates.contains(text) {
                         continue
                     }
                     guard let size = try? encoder.encode(text).count, size + 1 <= remaining else {
                         partial = true
-                        break
+                        continue
                     }
                     remaining -= size + 1
-                    values.append(.string(text))
+                    kept.insert(index)
                 }
+                let values = kept.map { JSONValue.string(texts[$0]) }
                 if !values.isEmpty {
                     sections.append(.object(["source": .string(source), "inViewport": .bool(inViewport),
                                              "texts": .array(values)]))
@@ -384,7 +387,8 @@ private struct VisiblePageText {
             }
             add("native", labels)
             for page in pages {
-                add("web", inViewport ? page.texts : page.outside)
+                add("web", inViewport ? page.texts : page.outside,
+                    preferred: inViewport ? page.important : page.outsideImportant)
             }
         }
         return .json(.object(["pageKind": .string(kind), "sections": .array(sections),

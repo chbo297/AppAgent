@@ -164,6 +164,9 @@ public protocol AppAgentWorkspaceHost: AnyObject {
     /// Bundled host UI code for the Workspace main document, after the Workspace bridge is installed.
     func workspaceDocumentScripts() -> [String]
 
+    /// Opt in to direct HTTP(S) images. Does not grant script, navigation or fetch access.
+    var workspaceAllowsRemoteImages: Bool { get }
+
     /// Named runtime images for HTML img elements; the host resolves only its own published names.
     func workspacePNG(named name: String) async -> Data?
 
@@ -241,6 +244,8 @@ public extension AppAgentWorkspaceHost {
     func workspaceDocumentScripts() -> [String] {
         []
     }
+
+    var workspaceAllowsRemoteImages: Bool { false }
 
     func workspacePNG(named name: String) async -> Data? {
         nil

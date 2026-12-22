@@ -46,28 +46,24 @@ public actor SkillsManager {
             listedInRequestIndex: false
         ),
         source: .builtIn("""
-            Use the attached design directly. For a previous upload outside context, use session read_image
-            with its attachment_id. For a design link, use an available host reader to get the specified frame.
-            A link title, file cover or sign-in screen cannot establish the frame layout. If the frame is unavailable,
-            use any supplied screenshot or request the missing image once. Never request credentials in chat.
-            Identify the acceptance criteria. Inspect the existing UI only for parts you need to reuse or
-            modify. Preserve behavior outside the requested change.
-            Keep specified brand assets, labels and flow steps. Bind example people, avatars, places, counts
-            and other variable content to current app data. Use a neutral empty state when data is unavailable.
-            Plan layers and scroll boundaries first. Keep page navigation outside panels and local tabs inside.
-            Measure key edges as viewport proportions. Match the first visible rows, spacing, materials,
-            colors, type and corners. Account for safe areas, fixed bars and host overlays at each stop.
-            Only reproduce visible borders, dividers, gradients and shadows. A text-only brief guides behavior and hierarchy.
-            Use the built-ins in workspace guide=h5. Match visible interaction cues, including a bottom sheet's
-            initial position and what stays visible when collapsed. Keep controls functional and use matching
-            icons or artwork even beside text. Avoid glyph substitutes. Never use a full screenshot as the UI.
-            Compare the same viewport state against the reference, including clipped content and transparency.
-            Use rendered screenshots when available. Run workspace verify and assert the intended
-            state or content change. For a sheet, drag its body and test the summary or control retained when collapsed.
-            Fix and rerun failures. Identify native or host behavior that still needs a device check.
-            For preview requests, leave the host unchanged. For lasting changes, use the host's save and activation
-            tools if available. Verify the result on the target page and tell the user where to switch it off.
-            A saved Workspace alone does not change the host's normal page.
+            Use the attached reference. Retrieve earlier images with session read_image and attachment_id.
+            For links, read the specified frame with a host reader. If unavailable, use a supplied
+            screenshot or ask for one once. Never request credentials in chat.
+
+            Preserve specified assets, labels, flows and unrelated behavior. Bind variable content
+            to current data with neutral empty states. Follow text briefs for hierarchy and behavior.
+            Match the reference’s viewport proportions, alignment, spacing, materials and first visible
+            rows as content and screen sizes vary. Account for safe areas, bars and overlays.
+            Keep page navigation outside panels and local tabs inside. Match scroll boundaries,
+            initial panel position and collapsed content. Use workspace guide=h5 components and
+            matching artwork. Build functional controls. Never use a screenshot as the UI.
+
+            Compare rendered screenshots in the same viewport state when available.
+            Verify key interactions with steps on write/edit or workspace verify. For sheets,
+            test dragging and retained controls. Fix failures and rerun affected checks.
+            Flag unverified native behavior. Leave the host unchanged for previews.
+            For lasting changes use available host save and activation tools. Confirm actual
+            status, verify the target page when active and explain how to disable it.
             """),
         isUserSkill: false
     )

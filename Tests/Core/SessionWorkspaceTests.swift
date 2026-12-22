@@ -348,6 +348,26 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
     }
 
+    func testBatchedGuidesPreserveScopeAndOrder() async throws {
+        let session = await agent(InMemorySessionStorage()).createSession(title: "Guides")
+        let tool = AppAgentWorkspaceTool(hostTopics: ["pick": "Host details"])
+        let names: JSONValue = .array([.string("h5.host.pick"), .string("h5.button"), .string("h5.host.pick")])
+        let args: [String: JSONValue] = ["op": .string("read"), "guides": names]
+        let text = try await tool.execute(arguments: args, session: session).stringValue
+        XCTAssertEqual(text, "[h5.host.pick]\nHost details\n\n[h5.button]\n" + (tool.guides["h5.button"] ?? ""))
+        XCTAssertEqual(tool.safetyLevel(for: args), .safe)
+        for bad: [String: JSONValue] in [
+            ["guide": .string("h5")], ["path": .string("index.html")], ["op": .string("write")],
+            ["guides": .array([])], ["guides": .array([.string("h5"),.string("unknown")])],
+            ["guides": .array([.number(2)])], ["guides": .array(Array(repeating:.string("h5"), count:9))]
+        ] {
+            guard case .error = try await tool.execute(arguments: args.merging(bad) { _, v in v }, session: session) else {
+                return XCTFail("Invalid guide batch")
+            }
+        }
+        XCTAssertTrue(session.workspace.h5.files.isEmpty)
+    }
+
     func testWorkspaceGuideIndexMatchesReadableDetails() async throws {
         let session = await agent(InMemorySessionStorage()).createSession(title: "Guides")
         let tool = AppAgentWorkspaceTool()
@@ -390,6 +410,7 @@ final class SessionWorkspaceTests: XCTestCase {
         let examples = [
             ("sheet", "continuous scrolling", "data-appagent-snaps"),
             ("sheet", "data-appagent-sheet", "--aa-fade"),
+            ("button", "<button data-aa-button icon=", "--aa-shadow"),
             ("field", "<div data-aa-field>", "--aa-height"),
             ("floating", "<button data-aa-floating>", "--aa-button-size"),
             ("floating", "<div data-aa-floating>", "--aa-gap"),
@@ -420,7 +441,7 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertEqual(sections.count, 2)
         let common = try XCTUnwrap(sections.first)
         let more = try XCTUnwrap(sections.last).components(separatedBy: "\n")
-        for name in ["sheet", "floating", "field", "glass", "icon", "label"] {
+        for name in ["sheet", "button", "floating", "field", "glass", "icon", "label"] {
             XCTAssertTrue(common.contains("[h5.\(name)]"))
         }
         let entries = [
@@ -482,6 +503,7 @@ final class SessionWorkspaceTests: XCTestCase {
             .init(name: "video", summary: "Player")
         ])
         XCTAssertTrue(try XCTUnwrap(tool.guides["canvas"]).contains("data-appagent-slot=\"canvas\""))
+        XCTAssertTrue(try XCTUnwrap(tool.guides["canvas"]).contains("write(target=canvas, files="))
         XCTAssertEqual(tool.guides["video"], "Player")
         XCTAssertFalse(try XCTUnwrap(tool.guides["h5"]).contains("data-appagent-slot"))
         XCTAssertTrue(tool.description.contains("write(target=<slot>)"))

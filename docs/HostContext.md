@@ -1286,6 +1286,7 @@ await session.removeHostStateProvider()
   自己实现来源的宿主可以调 `session.hostStateReporter.post(_:)`。
 - 无参 `app_state()` 从同一来源读取摘要。宿主可用 `AppStateTool(queryProvider:)` 注册只读字段及查询参数；按需查询返回结构化结果，自动上下文仍只发送摘要。
 - UIKit 宿主需要读取当前页文字时，让查询提供者实现 `HostVisiblePageProvider` 并在参数枚举中声明 `scope=page, field=visibleContent`。返回已加载的业务页根视图、页面类型，以及复用同一页面时可核对的业务标识。SDK 校验前台会话和场景，读取前后核对身份。无需将视图强行加载到内存。
+- 网页文字接近条数或字节上限时，优先保留已标记的标题、地址、时间、选择状态及图片替代文字。图片替代文字以 `[image]` 标出。各组仍按原始相对顺序返回。时刻只作为文字线索，业务含义由宿主保证。
 - `sections` 按 `source` 和 `inViewport` 区分原生与网页文字、屏内与屏外。屏内按布局和裁剪范围估算，不判断逐像素遮挡。只读已挂载的视图和当前可见网页容器中的已加载内容，不翻页、不触发网络加载。跳过输入框、显式隐藏节点和 SDK 自身界面。已知选择状态带标记，文字本身不证明业务成功。超过预算或部分容器未就绪时可能返回 `truncated=true`。
 - **来源解析**：Session Context 持有 `defaultContext` 的 live 引用，已有会话在 Agent 释放后仍使用该来源；
   新建的 detached mask 不带动态来源，需要显式传入 Session Context。每个会话的 reporter 独立保存模型基线与事件进度。

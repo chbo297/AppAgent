@@ -131,7 +131,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         var description = """
             Edit selected content by default. Before writing, create for an unrelated task, open by turn to revisit, duplicate for an independent copy.
             Change existing inputs and selections via set_state (state for H5, shared for bound fields). Preserve existing controls. Edit files only to change authored content or capabilities.
-            For H5 read guide=h5. Reuse prior reads. Pair reads with independent lookups.
+            For H5 read guide=h5. Batch missing topics with guides and pair with independent lookups.
             """
         if !slots.isEmpty {
             description += "\nUse write(target=<slot>) for a native view alone or include files to add H5. Read guide=<slot> for layout and interaction."
@@ -157,7 +157,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             if slot.supportsDOMAnchor {
                 guide += """
 
-                The native view fills the page by default. To size and position it with CSS, use one anchor:
+                Use write(target=\(slot.name), files=…) to show H5 over this full-page view. An optional anchor only sets its frame:
                 <div data-appagent-slot="\(slot.name)" style="height:40vh"></div>
                 Keep the anchor, its ancestors (including html and body) and the slot area transparent.
                 Put backgrounds on panels only. Keep scrollable controls outside for native gestures.
@@ -205,7 +205,8 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             "bindings": .object(description: "write: slot id to list of data keys it consumes."),
             "data": .object(description: "write/set_data: business strings, null removes. Read via workspace.data and appagent:data."),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
-            "steps": .array(description: "Isolated DOM checks. Syntax in h5.verify.",
+            "guides": .array(description: "read 1–8 guide names together.", items: .string()),
+            "steps": .array(description: "Isolated DOM checks on write/edit or verify. Syntax in h5.verify.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "Read or edit. Edit defaults to index.html."),
             "offset": .integer(description: "Resume read at nextOffset.", minimum: 0),
@@ -311,6 +312,28 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 try session.prepareWorkspace(op, turn: turn, version: version, title: arguments["title"]?.stringValue)
                 return .text("Target ready. Subsequent edits apply to this workspace.")
             } catch { return .error(error.localizedDescription) }
+        }
+        if let batch = arguments["guides"] {
+            guard op == "read", arguments.count == 2, let names = batch.arrayValue, (1...8).contains(names.count) else {
+                return .error("Use read with 1–8 guides only.")
+            }
+            var seen = Set<String>()
+            var sections: [String] = []
+            var bytes = 0
+            for name in names {
+                guard let key = name.stringValue, let body = guides[key] else {
+                    return .error("Use listed guide names only.")
+                }
+                if seen.insert(key).inserted {
+                    let section = "[\(key)]\n\(body)"
+                    bytes += section.utf8.count + (sections.isEmpty ? 0 : 2)
+                    guard bytes <= 24 * 1024 else {
+                        return .error("Guides exceed 24 KiB. Read fewer topics together.")
+                    }
+                    sections.append(section)
+                }
+            }
+            return .text(sections.joined(separator: "\n\n"))
         }
         if let requested = arguments["guide"] {
             guard op == "read", arguments.count == 2, let name = requested.stringValue, let guide = guides[name] else {

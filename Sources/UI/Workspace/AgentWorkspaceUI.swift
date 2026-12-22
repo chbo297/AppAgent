@@ -138,7 +138,8 @@ public final class AgentWorkspaceUI: NSObject {
             let snapshot = session.workspace
             let scripts = page.host?.workspaceDocumentScripts() ?? []
             let report = try await AppAgentWorkspaceVerifier.run(workspace: snapshot, layout: layout,
-                                                                 steps: steps, scripts: scripts) { name in
+                                                                 steps: steps, scripts: scripts,
+                                                                 remoteImages: page.host?.workspaceAllowsRemoteImages == true) { name in
                 page.host?.workspaceCanPerformPageAction(name) == true
             }
             guard session.workspace == snapshot else {

@@ -2,6 +2,18 @@
 import Foundation
 import WebKit
 
+/// Shared by live documents, verification copies and host-owned page containers.
+public enum AppAgentWorkspacePolicy {
+    public static func contentSecurityPolicy(origin: String, remoteImages: Bool) -> String {
+        let remote = remoteImages ? " https: http:" : ""
+        return "default-src 'none'; script-src \(origin) 'unsafe-inline'; "
+            + "style-src \(origin) 'unsafe-inline'; img-src \(origin) data: \(AppAgentWorkspaceImageSchemeHandler.scheme):\(remote); "
+            + "connect-src \(origin); font-src 'none'; media-src 'none'; "
+            + "frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; "
+            + "base-uri 'none'; form-action 'none'"
+    }
+}
+
 /// 每个 document 独享一个 handler 和 origin；从不访问文件系统或网络。
 final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "app-workspace"
@@ -11,14 +23,10 @@ final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
     private var resources: [String: Data]
     private let policy: String
 
-    init(content: AppAgentWorkspaceH5Content) {
+    init(content: AppAgentWorkspaceH5Content, remoteImages: Bool = false) {
         documentURL = URL(string: "\(Self.scheme)://\(documentID)/index.html")!
         let origin = "\(Self.scheme)://\(documentID)"
-        policy = "default-src 'none'; script-src \(origin) 'unsafe-inline'; "
-            + "style-src \(origin) 'unsafe-inline'; img-src \(origin) data: \(AppAgentWorkspaceImageSchemeHandler.scheme):; "
-            + "connect-src \(origin); font-src 'none'; media-src 'none'; "
-            + "frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; "
-            + "base-uri 'none'; form-action 'none'"
+        policy = AppAgentWorkspacePolicy.contentSecurityPolicy(origin: origin, remoteImages: remoteImages)
         let background = content.hasSlot ? "transparent" : "#ffffff"
         let prefix = """
         <!doctype html><html><head><meta charset="utf-8">

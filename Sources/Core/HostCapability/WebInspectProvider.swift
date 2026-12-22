@@ -16,6 +16,12 @@
 
 import Foundation
 
+public extension WebInspectProvider {
+    func read(webviewId: String?, requests: [JSONValue], maxBytes: Int, context: HostInspectionContext) async -> String {
+        "Failed to read: this host does not support projected DOM reads."
+    }
+}
+
 public protocol WebInspectProvider: Sendable {
 
     /// 当前 scene / scope 内可发现的 web 容器清单；id 为 WKWebView 实例生命周期内稳定的 UUID。
@@ -24,6 +30,9 @@ public protocol WebInspectProvider: Sendable {
     /// 语义锚点 DOM 摘要：只列有文本 / 可交互 / 有 id / 面积够大的节点，大子树折叠成 `⊞ N nodes`。
     /// `webviewId` 为 nil 时取默认容器（可见且面积最大的那个）。
     func domSummary(webviewId: String?, path: String?, maxNodes: Int, context: HostInspectionContext) async -> String
+
+    /// 同一容器、同一次 DOM 读取，按请求顺序仅投影指定字段。
+    func read(webviewId: String?, requests: [JSONValue], maxBytes: Int, context: HostInspectionContext) async -> String
 
     /// 单节点详情：盒模型、computed 子集、scroll/client 尺寸、祖先链与约束宽度的祖先。
     /// 同时传 selector/path 时在 path 指定的根下查询；空 path 明确指向 document.body。

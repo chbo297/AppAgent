@@ -124,9 +124,22 @@ extension DefaultWebInspectProvider {
         return text
     }
 
+    // Rank explicit markup and clock text, without guessing what the time means.
+    static let salientTextJS = #"""
+    function salientText(el, text) {
+        if (!el || !text || text.length > 180) return false;
+        if (/(?:^|[^0-9])(?:[01]?[0-9]|2[0-3])[:：][0-5][0-9](?![0-9])/.test(text)) return true;
+        if (el.closest('h1,h2,h3,h4,address,time,[role="heading"],[itemprop~="name"],[itemprop~="address"],[itemprop~="streetAddress"],[itemprop~="openingHours"]')) return true;
+        return /(?:^|[-_ ])(?:title|name|addr|address|hours|openingHours|shopTime)(?:$|[-_ ])/i.test(el.getAttribute('class') || '');
+    }
+
+"""#
+
     struct VisibleText: Decodable {
         let texts: [String]
         let outside: [String]
+        let important: [Int]
+        let outsideImportant: [Int]
         let truncated: Bool
     }
 
@@ -145,12 +158,25 @@ extension DefaultWebInspectProvider {
         let script = #"""
         (() => {
           const [x,y,r,b] = \#(clip);
+          \#(Self.salientTextJS)
           const texts = [], outside = [], range = document.createRange();
+          function collect(values) {
+            const sorted = values.filter(v => v.priority).concat(values.filter(v => !v.priority))
+                .slice(0,160).sort((a,b) => a.index - b.index);
+            return [sorted.map(v => v.text), sorted.flatMap((v,i) => v.priority ? [i] : [])];
+          }
           let budget = 4000, truncated = false;
-          function add(text, visible, state) {
+          function add(text, visible, state, el) {
             const values = visible ? texts : outside;
-            if (values.length >= 160 || text.length > 768) { truncated = true; return; }
-            if (text.trim()) values.push(state + text.trim().replace(/\s+/g,' '));
+            if (text.length > 768) { truncated = true; return; }
+            text = text.trim().replace(/\s+/g,' ');
+            if (!text) return;
+            const priority = !!state || salientText(el,text);
+            if (values.length >= 160) {
+              truncated = true;
+              if (!priority || values.length >= 320) return;
+            }
+            values.push({text:state + text,priority,index:values.length});
           }
           function walk(node, left, top, right, bottom, opacity, state) {
             if (--budget < 0) { truncated = true; return; }
@@ -162,7 +188,7 @@ extension DefaultWebInspectProvider {
               if (!node.data.trim()) return;
               range.selectNodeContents(node);
               const boxes = range.getClientRects();
-              if (boxes.length) add(node.data, Array.from(boxes).some(intersects), state);
+              if (boxes.length) add(node.data, Array.from(boxes).some(intersects), state, node.parentElement);
               return;
             }
             if (node.nodeType !== Node.ELEMENT_NODE || node.isContentEditable ||
@@ -171,6 +197,9 @@ extension DefaultWebInspectProvider {
             opacity *= +css.opacity;
             if (css.display === 'none' || css.visibility !== 'visible' || opacity <= .01 ||
                 css.webkitTextSecurity && css.webkitTextSecurity !== 'none') return;
+            if (node.tagName === 'IMG' && node.alt && node.getClientRects().length) {
+              add(node.alt, intersects(node.getBoundingClientRect()), '[image] ', node);
+            }
             if (node.tagName === 'SELECT') {
               const visible = intersects(node.getBoundingClientRect());
               for (const option of node.selectedOptions) add(option.label, visible, '[selected] ');
@@ -186,11 +215,13 @@ extension DefaultWebInspectProvider {
             }
             for (const child of node.childNodes) {
               walk(child, left, top, right, bottom, opacity, state);
-              if (budget < 0 || (texts.length >= 160 && outside.length >= 160)) { truncated = true; break; }
+              if (budget < 0 || (texts.length >= 320 && outside.length >= 320)) { truncated = true; break; }
             }
           }
           if (document.body) walk(document.body, x*innerWidth, y*innerHeight, r*innerWidth, b*innerHeight, 1, '');
-          return JSON.stringify({texts,outside,truncated});
+          const [inside,important] = collect(texts);
+          const [offscreen,outsideImportant] = collect(outside);
+          return JSON.stringify({texts:inside,outside:offscreen,important,outsideImportant,truncated});
         })()
         """#
         let text = try await boundedDOMRead {

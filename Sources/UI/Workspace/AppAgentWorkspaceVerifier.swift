@@ -20,19 +20,19 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     private var skippedDuringLoad: Set<String> = []
 
     static func run(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue],
-                    scripts: [String] = [], supportsAction: ((String) -> Bool)? = nil) async throws -> JSONValue {
+                    scripts: [String] = [], remoteImages: Bool = false, supportsAction: ((String) -> Bool)? = nil) async throws -> JSONValue {
         guard workspace.h5.isShown, !(workspace.h5.files["index.html"] ?? "").isEmpty else {
             throw AppAgentWorkspaceH5Error.invalid("verify needs a visible H5 page")
         }
-        let verifier = try AppAgentWorkspaceVerifier(workspace: workspace, layout: layout, steps: steps, scripts: scripts)
+        let verifier = try AppAgentWorkspaceVerifier(workspace: workspace, layout: layout, steps: steps, scripts: scripts, remoteImages: remoteImages)
         verifier.supportsAction = supportsAction
         return try await verifier.replay()
     }
 
-    private init(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue], scripts: [String]) throws {
+    private init(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue], scripts: [String], remoteImages: Bool) throws {
         preview = workspace
         let content = try AppAgentWorkspaceH5Content(workspace: workspace, fallbackTitle: "")
-        handler = AppAgentWorkspaceSchemeHandler(content: content)
+        handler = AppAgentWorkspaceSchemeHandler(content: content, remoteImages: remoteImages)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -201,6 +201,43 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     }
 
     private static let replayScript = """
+        // Offscreen WebKit reports zero CSS safe areas. Use the captured viewport for authored
+        // CSS in this disposable document only. Keep priorities, fallback expressions and text.
+        function syncSafeAreas() {
+            if (!layout.insets) {
+                return;
+            }
+            const inset = /\\benv\\(\\s*safe-area-inset-(top|bottom|left|right)(?=\\s*[,)])/gi;
+            function update(style) {
+                if (!style?.cssText.includes("safe-area-inset-")) {
+                    return;
+                }
+                for (const key of Array.from(style)) {
+                    if (key.startsWith("--appagent-safe-") || key === "content") {
+                        continue;
+                    }
+                    const before = style.getPropertyValue(key);
+                    const after = before.replace(inset, (match, edge) =>
+                        Number.isFinite(layout.insets[edge]) ? "var(--appagent-safe-" + edge : match);
+                    if (before !== after) {
+                        style.setProperty(key, after, style.getPropertyPriority(key));
+                    }
+                }
+            }
+            function visit(rules) {
+                for (const rule of rules) {
+                    update(rule.style);
+                    if (rule.cssRules) {
+                        visit(rule.cssRules);
+                    }
+                }
+            }
+            for (const sheet of document.styleSheets) {
+                visit(sheet.cssRules);
+            }
+            document.querySelectorAll('[style*="safe-area-inset-"]').forEach(node => update(node.style));
+        }
+        syncSafeAreas();
         window.__appAgentWorkspaceLayout(layout);
         const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
         const results = [];
@@ -231,6 +268,11 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 const style = getComputedStyle(el);
                 if (style.display === "none" || (el !== node && style.contentVisibility === "hidden") || Number(style.opacity) === 0) {
                     return null;
+                }
+                // The sheet clips slot tools with clip-path, which leaves DOM bounds unchanged.
+                if (el.matches("[data-aa-floating][data-aa-clipped]")) {
+                    const cut = parseFloat(style.getPropertyValue("--aa-tool-cut")) || 0;
+                    bottom = Math.min(bottom, el.getBoundingClientRect().bottom - cut);
                 }
                 if (el === node) {
                     continue;
@@ -480,7 +522,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         function inspectControls() {
             const sheet = document.querySelector("details[data-appagent-sheet]");
-            const edge = sheet?.getBoundingClientRect().top;
+            const panel = sheet?.getBoundingClientRect();
+            const edge = panel?.top;
+            const expanded = sheet?.matches('[data-appagent-sheet-layout="viewport"][data-appagent-sheet-size="large"]');
             const groups = new Set();
             const buttons = document.querySelectorAll("button,[role=tab],nav a");
             for (const button of Array.from(buttons).slice(0,256)) {
@@ -516,13 +560,20 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                     }
                 }
                 const bounds = group.getBoundingClientRect();
-                if (!groups.has(group) && !button.closest(glassSelector + ",[data-aa-floating]") &&
+                if (!groups.has(group) && !button.closest(glassSelector + ",[data-aa-floating],[data-aa-button]") &&
                     group.querySelectorAll("button").length > 1 && group.querySelector("aa-icon,svg,img")) {
                     componentHints.add("Shared glass: <div data-aa-floating>…</div> [h5.floating]");
                 }
                 groups.add(group);
                 const x = r.left + r.width / 2;
                 const hit = document.elementFromPoint(x,r.bottom - 2);
+                // Independent controls can sit entirely behind a fully expanded sheet even
+                // without the floating component. Preserve warnings for real partial overlaps.
+                if (expanded && r.top >= edge && r.bottom <= panel.bottom &&
+                    r.left >= panel.left && r.right <= panel.right && sheet.contains(hit) &&
+                    sheet.contains(document.elementFromPoint(x,r.top + 2))) {
+                    continue;
+                }
                 const cover = hit?.closest('details[data-appagent-sheet],section,aside,[role=dialog]');
                 if (cover && !button.contains(hit) && !cover.contains(button) && visiblePoint(button)) {
                     warnings.add((button.getAttribute("aria-label") || button.id || "Button").slice(0,40) +
@@ -557,10 +608,49 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
             }
         }
+        // Equal button boxes can still center different amounts of text below their icons.
+        // Compare the outer artwork boxes, not the ink or glyph sizes inside them.
+        function inspectIconRow(peers, button, rect, style, label) {
+            const parent = button.parentElement, face = button.firstElementChild;
+            const artwork = "aa-icon,img,svg";
+            // A square artwork box can contain a single text symbol instead of an image.
+            if (!parent || !face || !(face.matches(artwork) || face.querySelector(artwork) ||
+                /^\\p{S}\\uFE0F?$/u.test(face.textContent.trim()))) {
+                return;
+            }
+            const group = getComputedStyle(parent);
+            if (!["flex","inline-flex","grid","inline-grid"].includes(group.display) ||
+                (group.display.includes("flex") && !group.flexDirection.startsWith("row"))) {
+                return;
+            }
+            const box = face.getBoundingClientRect();
+            if (box.width < 20 || Math.abs(box.width-box.height) > 2 || rect.height < box.height+12 ||
+                !visiblePoint(face)) {
+                return;
+            }
+            const icon = getComputedStyle(face);
+            if ([style,icon].some(s => s.transform !== "none" || ["absolute","fixed"].includes(s.position))) {
+                return;
+            }
+            const insets = [style.paddingTop, style.paddingBottom, style.justifyContent, style.alignItems,
+                            icon.marginTop, icon.marginBottom, icon.position, icon.top].join("|");
+            const peer = peers.get(parent);
+            peers.set(parent, {rect, box, insets, label});
+            if (!peer || insets !== peer.insets || Math.abs(rect.top-peer.rect.top) > 2 ||
+                Math.abs(rect.width-peer.rect.width) > 2 || Math.abs(rect.height-peer.rect.height) > 2 ||
+                Math.abs(box.width-peer.box.width) > 2 || Math.abs(box.height-peer.box.height) > 2) {
+                return;
+            }
+            const delta = Math.abs(box.top-peer.box.top);
+            if (delta > 3) {
+                warnings.add("Icon tops differ by "+Math.round(delta)+"px between "+peer.label+" and "+label+".");
+            }
+        }
         function inspectLayout() {
             inspectSlotBackground();
             inspectControls();
             const controls = "aa-tab,aa-label,aa-icon,button,[role=tab],[aria-current],nav a," + glassSelector;
+            const iconPeers = new Map();
             let remaining = 512;
             for (const node of document.querySelectorAll(controls)) {
                 if (warnings.size >= 6 || remaining-- <= 0) {
@@ -582,9 +672,12 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
                 const glyph = /^[\\u2300-\\u23ff\\u25a0-\\u25ff\\u2600-\\u27bf\\u2b00-\\u2bff]|[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]/;
                 if (text.length <= 24 && glyph.test(text) && !node.querySelector("svg,img,aa-icon") && !icon) {
-                    warnings.add(label+' check placeholder glyph. Use aa-icon or <aa-label icon="briefcase">Work</aa-label> with a matching symbol.');
+                    warnings.add(label+' placeholder glyph. Use aa-icon with a matching SF Symbol [h5.icon].');
                 }
                 const style = getComputedStyle(node);
+                if (node.matches("button") && text) {
+                    inspectIconRow(iconPeers, node, rect, style, label);
+                }
                 if (layout.hasSlot) {
                     inspectGlass(node, style, label);
                 }
@@ -688,6 +781,23 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 result.error = String(error).slice(0, 256);
             }
             if (!result.passed) {
+                // Preserve the failed observation in compact receipts, without repeating input values.
+                result.action = String(step.action ?? "").slice(0, 24);
+                result.selector = String(step.observe ?? step.target ?? "").slice(0, 96);
+                result.property = String(step.property ?? "").slice(0, 32);
+                if (typeof step.equals === "boolean" || typeof step.equals === "number") {
+                    result.expected = step.equals;
+                } else if (Array.isArray(step.equals) && Array.isArray(result.after)) {
+                    const actual = result.after;
+                    if (step.equals.length !== actual.length) {
+                        result.error += " Count mismatch (expected " + step.equals.length + ", observed " + actual.length + ").";
+                    } else {
+                        const index = actual.findIndex((value, i) => JSON.stringify(value) !== JSON.stringify(step.equals[i]));
+                        if (index >= 0) {
+                            result.error += " First mismatch at index " + index + " (zero-based).";
+                        }
+                    }
+                }
                 break;
             }
         }

@@ -26,6 +26,12 @@ private final class StubWebInspectProvider: WebInspectProvider, @unchecked Senda
         return nextResult
     }
 
+    func read(webviewId: String?, requests: [JSONValue], maxBytes: Int, context: HostInspectionContext) async -> String {
+        contexts.append(context)
+        calls.append("read(\(webviewId ?? "-"),\(requests.count),\(maxBytes))")
+        return nextResult
+    }
+
     func domQuery(webviewId: String?, selector: String?, path: String?, context: HostInspectionContext) async -> String {
         calls.append("dom_query(\(selector ?? "-"),\(path ?? "-"))")
         return nextResult
@@ -88,6 +94,31 @@ final class WebInspectTests: XCTestCase {
                                               "maxNodes": .number(5)],
                                    session: makeSession())
         XCTAssertEqual(provider.calls, ["dom_summary(-,-,10)"])
+    }
+
+    func testBatchReadValidatesBeforeDispatch() async throws {
+        let provider = StubWebInspectProvider()
+        let tool = WebInspectTool(provider: provider)
+        let session = makeSession()
+        let row: [String: JSONValue] = ["selector": .string("article"), "start": .number(0),
+                                        "fields": .array([.string("text"), .string("style.display"), .string("attr.id")])]
+        var args: [String: JSONValue] = ["op": .string("read"), "webviewId": .string("w1"),
+                                        "requests": .array([.object(row), .object(["path": .string(""), "fields": .array([.string("html")])])])]
+        let result = try await tool.execute(arguments: args, session: session)
+        XCTAssertNil(error(result))
+        XCTAssertEqual(tool.safetyLevel(for: args), .safe)
+        XCTAssertEqual(provider.calls, ["read(w1,2,8192)"])
+        for invalid: [String: JSONValue] in [
+            ["script": .string("1")], ["op": .string("eval")], ["limit": .number(51)], ["start": .number(1)],
+            ["fields": .array([.string("unknown")])], ["selector": .null], ["offset": .number(-1)]
+        ] {
+            args["requests"] = .array([.object(row), .object(row.merging(invalid) { _, value in value })])
+            let rejection = await tool.preflightRejection(for: args, session: session)
+            XCTAssertNotNil(rejection)
+            let output = try await tool.execute(arguments: args, session: session)
+            XCTAssertNotNil(error(output))
+        }
+        XCTAssertEqual(provider.calls.count, 1)
     }
 
     func testDomQueryRequiresSelectorOrPath() async throws {

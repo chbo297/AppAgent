@@ -21,7 +21,7 @@ extension AppAgentWorkspaceTool {
                 Summary stays when collapsed. Put attached fields, titles or filters here.
                 Full width by default. A field or glass header fades the top. Use "fade" or "rounded" (field inside).
                 data-appagent-sheet="floating" gives an inset glass panel with controls inside:
-                <summary><div data-aa-field>…</div><button data-appagent-glass>…</button></summary>
+                <summary><div data-aa-field>…</div><button data-aa-button>…</button></summary>
                 Optional --aa-sheet-inset, --aa-sheet-bottom, --aa-header-inset, --aa-header-gap,
                 border-radius, --aa-fade (length), --aa-sheet-color (fade fill).
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
@@ -33,14 +33,23 @@ extension AppAgentWorkspaceTool {
                 To match a starting height set only data-appagent-initial="40%" or "300px". This replaces
                 the 50% stop and keeps collapsed and full (top safe edge). Percent uses height after top and
                 bottom reservations. Check the actual top edge with the page bar and input present.
-                Over a native slot the non-fading panel
-                uses glass. Keep it transparent, or use data-appagent-sheet-material="plain" for custom CSS.
+                Non-fading sheets over slots use glass. Optional data-appagent-sheet-material="blur|solid|plain" (plain for custom CSS).
                 Only for custom stops set data-appagent-snaps="collapsed 50% 100%" (% of available height
                 or px). One fixes height. Initial must then match a stop (default second or only).
                 appAgent.workspace.setSheetSnap(sheet, snap)
                 selects a stop. appagent:sheetchange reports detail.snap and detail.top on commit.
                 For CSS-managed height instead use data-appagent-sheet-layout="custom", open and
                 --appagent-sheet-max-height. This opts out of viewport stops and continuous scrolling.
+                """),
+            Topic("button", "Button", """
+                <button data-aa-button icon="star">Save</button> Text or icon may stand alone.
+                """, detail: """
+                Use the same button anywhere. Add data-aa-floating for overlays (h5.floating).
+                44px circle or pill. Icons: 22px alone, 16–20px with text. Override --aa-button-size, --aa-icon-size, --aa-radius, --aa-gap.
+                Explicit aa-icon overrides icon. Empty icon="" hides a host default.
+                Automatic material. Field and group actions share one surface.
+                Override data-aa-material="glass|clear|blur|inset|outline|solid|plain". Use --aa-fill or --aa-shadow on solid buttons.
+                Images fit by default. A lone cover image fills the button with --aa-image-inset:3px (0 for full bleed).
                 """),
             Topic("floating", "Floating Buttons · Liquid Glass", """
                 <button data-aa-floating>…</button> or <div data-aa-floating>…</div> for a group. Add data-aa-above to follow a sheet. No divider by default.
@@ -51,29 +60,30 @@ extension AppAgentWorkspaceTool {
                 Use color for content, --aa-tint for glass color, data-aa-press="none" for ordinary clicks.
                 Shared glass has no divider. iOS 26 adds press feedback, older systems blur.
                 Customize shape, size or tint directly. Only data-aa-floating="plain" replaces glass.
-                The material owns fill, blur, border and shadow. Keep ordinary button actions.
+                For data-aa-button use h5.button material options.
                 """),
             Topic("field", "Search / Input Bar", """
                 <div data-aa-field>…</div> wraps an input or search button with actions.
                 """, detail: """
-                Add trailing buttons as siblings. Use alone or in summary. Glass adapts to its container.
-                Style with --aa-height (52px), --aa-radius, --aa-tint, --aa-gap or data-aa-field="plain".
+                Place input or search button and trailing actions side by side on one surface.
+                Auto: regular over content, clear on glass, inset on solid sheets.
+                Optional data-aa-material="glass|clear|blur|inset|outline|solid|plain", --aa-height, --aa-radius, --aa-gap, --aa-icon-size.
+                Standalone number inputs enforce min/max on change.
                 """),
             Topic("glass", "Glass", """
                 data-appagent-glass on a surface, data-appagent-glass="interactive" on a button group.
                 """, detail: """
-                Over native slots keep button and panel backgrounds transparent. The SDK supplies the material. Set border-radius on the surface. Keep shared glass on the
-                group alone, with ordinary button or aa-tab children and their own click handlers.
-                Inside glass, controls share its backdrop. Set --aa-fill or force data-aa-material="glass".
-                Native glass owns fill, blur and edges. For custom material omit the glass marker.
-                iOS 26 Liquid Glass supports press feedback on compact controls (short side up to 100 pt,
-                up to 8 buttons). Panels keep web gestures. Older systems use blur. Without a native slot
-                use CSS backdrop-filter. Offline captures approximate the material.
+                Set border-radius and content only. Glass and blur supply their own edges and background.
+                Mark groups once. Keep ordinary button or aa-tab actions inside.
+                iOS 26 adds press feedback (short side up to 100 pt, up to 8 buttons). Panels keep web gestures.
+                Fallbacks are blur, then solid. Offline captures approximate the material.
                 """),
-            Topic("icon", "Icon", "SF Symbol <aa-icon name=\"house\"></aa-icon>.", detail: """
+            Topic("icon", "Icon", "Use SF Symbols, even beside text. <aa-icon name=\"house\"></aa-icon>", detail: """
                 Symbols follow CSS color. Default size is 1em. Use size (number in px or CSS length)
                 or --aa-icon-size. Use src for local artwork or name="host:assetName" for an available
                 host image. Images keep their colors. Missing images set data-aa-missing.
+                Images accept fit="contain" or "cover", shape="circle", "square" or "rounded",
+                --aa-icon-radius and --aa-image-position. Host avatars default to circle and cover in buttons.
                 """),
             Topic("label", "Icon + Text", "<aa-label icon=\"house\">…</aa-label>", detail: """
                 Use alone or inside a button. Inline by default. Add vertical to stack. Use --aa-gap and --aa-icon-size or supply
@@ -83,7 +93,8 @@ extension AppAgentWorkspaceTool {
         let moreComponents = [
             Topic("tabbar", "Tab Bar", detail: """
                 <aa-tabbar><aa-tab icon="house" selected>…</aa-tab><aa-tab>…</aa-tab></aa-tabbar>
-                Directly in body: floating page bar outside sheets. Nested: inline tabs.
+                Put page tabs directly in body, outside sheets. Nested tabs are inline.
+                For a custom fixed bottom bar, mark the direct body child data-aa-dock to reserve space.
                 Override with variant="full" (edge-to-edge), "floating" or "inline".
                 Direct aa-tab children share the row equally. Mark one selected. Use disabled to exclude a tab.
                 Selection is automatic. Update content on change using event.detail.tab.
@@ -128,8 +139,9 @@ extension AppAgentWorkspaceTool {
                   Allow scrolling without a slot. Leave transparent, non-scrolling space for slot gestures.
                   Check live.touch.passesToSlot before claiming drag support.
                 """, detail: """
-                Use fluid widths (center long text up to about 640px). With no reference use system type
-                and one accent. Allow wrapping and usable touch targets. Standalone number inputs enforce min/max on change.
+                For short text rows, data-aa-text-stack caps each child at two lines and skips empty rows.
+                data-aa-lines="1|2|3" sets a text block's line limit. Keep full text accessible via details.
+                Use fluid widths, wrapping and usable touch targets. Without a reference, prefer system type and restrained colors.
                 Page bars lift the input automatically. Override on body with data-aa-input-lift (px above safe area).
                 Use CSS env(safe-area-inset-*) or appAgent.workspace.layout.insets. layout is null until the
                 first native update. Listen for appagent:layout. layout.overlays gives kind and rect in viewport
@@ -173,17 +185,16 @@ extension AppAgentWorkspaceTool {
                 to bypass native confirmation of data changes.
                 """),
             Topic("verify", "Checks", """
-                Test key outcomes with steps on write/edit or verify. DOM checks are isolated. Confirm native effects with receipts.
+                Include known checks as steps on write/edit. Use verify for additional checks. DOM checks are isolated. Confirm native effects with receipts.
                 """, detail: """
-                Use visible H5. Each step needs an action, unique CSS target and an expected result.
-                Example step: action=tap, target="#more", observe="#panel", property=visible, equals=true.
-                Actions: tap, dragUp, dragDown, scroll (bring target into view), input (commit string value),
-                type (before commit), assert. Scroll offscreen targets into view first.
-                Observe target or set observe to another selector. property is text, value, valid, checked,
-                open, visible, height, top, aria-current, aria-selected or aria-expanded. Set equals to the final
-                value (array in DOM order for multiple matches) or change to increase, decrease or different.
-                Use assert with equals for unchanged conditions. Exercise the final action, not just its menu.
-                requiresDevice needs a native receipt. Fix failed DOM steps. Checks never roll back content.
+                Use visible H5. Scroll offscreen targets into view first.
+                Actions need one target: tap, dragUp, dragDown, scroll, input (commit) or type (before commit).
+                Observe the target or set observe to another selector. Use property text, value, valid, checked,
+                open, visible, height, top, aria-current, aria-selected or aria-expanded.
+                Expect equals (array in DOM order for multiple matches) or change (increase, decrease, different).
+                Use assert with equals for static checks. Test the intended effect.
+                Example: action=tap, target="#more", observe="#panel", property=visible, equals=true.
+                requiresDevice needs a native receipt. Checks never roll back content.
                 """),
             Topic("demo", "Demos", "Only use samples for requested demos. Label each 示例 and keep sample actions local.", detail: """
                 Keep samples out of real recommendations. Keep general App actions and local interactions
@@ -195,15 +206,16 @@ extension AppAgentWorkspaceTool {
             ($0.key, $0.detail)
         })
         guides["h5"] = """
-            For design references or requirements documents load design-to-page.
-            Read only needed topics with workspace read guide=<bracketed key>.
+            For designs or requirements load design-to-page directly.
+            Read missing details together with guides=[…] using bracketed keys.
 
             PAGE
-            Use responsive layouts, clear hierarchy, native controls and legible colors suited to the task.
+            Use responsive layouts, clear hierarchy, native controls and legible colors.
+            Align repeated elements. Anchor icon rows independently of label height.
             \(topics.map(\.summary).joined(separator: "\n"))
 
             COMPONENTS
-            Reuse matching components before hand-building controls. Floating controls, fields and floating tabs use glass by default.
+            Use matching components. Glass and button styles are automatic.
             \(components.map(\.summary).joined(separator: "\n"))
 
             MORE COMPONENTS

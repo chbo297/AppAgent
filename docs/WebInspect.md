@@ -32,9 +32,11 @@
 - `targets`：列当前 scene/scope 内可发现的 WKWebView（UUID、url、title、frame、是否可见、宿主 VC 类名）。
   未传 `webviewId` 时仅选择可见且面积最大的容器，没有可见页面即失败，不回退隐藏页；
   显式 UUID 可只读检查同一前台 scene 内的隐藏页面，不能跨 scope/scene 寻址。
-- `dom_summary`：语义锚点树。只列「有直接文本 / 可交互 / 有 id / 面积够大」的节点，大子树折叠成
-  `⊞ N nodes` 并给出可二次调用的 path。行格式
-  `<path> <tag>#<id>.<cls> rect=x,y,w,h [flags] "text…"`。
+- `dom_summary`：容器、宿主、视口及指定子树的概览。默认用有界扫描识别占据较大可见面积的同类兄弟节点，优先返回一项的图文、链接、角色、节点引用和另一项的文本片段，再给出简短树形目录。路径从文档 body 起算，可按 path 继续下钻。样本不代表全部数据，几何和角色也不能证明点击行为。无明显重复结构时使用原树形摘要。maxNodes 仅控制输出上限。
+- `read` 在一个已授权容器内一次执行 1–16 项只读请求。可跳过摘要直接读取。例 `{"op":"read","requests":[{"selector":"article","fields":["path","ref","text"],"limit":3},{"path":"0","fields":["html"]}]}`。按顺序返回各项 total、rows 和局部错误。相同路径和选择器在本批内共用匹配结果，不跨调用缓存。
+  - 每项指定 selector 或 path，可组合。fields 支持 text、tag、path、ref、rect、html、attr.NAME 和 style.NAME。只读取指定字段。明确请求属性或源码可能包含敏感内容。
+  - 每项默认 10 条，最多 50 条。nextOffset 接 offset，nextRequest 表示尚未执行的请求下标。ref 与路径或选择器共同使用，验证单个命中对象身份。节点替换或导航后重新定位。
+  - 长字段单独读取。续读时沿用定位条件与字段，传返回的 offset、ref 和 start=nextStart，内容变化会报告 stale content。整页可用 path=html 配合 fields=["html"]。默认预算 8192 UTF-8 字节，含 JSON 包装。
 - `dom_query`：按 `path` 或 `selector` 定位，返回 attributes、坐标空间说明、盒模型（content/padding/border/margin）、computed 子集、
   `scrollWidth/clientWidth`、祖先链宽度与首个**约束宽度的祖先**——「没铺满」的答案在这里。
 - `why_hidden`：一次判完 display / visibility / opacity / 零尺寸 / 祖先裁切 / 视口外 /
@@ -78,8 +80,9 @@
 - **绝不调 `removeAllUserScripts`**：宿主往同一个 `WKUserContentController` 注过自己的脚本（静音、浮层等），
   清掉会破坏宿主行为。只用 `removeScriptMessageHandler(forName:)`。反之宿主清脚本后，
   允许重新 `console_start` 补装。
-- **输出预算**：`dom_summary` 目标 ≤3KB（默认 `maxNodes=120`），超出提示按 path 钻取；
-  `page_source` 默认截断 64KB。
+- 摘要在长卡片中优先保留主图及替代文字、标题、地址和时间标记。识别依据包括标准语义元素、结构化属性、常见类名和明确时刻。线索只影响裁剪顺序，不推断业务含义。
+- **输出预算**　`dom_summary` 默认 `maxNodes=120`，实际字节数随路径、标签和文字长度变化。需要细节时按 path 钻取。
+  `page_source` 的 HTML 默认限制 65536 UTF-8 字节。
 - **op 级安全**：只读 op 为 `.safe`；标注/清除、console 开关为 `.moderate`；
   `eval`、未知/缺失 op 为 `.sensitive`（见 §6）。
 

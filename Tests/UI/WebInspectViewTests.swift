@@ -412,6 +412,183 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertFalse(detail.contains("documentURL="))
     }
 
+    func testWorkspaceTextRowsPreserveFollowingFields() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        let css = String(decoding: try JSONEncoder().encode(AppAgentWorkspaceControls.styleSheet), as: UTF8.self)
+        try await js("""
+            const style = document.createElement('style');
+            style.textContent = \(css);
+            document.head.append(style);
+            document.body.innerHTML = '<section data-aa-text-stack style="font:22px/28px sans-serif;width:154px">' +
+                '<span data-aa-lines="1">Heading</span><span>' + '长文本'.repeat(60) +
+                '</span><span></span><span data-aa-lines="1">09:00–18:00</span></section>';
+            """, in: p.web)
+        let valid = try await p.web.evaluateJavaScript("""
+            (() => {
+                const box = document.querySelector('section'), [title, long, blank, end] = box.children;
+                if (long.offsetHeight !== 56 || blank.offsetHeight || end.offsetHeight !== 28) return false;
+                box.style.height = '92px';
+                if (end.offsetHeight !== 28 || long.offsetHeight !== 28 || box.scrollHeight > 92) return false;
+                long.textContent = '';
+                if (end.offsetTop - title.offsetTop !== 32) return false;
+                box.style.height = '32px';
+                box.scrollTop = 50;
+                return box.scrollTop > 0 && end.offsetHeight === 28;
+            })()
+            """)
+        XCTAssertEqual(valid as? Bool, true)
+    }
+
+    func testRemoteImageOptInIsLimitedToImages() {
+        let local = AppAgentWorkspacePolicy.contentSecurityPolicy(origin: "app://page", remoteImages: false)
+        let enabled = AppAgentWorkspacePolicy.contentSecurityPolicy(origin: "app://page", remoteImages: true)
+        XCTAssertFalse(local.contains("https:"))
+        XCTAssertTrue(enabled.contains("https:") && enabled.contains("http:"))
+        XCTAssertEqual(enabled.split(separator: ";").filter { !$0.contains("img-src") },
+                       local.split(separator: ";").filter { !$0.contains("img-src") })
+    }
+
+    func testProjectedBatchPaginationAndStaleNode() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        try await js("document.body.innerHTML = '<b id=first>甲</b><b>乙</b><p>' + '文🌍'.repeat(700) + '</p>'", in: p.web)
+        func read(_ requests: [[String: JSONValue]]) async throws -> [JSONValue] {
+            let result = await p.provider.read(webviewId: p.id, requests: requests.map(JSONValue.object),
+                                               maxBytes: 1024, context: p.context)
+            XCTAssertLessThanOrEqual(result.utf8.count, 1024)
+            let value = try JSONDecoder().decode(JSONValue.self, from: Data(result.utf8))
+            return try XCTUnwrap(value["results"]?.arrayValue)
+        }
+        let batch = try await read([
+            ["selector": .string("b"), "limit": .number(1), "fields": .array([.string("text"), .string("ref")])],
+            ["selector": .string("["), "fields": .array([.string("text")])],
+            ["path": .string("0"), "fields": .array([.string("attr.id")])]
+        ])
+        XCTAssertEqual(batch.count, 3)
+        guard batch.count == 3 else { return }
+        let first = try XCTUnwrap(batch[0]["rows"]?.arrayValue?.first)
+        XCTAssertEqual(first["text"], .string("甲"))
+        XCTAssertNil(first["html"])
+        XCTAssertEqual(batch[0]["nextOffset"], .number(1))
+        XCTAssertNotNil(batch[1]["error"])
+        XCTAssertEqual(batch[2]["rows"]?.arrayValue?.first, .object(["attr.id": .string("first")]))
+        let guarded: [String: JSONValue] = ["path": .string("0"), "fields": .array([.string("text")]), "ref": try XCTUnwrap(first["ref"])]
+        let same = try await read([guarded])
+        XCTAssertNil(same.first?["error"])
+        try await js("document.querySelector('b').outerHTML = '<b>丙</b>'", in: p.web)
+        let stale = try await read([guarded])
+        XCTAssertEqual(stale.first?["error"], .string("stale ref"))
+        var request: [String: JSONValue] = ["selector": .string("p"), "fields": .array([.string("html")])]
+        var html = ""
+        for _ in 0..<12 {
+            let rows = try await read([request])
+            let part = try XCTUnwrap(rows.first)
+            html += try XCTUnwrap(part["rows"]?.arrayValue?.first?["html"]?.stringValue)
+            guard let next = part["nextStart"] else { break }
+            request["start"] = next
+            request["ref"] = part["ref"]
+        }
+        XCTAssertEqual(html, "<p>" + String(repeating: "文🌍", count: 700) + "</p>")
+        try await js("document.querySelector('p').textContent = 'changed'", in: p.web)
+        let changed = try await read([request])
+        XCTAssertEqual(changed.first?["error"], .string("stale content"))
+        try await js("document.querySelector('p').textContent = '文🌍'.repeat(700)", in: p.web)
+        let source = await p.provider.pageSource(webviewId: p.id, kind: "html", maxBytes: 1024, context: p.context)
+        XCTAssertLessThanOrEqual(source.utf8.count, 1024)
+        XCTAssertTrue(source.contains("truncated") && !source.contains("�"))
+    }
+
+    func testSummaryFindsRepeatedContentBeyondHeaderAndKeepsPathsLocal() async throws {
+        let page = try await page()
+        defer {
+            page.close()
+        }
+        try await js("""
+            document.body.innerHTML = '<header>' + '<span>•</span>'.repeat(45) + '</header>' +
+                '<main>' + Array.from({length:8}, (_, i) =>
+                '<article class="card"><a href="/book"><img width="54" height="50"><b>Volume ' + i +
+                '</b></a><small hidden>Invisible</small><button>Read</button></article>').join('') + '</main>';
+            """, in: page.web)
+        let summary = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 24, context: page.context)
+        for field in ["repeat", "article.card", "Volume 0", "img", "a link", "button", "1/0/0/1"] {
+            XCTAssertTrue(summary.contains(field), summary)
+        }
+        XCTAssertFalse(summary.contains("Invisible"))
+        let large = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 250, context: page.context)
+        XCTAssertTrue(large.contains("repeat sample") && large.contains("Volume 0"), large)
+        let scoped = await page.provider.domSummary(webviewId: page.id, path: "0", maxNodes: 24, context: page.context)
+        XCTAssertFalse(scoped.contains("Volume"), scoped)
+        let detail = await page.provider.domQuery(webviewId: page.id, selector: nil, path: "1/0/0/1", context: page.context)
+        XCTAssertTrue(detail.contains("Volume 0"), detail)
+    }
+
+    func testSummaryAndLoadedTextRetainSmallStructuredFieldsInLongCards() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        try await js("""
+            document.body.innerHTML = '<main>' + ('<article style="height:180px">' +
+                '<span style="font-size:8px">x</span>'.repeat(55) +
+                '<h3>Gallery</h3><img width="36" height="36" alt="Facade">' +
+                '<address style="font-size:9px">8 Main St</address><small>16:00</small></article>').repeat(3) +
+                '</main><div>' + '<div>Comment</div>'.repeat(200) +
+                '<address>West entrance</address><div>09:30–18:00</div><time hidden>03:00</time></div>';
+            """, in: p.web)
+        let summary = await p.provider.domSummary(webviewId: p.id, path: nil, maxNodes: 20, context: p.context)
+        let result = try await HostVisiblePage(root: p.window, kind: "list").read(context: p.context, web: p.provider)
+        for key in ["Gallery", "Facade", "8 Main St", "16:00"] {
+            XCTAssertTrue(summary.contains(key), summary)
+            XCTAssertTrue(result.stringValue.contains(key))
+        }
+        XCTAssertTrue(result.stringValue.contains("West entrance"))
+        XCTAssertTrue(result.stringValue.contains("09:30–18:00"))
+        XCTAssertFalse(result.stringValue.contains("03:00"))
+    }
+
+    func testSummaryHandlesDecorativeImagesAndDoesNotInferClicks() async throws {
+        let page = try await page()
+        defer {
+            page.close()
+        }
+        try await js("""
+            document.body.innerHTML = '<section>' +
+                '<div class="tile" style="height:85px;background-image:linear-gradient(red,blue)"><strong>Report</strong></div>'.repeat(3) +
+                '</section><section hidden>' + '<div class="tile">Hidden</div>'.repeat(15) + '</section>';
+            """, in: page.web)
+        let summary = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 30, context: page.context)
+        XCTAssertTrue(summary.contains("repeat"), summary)
+        XCTAssertTrue(summary.contains("background"), summary)
+        XCTAssertFalse(summary.contains("Hidden"), summary)
+        XCTAssertFalse(summary.contains(" link"), summary)
+    }
+
+    func testSummaryPrefersLargerVisibleRowsAndHonorsScope() async throws {
+        let page = try await page()
+        defer {
+            page.close()
+        }
+        try await js("""
+            document.body.innerHTML =
+                '<nav style="display:flex">' +
+                '<button class="option" style="width:84px;height:44px"><b>Choice</b></button>'.repeat(3) +
+                '</nav><section>' + '<article style="height:100px"><a href="/read">Story</a></article>'.repeat(20) +
+                '</section><aside style="display:none">' + '<div><b>Unseen</b></div>'.repeat(100) + '</aside>';
+            """, in: page.web)
+        let summary = await page.provider.domSummary(webviewId: page.id, path: nil, maxNodes: 180, context: page.context)
+        let sample = summary.components(separatedBy: "outline (expand by path)").first ?? ""
+        XCTAssertTrue(sample.contains("article") && sample.contains("Story"), summary)
+        XCTAssertFalse(sample.contains("Unseen") || sample.contains("Choice"), summary)
+        let local = await page.provider.domSummary(webviewId: page.id, path: "0", maxNodes: 10, context: page.context)
+        XCTAssertFalse(local.contains("Story"), local)
+        XCTAssertTrue(local.contains("Choice"), local)
+    }
+
     func testDOMQueryReadsNestedTextInOrder() async throws {
         let page = try await page()
         defer {

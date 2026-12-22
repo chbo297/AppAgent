@@ -1,24 +1,32 @@
 /// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
-    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-aa-fading])"#
+    static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-appagent-sheet-material="solid"],[data-aa-fading])"#
     static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
-    static let field = #"[data-aa-field]:not([data-aa-field="plain"])"#
-
-    // Use one backdrop for a glass group. Inset controls stay in the DOM for editing and dragging.
-    private static let controls = #"[data-appagent-glass],[data-aa-floating]:not([data-aa-floating="plain"]),"# + field
-    private static let inside = ":is(" + sheetSelector + #",[data-appagent-glass]) *:not([data-aa-material="glass"])"#
-    static let inset = ":is(" + controls + "):is(" + inside + ")"
-    static let selector = ":is(" + controls + "):not(" + inside + ")," + sheetSelector + "," + floatingTabs
+    private static let native = #":not([data-aa-material="plain"],[data-aa-material="solid"],[data-aa-material="inset"],[data-aa-material="outline"])"#
+    static let field = #"[data-aa-field]:not([data-aa-field="plain"])"# + native
+    static let button = #"button[data-aa-button]:not([data-aa-floating="plain"])"# + native
+    static let groups = #"[data-appagent-glass]:not([data-aa-button]),[data-aa-floating]:not([data-aa-floating="plain"],[data-aa-button])"#
+    static let selector = [groups, field, sheetSelector, floatingTabs].joined(separator: ",")
 
     static let script = #"""
         const glassLayout = (() => {
             const selector = '\#(selector)';
+            const buttonSelector = '\#(button)';
+            const field = '\#(field)';
+            const panels = '\#(sheetSelector),[data-appagent-glass]:not(button,[data-appagent-glass="interactive"])';
+            const groups = '[data-aa-floating],[data-aa-field],[data-appagent-glass="interactive"]';
             const tabs = '\#(floatingTabs)';
             const standalone = tabs + ',\#(field)';
             const ids = new WeakMap();
             let nextID = 0, frame = 0, last = "", targets = new Map();
             const watched = new Set();
             const sizes = new ResizeObserver(schedule);
+            // Refresh UIKit even when changing accessibility settings leaves every frame unchanged.
+            const transparency = matchMedia("(prefers-reduced-transparency: reduce)");
+            transparency.addEventListener("change", () => {
+                last = "refresh";
+                schedule();
+            });
 
             function schedule() {
                 if (layout?.active && !frame && (layout.hasSlot || last || document.querySelector(standalone))) {
@@ -117,36 +125,72 @@ enum AppAgentWorkspaceGlassBridge {
                 }
             }
 
+            // A native layer sits below WebKit. Use the CSS material when a painted or
+            // clipping ancestor would obscure it or let it spill outside a scrolling row.
+            function canExpose(node, rect) {
+                for (let p = node.parentElement; p; p = p.parentElement) {
+                    if (p.matches(groups) && !node.dataset.aaMaterial) {
+                        return false;
+                    }
+                    const style = getComputedStyle(p);
+                    // A fading header is intentionally transparent at the field.
+                    if ((style.backgroundImage !== "none" && !p.matches("details[data-aa-fading]")) ||
+                        style.backgroundColor.startsWith("rgb(") ||
+                        style.visibility !== "visible" || Number(style.opacity) === 0) {
+                        return false;
+                    }
+                    if (style.overflow !== "visible" && p !== document.body && p !== document.documentElement) {
+                        const r = p.getBoundingClientRect();
+                        if (rect.left < r.left || rect.right > r.right || rect.top < r.top || rect.bottom > r.bottom) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
             function measure() {
                 frame = 0;
-                if (!layout?.active || (!watched.size && !last && !document.querySelector(selector))) {
+                if (!layout?.active || (!watched.size && !last && !document.querySelector(selector + "," + buttonSelector))) {
                     return;
                 }
                 const items = [];
                 targets = new Map();
                 const visible = !touchViewportShifted();
-                const nodes = visible ? document.querySelectorAll(layout.hasSlot ? selector : standalone) : [];
-                const current = new Set(Array.from(nodes).slice(0, 8));
-                for (const node of watched) {
-                    if (!current.has(node)) {
-                        sizes.unobserve(node);
-                        watched.delete(node);
+                // Reserve native surfaces for existing panels, fields and groups first.
+                // Buttons that do not get a surface keep their CSS fallback.
+                const nodes = visible ? Array.from(document.querySelectorAll(layout.hasSlot ? selector : standalone)) : [];
+                if (visible && layout.hasSlot) {
+                    for (const button of document.querySelectorAll(buttonSelector)) {
+                        nodes.push(button);
                     }
                 }
-                for (const node of current) {
-                    if (!watched.has(node)) {
-                        sizes.observe(node);
-                        watched.add(node);
+                const current = new Set();
+                for (const node of nodes) {
+                    if (items.length === 8) {
+                        break;
+                    }
+                    const rect = node.getBoundingClientRect();
+                    const {left:x, top:y, width:w, height:h} = rect;
+                    if (w <= 0 || h <= 0 || x >= innerWidth || y >= innerHeight || x + w <= 0 || y + h <= 0) {
+                        continue;
                     }
                     const style = getComputedStyle(node);
-                    const [x, y, w, h] = box(node);
+                    const isButton = node.matches(buttonSelector);
+                    const isField = node.matches(field);
+                    const control = isButton || isField || node.matches("button[data-appagent-glass]");
                     if (style.visibility !== "visible" || Number(style.opacity) === 0 ||
-                        w <= 0 || h <= 0 || x >= innerWidth || y >= innerHeight || x + w <= 0 || y + h <= 0) {
+                        (control && !canExpose(node, rect))) {
                         continue;
                     }
                     const cut = node.hasAttribute("data-aa-clipped") ? parseFloat(style.getPropertyValue("--aa-tool-cut")) || 0 : 0;
                     if (cut >= h) {
                         continue;
+                    }
+                    current.add(node);
+                    if (!watched.has(node)) {
+                        sizes.observe(node);
+                        node.setAttribute(isButton ? "data-aa-native-button" : "data-aa-native-surface", "");
                     }
                     const buttons = [];
                     const interactive = node.matches("button,aa-tab,[data-aa-floating]") || node.matches(tabs)
@@ -156,7 +200,7 @@ enum AppAgentWorkspaceGlassBridge {
                         for (const button of candidates) {
                             const [bx, by, bw, bh] = box(button);
                             if (button.dataset.aaPress !== "none" && bw > 0 && bh > 0 && buttonAt(bx + bw / 2, by + bh / 2) === button &&
-                                button.closest(selector) === node) {
+                                (isButton || button.closest(selector) === node)) {
                                 targets.set(id(button), button);
                                 buttons.push([id(button), bx, by, bw, bh]);
                                 if (buttons.length === 8) {
@@ -170,9 +214,24 @@ enum AppAgentWorkspaceGlassBridge {
                     const topOnly = radius > 0 && style.borderBottomLeftRadius === "0px" && style.borderBottomRightRadius === "0px";
                     const level = node.matches('body > aa-tabbar,[data-aa-layer="page"]') ? 2 :
                         node.closest("details[data-appagent-sheet]") ? 1 : 0;
+                    const requested = node.dataset.appagentSheetMaterial || node.dataset.aaMaterial;
+                    const material = requested || (control && node.parentElement?.closest(panels) ? "clear" : "glass");
                     items.push({
-                        id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, cut, level, tint: tint(node,style)
+                        id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, cut, level,
+                        material, tint: material === "blur" ? null : tint(node,style),
+                        opacity: node.style.getPropertyValue("--aa-tool-opacity") ? Number(style.opacity) : undefined
                     });
+                }
+                for (const node of watched) {
+                    if (!current.has(node)) {
+                        sizes.unobserve(node);
+                        node.removeAttribute("data-aa-native-button");
+                        node.removeAttribute("data-aa-native-surface");
+                        watched.delete(node);
+                    }
+                }
+                for (const node of current) {
+                    watched.add(node);
                 }
                 exposePageGlass(items);
                 const payload = {
@@ -201,6 +260,10 @@ enum AppAgentWorkspaceGlassBridge {
 
             function clear() {
                 sizes.disconnect();
+                for (const node of watched) {
+                    node.removeAttribute("data-aa-native-button");
+                    node.removeAttribute("data-aa-native-surface");
+                }
                 watched.clear();
                 cancelAnimationFrame(frame);
                 frame = 0;
@@ -275,6 +338,7 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         }
         glassEpoch = epoch
         cssScale = bounds.width / width
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         var previous = surfaces
         surfaces.removeAll(keepingCapacity: true)
         for item in items {
@@ -285,7 +349,16 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
                 continue
             }
             let interactive = !buttons.isEmpty && min(rect.width, rect.height) <= 100
-            let surface = previous.removeValue(forKey: key) ?? GlassSurface()
+            let material = WorkspaceGlassMaterial.resolve(item["material"] as? String,
+                                                          reduceTransparency: reduceTransparency)
+            // Never carry clipping, tint or a solid fallback across material changes.
+            let surface: GlassSurface
+            if let existing = previous[key], existing.material == material {
+                surface = existing
+                previous[key] = nil
+            } else {
+                surface = GlassSurface(material: material)
+            }
             // Keep UIKit backdrops in the same back-to-front order as the document.
             if subviews.indices.contains(surfaces.count) == false || subviews[surfaces.count] !== surface {
                 insertSubview(surface, at: surfaces.count)
@@ -300,7 +373,9 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
             surface.configure(rect, radius: radius * cssScale, topOnly: item["topOnly"] as? Bool == true,
                               interactive: interactive, tint: tint)
             let cut = item["cut"] as? CGFloat ?? 0
-            surface.clipBottom(cut.isFinite ? cut * cssScale : 0)
+            let opacity = item["opacity"] as? CGFloat ?? 1
+            surface.applyMask(cut: cut.isFinite ? max(0, cut * cssScale) : 0,
+                              opacity: opacity.isFinite ? min(1, max(0, opacity)) : 1)
             var active = Set<Int>()
             if surface.acceptsPresses {
                 for row in buttons {
@@ -371,11 +446,34 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         ], in: nil, in: .page, completionHandler: nil)
     }
 
+    /// WKWebView.takeSnapshot also captures our native subviews against an empty backdrop.
+    /// Render just the document so its transparent pixels expose the separately drawn material.
+    func glassDocumentImage(_ configuration: WKSnapshotConfiguration) -> UIImage? {
+        guard !surfaces.isEmpty, let window, bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+        let format = UIGraphicsImageRendererFormat()
+        let ratio = (configuration.snapshotWidth.map { CGFloat(truncating: $0) } ?? bounds.width) / bounds.width
+        format.scale = window.screen.scale * ratio
+        var complete = false
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+            complete = scrollView.drawHierarchy(in: scrollView.frame, afterScreenUpdates: configuration.afterScreenUpdates)
+        }
+        return complete ? image : nil
+    }
+
     /// Offscreen WebKit snapshots have no UIKit backdrop to sample.
     func drawGlassFallback(in frame: CGRect) {
-        for surface in surfaces.values {
+        for case let surface as GlassSurface in subviews {
             let rect = surface.frame.offsetBy(dx: frame.minX, dy: frame.minY)
-            UIColor.secondarySystemBackground.withAlphaComponent(0.85).setFill()
+            guard let context = UIGraphicsGetCurrentContext() else { return }
+            context.saveGState()
+            defer { context.restoreGState() }
+            if let mask = surface.mask {
+                context.clip(to: mask.frame.offsetBy(dx: rect.minX, dy: rect.minY))
+                context.setAlpha(mask.alpha)
+            }
+            surface.captureFill.setFill()
             let corners: UIRectCorner = surface.topOnly ? [.topLeft, .topRight] : .allCorners
             UIBezierPath(roundedRect: rect, byRoundingCorners: corners,
                          cornerRadii: CGSize(width: surface.radius, height: surface.radius)).fill()
@@ -383,50 +481,94 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
     }
 }
 
+enum WorkspaceGlassMaterial {
+    case regular, clear, blur, solid, inset
+
+    static func resolve(_ requested: String?, reduceTransparency: Bool) -> Self {
+        if reduceTransparency { return requested == "clear" ? .inset : .solid }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            switch requested {
+            case "clear": return .clear
+            case "blur": return .blur
+            default: return .regular
+            }
+        }
+        #endif
+        return .blur
+    }
+}
+
 private final class GlassSurface: UIVisualEffectView {
+    let material: WorkspaceGlassMaterial
     var controls: [Int: UIControl] = [:]
     private(set) var acceptsPresses = false
     private(set) var radius: CGFloat = 0
     private(set) var topOnly = false
 
+    init(material: WorkspaceGlassMaterial) {
+        self.material = material
+        super.init(effect: material == .blur ? UIBlurEffect(style: .systemMaterial) : nil)
+        accessibilityElementsHidden = true
+        overrideUserInterfaceStyle = .light
+        switch material {
+        case .solid, .inset:
+            contentView.backgroundColor = material == .solid ? .systemBackground : .secondarySystemBackground
+            clipsToBounds = true
+        case .blur:
+            clipsToBounds = true
+        case .regular, .clear:
+            break
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
     private var materialTint: UIColor?
 
-    func clipBottom(_ height: CGFloat) {
-        guard height > 0 else {
+    var captureFill: UIColor {
+        materialTint ?? contentView.backgroundColor ?? UIColor.white.withAlphaComponent(0.90)
+    }
+
+    // Keep the effect view itself at full alpha so UIKit can sample its backdrop.
+    func applyMask(cut: CGFloat, opacity: CGFloat) {
+        guard cut > 0 || opacity < 1 else {
             mask = nil
             return
         }
         let visible = mask ?? UIView()
         visible.backgroundColor = .black
-        visible.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - height))
+        visible.alpha = opacity
+        visible.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - cut))
         mask = visible
     }
 
     func configure(_ rect: CGRect, radius: CGFloat, topOnly: Bool, interactive: Bool, tint: UIColor?) {
         frame = rect
+        let clampedRadius = min(radius, min(rect.width, rect.height) / 2)
+        let cornersChanged = self.topOnly != topOnly || self.radius != clampedRadius
         self.topOnly = topOnly
-        self.radius = min(radius, min(rect.width, rect.height) / 2)
-        accessibilityElementsHidden = true
+        self.radius = clampedRadius
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), material == .regular || material == .clear {
             if effect == nil || acceptsPresses != interactive || materialTint != tint {
-                let glass = UIGlassEffect(style: .regular)
+                let glass = UIGlassEffect(style: material == .clear ? .clear : .regular)
+                overrideUserInterfaceStyle = tint == nil ? .light : .unspecified
                 materialTint = tint
-                glass.tintColor = tint
-                glass.isInteractive = interactive
+                if let tint { glass.tintColor = tint }
+                if interactive { glass.isInteractive = true }
                 effect = glass
                 acceptsPresses = interactive
             }
-            cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(self.radius)),
-                                                 bottomRadius: .fixed(topOnly ? 0 : Double(self.radius)))
+            if cornersChanged {
+                cornerConfiguration = .uniformEdges(topRadius: .fixed(Double(clampedRadius)),
+                                                     bottomRadius: .fixed(topOnly ? 0 : Double(clampedRadius)))
+            }
             return
         }
         #endif
-        if effect == nil {
-            effect = UIBlurEffect(style: .systemMaterial)
-            clipsToBounds = true
-        }
-        contentView.backgroundColor = tint
+        guard cornersChanged else { return }
         layer.maskedCorners = topOnly ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         layer.cornerRadius = self.radius

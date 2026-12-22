@@ -17,7 +17,14 @@ final class ToolPreflightTests: XCTestCase {
         defer { _ = agent }   // 持住 agent：session 对它只有弱引用
 
         let executor = LLMExecutor(session: session)
-        for await _ in executor.run("触发一次注定失败的敏感调用") {}
+        var failure: String?
+        for await event in executor.run("触发一次注定失败的敏感调用") {
+            if case .toolCallFailed(_, _, let error) = event {
+                failure = error.localizedDescription
+            }
+        }
+        XCTAssertTrue(failure?.contains("requires all scope") == true)
+        XCTAssertFalse(failure?.contains("User denied") == true)
 
         XCTAssertEqual(recorder.asked, 0, "预检已经判定必失败，不该再问用户")
         XCTAssertEqual(tool.executeCount, 0, "预检拒绝后不该再执行")

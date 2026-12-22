@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add optional bounded text rows with empty-field collapse and a scroll fallback in Workspace.
+
+- Add scoped batch reads for selected DOM fields with UTF-8 budgets, local HTML continuation and stale node checks.
+- Share the Workspace image policy between live pages and verification. Hosts can opt in to HTTP(S) images.
+
+- Keep floating tools aligned with inset sheets during viewport resizing. Fade following tools and their native material together above half height.
+- Use Clear for independent controls on glass sheets and Regular for standalone controls. Keep field actions on one surface. Remove extra fills, strokes and shadows from glass and blur, with solid fallbacks for reduced transparency.
+
+- Surface representative repeated content and its host in scoped WebKit summaries, with paths for further inspection.
+- Keep nested button artwork at its authored size and clarify native view selection in the slot guide.
+- Identify the first differing index or count in failed Workspace list checks without disclosing expected text.
+
+- Defer sheet header and footer size writes outside ResizeObserver delivery. Workspace verification uses the captured safe area and excludes clipped parts of floating controls.
+- Read up to eight workspace guides in one request.
+- Support inline and host-provided button symbols with size defaults for labels and icon-only controls.
+- Show the failed Workspace observation in verification receipts and use neutral symbol guidance for placeholder icons.
+- Add opt-in workspace buttons with adaptive material, configurable image clipping and host-declared avatars.
+- Default workspace web controls to light glass and keep native backdrops out of the captured document layer.
+- Simplify design and skill guidance. Workspace layout warnings now flag uneven icon alignment in repeated controls without blocking edits.
+
 - Expose the current document identity to workspace host actions for isolating transient state.
 
 ## [0.2.0] - 2026-12-22
