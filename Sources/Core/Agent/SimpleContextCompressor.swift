@@ -394,7 +394,9 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
     }
 
     /// Keep tool call/result pairs in history while loading procedural instructions only for the active turn.
-    static func compactingEarlierSkillLoads(_ messages: [AIAgentMessage], currentTurnID: Int) -> [AIAgentMessage] {
+    static func compactingEarlierSkillLoads(
+        _ messages: [AIAgentMessage], currentTurnID: Int, deferReferences: Bool = false
+    ) -> [AIAgentMessage] {
         var loads: [String: String] = [:]
         return messages.map { message in
             guard message.turnID != currentTurnID else {
@@ -404,9 +406,13 @@ public struct SimpleContextCompressor: ContextCompressor, Sendable {
             let parts = message.content.map { part -> AIAgentMessage.Content in
                 if case .toolUse(let call) = part, call.name == "skill",
                    call.arguments["op"]?.stringValue == "load",
-                   call.arguments["file_path"] == nil || call.arguments["file_path"] == .string("SKILL.md"),
                    let name = call.arguments["name"]?.stringValue {
-                    loads[call.id] = name
+                    let path = call.arguments["file_path"]?.stringValue
+                    if path == nil || path == "SKILL.md" {
+                        loads[call.id] = name
+                    } else if deferReferences, let path, path.hasPrefix("references/") {
+                        loads[call.id] = name + "/" + path
+                    }
                 }
                 if case .toolResult(let result) = part, let name = loads.removeValue(forKey: result.toolCallId),
                    !result.isError {

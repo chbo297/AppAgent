@@ -292,6 +292,7 @@ public actor SkillsManager {
         var skillCategory = category
         var userInvocable = true
         var modelInvocable = true
+        var listedInRequestIndex = true
         for line in lines {
             guard let colon = line.firstIndex(of: ":") else {
                 continue
@@ -306,6 +307,8 @@ public actor SkillsManager {
                 skillCategory = value
             case "user-invocable":
                 userInvocable = value.lowercased() != "false"
+            case "listed-in-request-index":
+                listedInRequestIndex = value.lowercased() != "false"
             case "disable-model-invocation":
                 modelInvocable = value.lowercased() != "true"
             default:
@@ -321,7 +324,8 @@ public actor SkillsManager {
             category: skillCategory,
             linkedFiles: linkedFilePaths(in: directory),
             userInvocable: userInvocable,
-            modelInvocable: modelInvocable
+            modelInvocable: modelInvocable,
+            listedInRequestIndex: listedInRequestIndex
         )
         skills[name] = Entry(metadata: metadata, source: .directory(directory), isUserSkill: isUserSkill)
     }

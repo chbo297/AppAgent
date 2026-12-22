@@ -132,6 +132,81 @@ final class RequestContextTests: XCTestCase {
         XCTAssertEqual(session.turnRecord(turnID: 3)?.failedStage, .preparing)
     }
 
+    func testOnDemandSkillAndLinkedReferenceStayOutOfUnrelatedRequests() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        let folder = root.appendingPathComponent("inspect")
+        let references = folder.appendingPathComponent("references")
+        try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
+        try """
+        ---
+        name: inspect
+        description: Optional analysis instructions
+        listed-in-request-index: false
+        ---
+        PROCEDURE-MARKER
+        """.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        try "REFERENCE-MARKER".write(to: references.appendingPathComponent("topic.md"), atomically: true, encoding: .utf8)
+        let manager = SkillsManager(bundledSkillsURL: root, userSkillsURL: root.appendingPathComponent("user"))
+        let index = await manager.modelSkillIndex()
+        XCTAssertNil(index)
+        let listed = await manager.listSkills()
+        XCTAssertTrue(listed.contains {
+            $0.name == "inspect" && $0.modelInvocable && $0.userInvocable
+        })
+
+        let provider = ContextModel(toolCallOnFirstRequest: false)
+        provider.skillLoadAttempts = [2, 5]
+        let models = ModelProviderCentral()
+        await models.register(name: provider.name, provider: provider)
+        let tools = ToolCentral()
+        await tools.register(SkillTool())
+        var profile = AIAgentProfile(autoPersist: false, registerBuiltInTools: false)
+        let legacy = try JSONDecoder().decode(AIAgentExecutionPolicy.self, from: Data("{}".utf8))
+        XCTAssertFalse(legacy.defersHistoricalSkillReferences)
+        profile.executionPolicy.defersHistoricalSkillReferences = true
+        let encoded = try JSONEncoder().encode(profile.executionPolicy)
+        XCTAssertTrue(try JSONDecoder().decode(AIAgentExecutionPolicy.self, from: encoded).defersHistoricalSkillReferences)
+        let agent = AIAgent(
+            id: "on-demand", profile: profile,
+            toolCentral: tools, providerCentral: models, modelPolicy: .init(primary: "context-model/m"),
+            memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage(), skillsManager: manager
+        )
+        let session = await agent.createSession()
+        for request in ["ordinary", "analyze", "other topic", "analyze again"] {
+            for await _ in session.sendMessage(request) {
+            }
+        }
+        func receipts(_ messages: [AIAgentMessage]) -> [String] {
+            messages.flatMap(\.content).compactMap { part in
+                guard case .toolResult(let receipt) = part else {
+                    return nil
+                }
+                return receipt.content
+            }
+        }
+        XCTAssertEqual(provider.requests.count, 6)
+        for (i, messages) in provider.requests.enumerated() {
+            XCTAssertFalse(messages.contains {
+                $0.text.contains("Optional analysis instructions")
+            })
+            for token in ["PROCEDURE-MARKER", "REFERENCE-MARKER"] {
+                XCTAssertEqual(receipts(messages).filter {
+                    $0.contains(token)
+                }.count, [2, 5].contains(i) ? 1 : 0, "request \(i)")
+            }
+        }
+        XCTAssertEqual(receipts(session.messages).filter {
+            $0.contains("REFERENCE-MARKER")
+        }.count, 2)
+        let ordinary = SimpleContextCompressor.compactingEarlierSkillLoads(session.messages, currentTurnID: 5)
+        XCTAssertEqual(receipts(ordinary).filter {
+            $0.contains("REFERENCE-MARKER")
+        }.count, 2, "Other hosts retain their default behavior")
+    }
+
     func testLoadedSkillBodyOnlyTravelsWithinItsTurn() throws {
         let call = AIAgentMessage.ToolCall(id: "design", name: "skill", arguments: [
             "op": .string("load"), "name": .string("design-to-page")
@@ -991,6 +1066,7 @@ private final class ContextModel: ModelProvider, @unchecked Sendable {
     let customHeaders: [String: String] = [:]
     let models = [ModelSpec(id: "m")]
     let requestTimeout: TimeInterval = 1
+    @Locked var skillLoadAttempts: Set<Int> = []
     let toolCallOnFirstRequest: Bool
     let outputLimitOnFirstRequest: Bool
     let failingRequests: Set<Int>
@@ -1040,7 +1116,14 @@ private final class ContextModel: ModelProvider, @unchecked Sendable {
             continuation.finish(throwing: ModelError.httpError(statusCode: 503, body: "context request failed"))
             return
         }
-        if attempt == 1 && toolCallOnFirstRequest {
+        if skillLoadAttempts.contains(attempt) {
+            for (key, path) in ["SKILL.md", "references/topic.md"].enumerated() {
+                continuation.yield(.toolCall(.init(id: "skill-\(attempt)-\(key)", name: "skill", arguments: [
+                    "op": .string("load"), "name": .string("inspect"), "file_path": .string(path)
+                ])))
+            }
+            continuation.yield(.done(stopReason: .toolUse))
+        } else if attempt == 1 && toolCallOnFirstRequest {
             continuation.yield(.toolCall(.init(id: "change", name: "change_context", arguments: [:])))
             continuation.yield(.done(stopReason: .toolUse))
         } else if attempt == 1 && outputLimitOnFirstRequest {

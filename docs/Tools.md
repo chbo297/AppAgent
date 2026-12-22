@@ -539,6 +539,17 @@ carries a compact index of model-invocable skills (up to 4 KiB). The model can
 load a matching name directly or use `catalog` and `list` to browse further.
 Read a single reference with `skill(op: "load", name: ..., file_path: ...)`.
 
+A skill with `listed-in-request-index: false` skips the automatic index. Its
+invocation settings and access checks stay in effect. It remains discoverable via
+`catalog` and `list` when model-invocable. A short host prompt can point to its
+name when the task calls for it.
+
+By default the next turn keeps the full linked files and a reload hint for
+the skill body. Set `profile.executionPolicy.defersHistoricalSkillReferences = true`
+before starting the session to also replace earlier successful `references/`
+loads with short reload hints in the model input. The current turn, saved history,
+other linked resources, errors and tool availability are unchanged.
+
 Repeated loads still check permissions and current resource contents. When the same successful skill result is already present in the active turn's model context, the next provider request can replace a duplicate body with a short reference. Full results remain in history. A changed resource, a failed read, or removal of the original during context compression requires a fresh result.
 
 The UIKit composer sends the draft and attachments directly. The model chooses

@@ -2542,7 +2542,9 @@ public final class LLMExecutor: @unchecked Sendable {
             )
         }
 
-        var projected = SimpleContextCompressor.compactingEarlierSkillLoads(messages, currentTurnID: turnID)
+        var projected = SimpleContextCompressor.compactingEarlierSkillLoads(
+            messages, currentTurnID: turnID, deferReferences: session.executionPolicy.defersHistoricalSkillReferences
+        )
         for index in projected.indices {
             if projected[index].providerTemplate != nil {
                 projected[index] = projected[index].forModel

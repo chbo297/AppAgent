@@ -71,6 +71,9 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
     /// Pilot: send references for historical screenshots and keep explicit image requests inline.
     public var defersHistoricalScreenshots: Bool
 
+    /// Replace previous turns' successful skill reference loads with reload hints in model requests only.
+    public var defersHistoricalSkillReferences = false
+
     public init(
         maxIterations: Int = AIAgentExecutionPolicy.defaultMaxIterations,
         toolTimeout: TimeInterval = AIAgentExecutionPolicy.defaultToolTimeout,
@@ -104,5 +107,6 @@ public struct AIAgentExecutionPolicy: Sendable, Codable {
             ? try container.decode(Tool.MutationPolicy.self, forKey: .toolMutationPolicy)
             : Self.defaultToolMutationPolicy
         defersHistoricalScreenshots = try value(.defersHistoricalScreenshots, false)
+        defersHistoricalSkillReferences = try value(.defersHistoricalSkillReferences, false)
     }
 }
