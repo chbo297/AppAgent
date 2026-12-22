@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 - Include relevant geometry in workspace layout warnings and clarify how to combine custom artwork and actions with button groups.
 
 - Add optional action rows and icon grids with adjustable density and separate tap and face heights. Support live layout and material checks in workspace verify, plus opt-in foreground glass capture for native slots.
