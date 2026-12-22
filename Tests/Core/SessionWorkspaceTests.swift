@@ -228,7 +228,7 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertNotEqual(merged.records.first?.workspaceReference, merged.records[5].workspaceReference)
     }
 
-    func testHistorySwitchBeforeWriteKeepsTargetAndRejectsOldCallbacks() async throws {
+    @MainActor func testHistorySwitchBeforeWriteKeepsTargetAndRejectsOldCallbacks() async throws {
         let session = AISession(id: "switch")
         let first = UUID(), second = UUID(), edit = UUID()
         for id in [first, second] {
@@ -254,10 +254,15 @@ final class SessionWorkspaceTests: XCTestCase {
         let ref = try XCTUnwrap(session.turnRecord(turnID: turn)?.workspaceReference)
         XCTAssertEqual(ref.workspaceID, session.turnRecord(turnID: 2)?.workspaceReference?.workspaceID)
         XCTAssertEqual(session.workspaceVersion(ref)?.slots["map"]?.content["marker"], "new")
-        _ = await session.withWorkspacePageAction(first) {
+        let document = NSObject()
+        XCTAssertNil(session.workspaceActionDocument)
+        _ = await session.withWorkspacePageAction(first, document: { document }) {
+            XCTAssertTrue(session.workspaceActionDocument === document)
+            XCTAssertNil(AISession(id: session.id).workspaceActionDocument)
             XCTAssertTrue(session.selectWorkspaceVersion(turnID: 2, runID: second))
             XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
             do {
+                XCTAssertNil(session.workspaceActionDocument)
                 try session.updateH5State(["stale": "yes"])
                 XCTFail("A stale callback survived a round trip")
             } catch { XCTAssertTrue(error is SessionWorkspaceError) }

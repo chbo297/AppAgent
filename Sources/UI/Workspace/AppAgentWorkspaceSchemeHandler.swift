@@ -5,6 +5,7 @@ import WebKit
 /// 每个 document 独享一个 handler 和 origin；从不访问文件系统或网络。
 final class AppAgentWorkspaceSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "app-workspace"
+    let actionIdentity = NSObject()
     let documentID = UUID().uuidString.lowercased()
     let documentURL: URL
     private var resources: [String: Data]

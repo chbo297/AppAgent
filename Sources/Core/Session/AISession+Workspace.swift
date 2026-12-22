@@ -35,6 +35,7 @@ private struct WorkspaceBinding: Sendable {
     let session: ObjectIdentifier
     let generation: UUID
     let runID: UUID?
+    var document: (@MainActor @Sendable () -> NSObject?)?
     @TaskLocal static var current: WorkspaceBinding?
 }
 
@@ -68,9 +69,19 @@ extension AISession {
         }
     }
 
+    /// Opaque identity for document-scoped host state. Never supplied by page arguments.
+    /// Read again after suspension. A cancelled or superseded action has no document.
+    @MainActor public var workspaceActionDocument: NSObject? {
+        guard let binding = WorkspaceBinding.current, binding.session == ObjectIdentifier(self),
+              binding.generation == bindingGeneration, !Task.isCancelled else { return nil }
+        return binding.document?()
+    }
+
     @MainActor
-    func withWorkspacePageAction(_ runID: UUID?, perform: @MainActor () async -> Tool.Output) async -> Tool.Output {
-        let binding = WorkspaceBinding(session: ObjectIdentifier(self), generation: bindingGeneration, runID: runID)
+    func withWorkspacePageAction(_ runID: UUID?, document: (@MainActor @Sendable () -> NSObject?)? = nil,
+                                 perform: @MainActor () async -> Tool.Output) async -> Tool.Output {
+        let binding = WorkspaceBinding(session: ObjectIdentifier(self), generation: bindingGeneration, runID: runID,
+                                       document: document)
         return await WorkspaceBinding.$current.withValue(binding) {
             await AIAgentTurnRecord.$executingRunID.withValue(nil, operation: perform)
         }

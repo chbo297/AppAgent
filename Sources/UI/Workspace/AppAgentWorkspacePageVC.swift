@@ -1549,14 +1549,19 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 workspace?.revealHostInterface(for: actionSession)
             }
         }
-        let actionTask = Task { @MainActor in
+        let actionTask = Task { @MainActor [self, actionSession] in
             guard activationRevision == revision, isWorkspaceActive,
                   self.session === actionSession, self.host === host, documentID == schemeHandler?.documentID,
                   canHandleBridgeMessage(), host.workspaceIsEnabled(), host.workspaceCanPerformPageAction(name) else {
                 complete(.error("workspace is no longer active"))
                 return
             }
-            let output = await actionSession.withWorkspacePageAction(boundWorkspaceRunID) {
+            let output = await actionSession.withWorkspacePageAction(boundWorkspaceRunID, document: { [weak self, weak actionSession] in
+                guard let self, let actionSession, self.session === actionSession,
+                      self.isWorkspaceActive, self.activationRevision == revision,
+                      self.schemeHandler?.documentID == documentID else { return nil }
+                return self.schemeHandler?.actionIdentity
+            }) {
                 await host.workspacePerformPageAction(name, params: params, session: actionSession)
             }
             complete(output)
