@@ -34,6 +34,17 @@ public enum AppAgentWorkspaceControls {
 
     // Keep the hit area, the artwork clip and the outer shadow independent.
     static let buttonStyle = """
+        /* Density is inherited. Author CSS and the public spacing variables take precedence. */
+        :where([data-aa-density="compact"]) { --aa-row-gap:6px; --aa-face:32px; --aa-tile:36px; }
+        :where([data-aa-density="regular"]) { --aa-row-gap:10px; --aa-face:38px; --aa-tile:40px; }
+        :where([data-aa-density="roomy"]) { --aa-row-gap:14px; --aa-face:44px; --aa-tile:48px; }
+        :where([data-aa-actions],[data-aa-grid]) {
+            display:grid; align-items:stretch; gap:var(--aa-gap,var(--aa-row-gap,10px));
+        }
+        :where([data-aa-actions]) { grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
+        :where([data-aa-grid]) {
+            grid-template-columns:repeat(var(--aa-columns,4),minmax(0,1fr));
+        }
         /* Inline icons follow the label. Nested artwork keeps its own sizing context. */
         :where(button:is([data-aa-button],[data-aa-default-icon]):not([data-aa-icon-only]) > aa-icon) {
             --aa-default-icon-size:clamp(16px,1.15em,20px);
@@ -64,6 +75,26 @@ public enum AppAgentWorkspaceControls {
             --aa-image-radius:var(--aa-radius,999px);
         }
         button[data-aa-button]:disabled { opacity:.45; cursor:default; }
+        :where([data-aa-actions],[data-aa-grid]) > button[data-aa-button]:where(:not([data-aa-material],[data-aa-floating])) {
+            min-width:0; padding:0 4px; gap:var(--aa-item-gap,4px); color:inherit;
+            font-size:var(--aa-font-size,13px); overflow-wrap:anywhere;
+        }
+        :where([data-aa-grid]) > button[data-aa-button]:where(:not([data-aa-material],[data-aa-floating])) {
+            flex-direction:column; justify-content:flex-start; border-radius:var(--aa-radius,0px);
+        }
+        :where([data-aa-grid]) > button[data-aa-button]:where(:not([data-aa-material],[data-aa-floating])) > aa-icon {
+            --aa-default-icon-size:var(--aa-tile,40px);
+        }
+        /* Center a compact face in a full touch target. Longer labels can still grow the row. */
+        :where([data-aa-actions]) > button[data-aa-button]:where(:not([data-aa-material],[data-aa-floating])) {
+            isolation:isolate; position:relative; min-height:max(44px,var(--aa-face-height,var(--aa-face,38px)));
+        }
+        :where([data-aa-actions]) > button[data-aa-button]:where(:not([data-aa-material],[data-aa-floating]))::before {
+            content:""; position:absolute; pointer-events:none; z-index:-1; inset-inline:0;
+            inset-block:max(0px,calc((44px - var(--aa-face-height,var(--aa-face,38px))) / 2));
+            border:1px solid var(--aa-stroke,rgba(118,118,128,.24)); border-radius:inherit;
+            background:var(--aa-fill,Canvas);
+        }
         """
 
     public static let styleSheet = """
@@ -114,6 +145,9 @@ public enum AppAgentWorkspaceControls {
         }
         :where(aa-selection,aa-tab[selected]) {
             background:var(--aa-selection,var(--aa-local-selection,#e8f2ff)); color:var(--aa-active,#0969dc);
+        }
+        :where(body > aa-tabbar:not([variant="full"],[variant="inline"],[material="plain"]) > aa-tab[selected]) {
+            --aa-local-selection:rgba(220,237,255,.76);
         }
         :where(aa-tabbar) {
             display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);

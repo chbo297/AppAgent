@@ -342,6 +342,30 @@ extension H5Tests {
                 $0.contains("missing symbol")
             }, "\(report)")
         }
+        run("verify/compact conflict dimensions use the checked state without duplicate warnings") {
+            let report = try verify("""
+                <style>
+                  button { appearance:none; padding:0; border:0; box-sizing:border-box; width:80px; height:40px }
+                  nav { display:flex } #other { margin-left:-12px }
+                  #crop { display:block; overflow:hidden } #crop span { display:block; width:100px; height:60px }
+                </style>
+                <nav><button id="first" aria-current="page">One</button><button id="other">Two</button></nav>
+                <button id="crop" onclick="this.style.width='90px';this.firstElementChild.textContent='Less'"><span>More</span></button>
+                """, steps: [
+                    ["action":"tap", "target":"#crop", "property":"text", "equals":"Less"]
+                ])
+            let hints = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            try require(report.objectValue?["passed"] == .bool(true) && hints.count == 3 &&
+                        hints.contains {
+                            $0.contains("overlaps another tab") && $0.contains("12×40px")
+                        } &&
+                        hints.contains {
+                            $0.contains("clipped horizontally") && $0.contains("100 > 90px")
+                        } &&
+                        hints.contains {
+                            $0.contains("clipped vertically") && $0.contains("60 > 40px")
+                        }, "\(report)")
+        }
         run("verify/failed observation identifies the selector and property without echoing input") {
             let report = try verify("<button id='open'>Open</button><div id='panel' hidden></div>", steps: [
                 ["action": "assert", "target": "#open", "observe": "#panel", "property": "visible", "equals": true]
@@ -558,6 +582,65 @@ extension H5Tests {
             _ = try browser.evaluate("photo.setAttribute('fit','contain'); photo.setAttribute('size','30'); null")
             try browser.assertJS("photo.offsetWidth === 30 && imageStyle(photo).objectFit === 'contain'")
         }
+        run("groups/density, explicit overrides and live layout measurement") {
+            let browser = try H5Browser(content: page("""
+                <section data-aa-density="compact" id="density">
+                    <div data-aa-actions><button data-aa-button>One</button><button data-aa-button>Two</button></div>
+                    <div data-aa-grid style="--aa-columns:2"><button data-aa-button icon="star">Star</button>
+                        <button data-aa-button data-aa-material="solid" style="--aa-fill:#123456">Two</button></div>
+                </section>
+                <div id="cover" style="position:fixed;inset:0;z-index:10"></div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("document.querySelector('[data-aa-grid] aa-icon')?.offsetWidth===36")
+            _ = try browser.evaluate("""
+                window.readRow=()=>__appAgentMeasure(['[data-aa-actions] button'],{},7).rows[0]; null
+                """)
+            try browser.assertJS("""
+                readRow().count===2 && readRow().rect[3]===44 && readRow().last[0]>readRow().rect[0] &&
+                readRow().faceHeight===32 && readRow().centerCovered && !density.querySelector('[data-aa-native-button]') &&
+                getComputedStyle(density.querySelector('[data-aa-material]')).backgroundColor==='rgb(18, 52, 86)' &&
+                __appAgentMeasure(['body'],{},6)===null && __appAgentMeasure(['[','aside'],{},7).rows[1].count===0
+                """)
+            _ = try browser.evaluate("cover.remove(); density.dataset.aaDensity='roomy'; null")
+            try browser.assertJS("!readRow().centerCovered && readRow().faceHeight===44")
+            _ = try browser.evaluate("density.style.setProperty('--aa-face-height','30px'); null")
+            try browser.assertJS("readRow().faceHeight===30 && readRow().rect[3]===44")
+        }
+        run("groups/custom artwork and normal click handlers work without layout overrides") {
+            let browser = try H5Browser(content: page("""
+                <div data-aa-grid style="--aa-columns:2">
+                  <button data-aa-button id="art" onclick="this.dataset.clicked='yes'">
+                    <span style="display:grid;place-items:center;background:teal;border-radius:50%;width:40px;height:40px">
+                      <aa-icon name="star" size="22"></aa-icon>
+                    </span>Saved
+                  </button>
+                  <button data-aa-button id="other" icon="book">Read</button>
+                </div>
+                <div data-aa-actions data-aa-density="compact">
+                  <button data-aa-button id="share" icon="square.and.arrow.up">Share</button>
+                  <button data-aa-button>Copy</button>
+                </div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("!!share.querySelector('aa-icon') && !!other.querySelector('aa-icon')")
+            try browser.assertJS("""
+                getComputedStyle(art).flexDirection==='column' && art.offsetWidth===other.offsetWidth &&
+                art.firstElementChild.offsetWidth===40 && art.querySelector('aa-icon').offsetWidth===22 &&
+                art.firstElementChild.offsetTop===other.firstElementChild.offsetTop &&
+                share.offsetHeight===44 && getComputedStyle(share,'::before').top==='6px'
+                """)
+            _ = try browser.evaluate("art.querySelector('aa-icon').click(); null")
+            try browser.assertJS("art.dataset.clicked==='yes'")
+        }
         run("button/automatic material, groups, custom styling and native surface limit") {
             let browser = try H5Browser(content: page("""
                 <button data-aa-button data-aa-material="solid" style="--aa-fill:#123456;--aa-shadow:none" id="solid">A</button>
@@ -765,7 +848,9 @@ extension H5Tests {
                 </details>
                 """, steps: [], slot:true, viewport:true)
             let warnings = result.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            try require(warnings.contains { $0.contains("part partially covered") }, "\(result)")
+            try require(warnings.contains {
+                $0.contains("part partially covered") && $0.contains("×") && $0.contains("px")
+            }, "\(result)")
         }
         run("verify/advises on custom controls and detects partial panel occlusion without blocking") {
             let report = try verify("""
@@ -944,6 +1029,37 @@ extension H5Tests {
             try require(standalone.objectValue?["layoutWarnings"] == nil, "\(standalone)")
         }
 
+        run("verify/default field and tab glass do not report their own fallback colors") {
+            let html = """
+                <details data-appagent-sheet="attached" data-appagent-initial="40%">
+                  <summary><div data-aa-field><input placeholder="Find"></div></summary><div>Body</div>
+                </details>
+                <aa-tabbar><aa-tab selected>Home</aa-tab><aa-tab>More</aa-tab></aa-tabbar>
+                """
+            let report = try verify(html, steps: [
+                ["action": "assert", "target": "aa-tabbar", "property": "visible", "equals": true]
+            ], slot: true, viewport: true)
+            let hints = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            try require(report.objectValue?["passed"] == .bool(true) && !hints.joined().contains("masks native glass"), "\(report)")
+        }
+        run("verify/warn only when a solid backing obstructs requested field glass") {
+            @MainActor func hints(_ mode: String, _ material: String) throws -> [String] {
+                let report = try verify("""
+                    <details data-appagent-sheet="\(mode)" data-appagent-sheet-material="solid">
+                        <summary><div data-aa-field \(material)><input></div></summary><div>Body</div>
+                    </details>
+                    """, steps: [], slot: true, viewport: true)
+                return report.objectValue?["componentHints"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            }
+            let glass = "data-aa-material=glass"
+            let blocked = try hints("rounded", glass)
+            let automatic = try hints("rounded", "")
+            let fading = try hints("fade", glass)
+            try require(blocked.contains {
+                $0.contains("Solid sheet")
+            } && automatic.isEmpty && fading.isEmpty,
+                        "\(blocked), \(automatic), \(fading)")
+        }
         run("verify/glass flags opaque controls and duplicate decoration, respects plain surfaces") {
             let html = """
                 <div data-aa-floating><button id="dark" style="background:rgba(10,30,60,.85)!important">Dark</button></div>
@@ -1133,13 +1249,20 @@ extension H5Tests {
             _ = try browser.evaluate("panel.style.setProperty('--aa-header-inset','6px 12px 0');null")
             try browser.assertJS("rect(field).left===22 && rect(field).top===rect(panel).top")
             _ = try browser.evaluate("panel.style.removeProperty('--aa-header-inset');null")
-            try browser.wait("field and tab glass only") {
-                (browser.messages(ofType:"glass").last?["items"] as? [Any])?.count == 2
+            try browser.wait("fading field and floating tabs both use regular glass") {
+                browser.glassMaterials == ["glass", "glass"]
             }
             try browser.assertJS("""
                 getComputedStyle(panel).backgroundImage.includes('linear-gradient') && rect(field).height===52 &&
-                getComputedStyle(field).opacity==="1" && rect(rows).bottom===rect(dock).top
+                getComputedStyle(field).opacity==="1" && parseFloat(getComputedStyle(field).borderRadius)>=26 &&
+                rect(rows).bottom===innerHeight && getComputedStyle(rows).paddingBottom==="90px" &&
+                getComputedStyle(dock,"::before").content==="none" &&
+                !decodeURIComponent(getComputedStyle(panel).maskImage).includes("fill-opacity")
                 """)
+            _ = try browser.evaluate("field.dataset.aaMaterial='clear'; dock.dataset.aaMaterial='blur'; null")
+            try browser.wait("explicit field and bar materials still win") {
+                browser.glassMaterials == ["clear", "blur"]
+            }
             _ = try browser.evaluate("arrange(true);null")
             try browser.waitForJS("rect(rows).bottom===640 && rect(dock).top===710")
             try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
@@ -1158,6 +1281,73 @@ extension H5Tests {
             try browser.waitForJS("rect(panel).left===18 && rect(panel).right===386 && rect(field).left===26")
             _ = try browser.evaluate("panel.style.setProperty('--aa-sheet-inset','0px');null")
             try browser.waitForJS("rect(panel).left===10 && rect(panel).right===394")
+        }
+        run("glass/measure resolves native materials, explicit fade and plain fallback") {
+            let browser = try H5Browser(content: page("""
+                <details id="panel" data-appagent-sheet="fade" data-appagent-sheet-material="solid">
+                    <summary><div id="field" data-aa-field><input></div></summary><div>Body</div>
+                </details>
+                <aa-tabbar id="tabs" data-aa-material="clear"><aa-tab>A</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.wait("explicit fade exposes the field") {
+                browser.glassMaterials == ["glass", "clear"]
+            }
+            let surfaces = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]]
+            let id = surfaces?.first?["id"] as? Int ?? -1
+            try browser.assertJS("""
+                (() => {
+                    const [sheet,field,tabs]=__appAgentMeasure(['#panel','#field','#tabs'],{\(id):'regular'},7).rows;
+                    return sheet.header==='fade' && field.material==='regular' && !field.backing && tabs.material==='pending';
+                })()
+                """)
+            _ = try browser.evaluate("tabs.dataset.aaMaterial='plain'; null")
+            try browser.waitForJS("__appAgentMeasure(['#tabs'],{},7).rows[0].material==='css'")
+        }
+        run("glass/floating tabs and fading fields keep regular glass on crowded pages") {
+            let groups = (0..<8).map {
+                "<button data-aa-floating>\($0)</button>"
+            }.joined()
+            let browser = try H5Browser(content: page("""
+                \(groups)
+                <details id=panel data-appagent-sheet data-appagent-initial="40%">
+                  <summary><div data-aa-field id=field data-aa-material="glass"><input></div></summary>
+                  <div>Body</div>
+                </details>
+                <aa-tabbar id=dock><aa-tab selected>Home</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("""
+                panel.hasAttribute("data-aa-fading") && field.hasAttribute("data-aa-native-surface") &&
+                dock.hasAttribute("data-aa-native-surface") && parseFloat(getComputedStyle(field).borderRadius)>=26
+                """)
+            try browser.wait("two regular surfaces with a light tint") {
+                let items = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]]
+                return items?.filter { ($0["level"] as? Int ?? 0) > 0 && $0["material"] as? String == "glass"
+                    && ($0["tint"] as? [Int])?.count == 4 }.count == 2
+            }
+            _ = try browser.evaluate("""
+                panel.dataset.appagentSheet='rounded'; panel.dataset.appagentSheetMaterial='solid';
+                dock.dataset.aaMaterial='clear';null
+                """)
+            try browser.waitForJS("""
+                !panel.hasAttribute('data-aa-fading') && !field.hasAttribute('data-aa-native-surface') &&
+                getComputedStyle(field).backgroundColor !== 'rgba(0, 0, 0, 0)'
+                """)
+            try browser.wait("explicit clear glass keeps its own appearance") {
+                let items = browser.messages(ofType: "glass").last?["items"] as? [[String: Any]]
+                return items?.contains {
+                    $0["material"] as? String == "clear" && $0["tint"] is NSNull
+                } == true
+            }
         }
         run("glass/fields and buttons leave liquid glass edges and color to the system") {
             let browser = try H5Browser(content: page("""
@@ -1240,6 +1430,25 @@ extension H5Tests {
                     })
                     """)
             }
+        }
+        run("field/leading icons align with labeled buttons while custom padding and icon targets survive") {
+            let browser = try H5Browser(content: page("""
+                <div data-aa-field id=direct><aa-icon name="magnifyingglass"></aa-icon><button id=go>Find</button></div>
+                <div data-aa-field id=labelled><button><aa-icon name="magnifyingglass"></aa-icon>Find</button></div>
+                <div data-aa-field id=custom style="padding:0 23px"><aa-icon name="star"></aa-icon><input></div>
+                <div data-aa-field id=actions><button data-aa-button icon="plus"></button><input></div>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("""
+                [direct,labelled,custom].every((field,i) =>
+                    field.querySelector("aa-icon").getBoundingClientRect().left - field.getBoundingClientRect().left === [16,16,23][i]) &&
+                getComputedStyle(go).justifyContent === "flex-start" &&
+                actions.firstElementChild.offsetWidth === 44 && getComputedStyle(actions).paddingLeft === "6px"
+                """)
         }
         run("field/real input keeps focus, custom material releases the native surface") {
             let browser = try H5Browser(content: page("""
@@ -1475,6 +1684,33 @@ extension H5Tests {
             try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'50%')")
             try browser.waitForJS("edge(rows)===722 && edge(custom)===766 && edge(bar)===766")
         }
+        run("sheet/floating bar clears the last row and keeps explicit appearance overrides") {
+            let browser = try H5Browser(content: page("""
+                <details id=panel data-appagent-sheet="attached" data-appagent-initial="100%">
+                  <summary><div id=field data-aa-field style="--aa-radius:9px"><input></div></summary>
+                  <div id=rows style="padding:12px"><div id=content style="height:1200px"></div></div>
+                </details>
+                <aa-tabbar id=dock style="--aa-height:64px;--aa-selection:red"><aa-tab id=tab selected>Home</aa-tab></aa-tabbar>
+                """, slot: true))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+            try browser.layout()
+            try browser.waitForJS("panel.hasAttribute('data-aa-scroll-under') && dock.offsetHeight===64")
+            try browser.assertJS("""
+                getComputedStyle(field).borderRadius==="9px" && getComputedStyle(tab).backgroundColor==="rgb(255, 0, 0)"
+                """)
+            _ = try browser.evaluate("rows.scrollTop=rows.scrollHeight; null")
+            try browser.waitForJS("rows.scrollTop>0 && content.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top+1")
+            _ = try browser.evaluate("dock.style.position='absolute'; null")
+            try browser.layout(epoch: 8)
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'collapsed')")
+            try browser.waitForJS("!panel.open && field.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top+1")
+            try browser.assertJS("appAgent.workspace.setSheetSnap(panel,'100%')")
+            _ = try browser.evaluate("dock.setAttribute('material','plain'); null")
+            try browser.waitForJS("!panel.hasAttribute('data-aa-scroll-under') && rows.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top+1")
+        }
         run("sheet/dock clearance is independent of a pending WebKit viewport resize") {
             let browser = try H5Browser(content: page("""
                 <details id=panel data-appagent-sheet="attached" data-appagent-initial="40%">
@@ -1496,7 +1732,7 @@ extension H5Tests {
                 window.seam = () => Math.abs(rows.getBoundingClientRect().bottom - dock.getBoundingClientRect().top);
                 null
                 """)
-            try browser.waitForJS("innerHeight===800 && seam()<=1 && panel.offsetHeight===388")
+            try browser.waitForJS("innerHeight===800 && rows.getBoundingClientRect().bottom===innerHeight && panel.offsetHeight===388")
             _ = try browser.evaluate("dock.setAttribute('variant','full'); null")
             try browser.waitForJS("dock.offsetHeight===90 && seam()<=1 && panel.offsetHeight===388")
         }
@@ -1612,7 +1848,9 @@ extension H5Tests {
             for (sample,expected) in [(adjacent + sheet,"did not follow"), (fixed, "stayed fixed")] {
                 let report = try verify(sample, steps: [], slot: true, viewport: true)
                 let messages = report.objectValue?["layoutWarnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
-                try require(messages.joined().contains(expected), "\(report)")
+                try require(messages.contains {
+                    $0.contains(expected) && $0.contains("px")
+                }, "\(report)")
             }
         }
         run("verify/custom moving panel and explicit single stop are allowed") {

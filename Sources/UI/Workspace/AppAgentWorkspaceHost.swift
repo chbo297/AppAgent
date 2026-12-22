@@ -71,6 +71,9 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 内容由 OpenGL / Metal 等引擎直接绘制、普通截图拿不到时，宿主返回引擎自己的截图，SDK 按插槽 frame 铺到 H5 下面。
     /// 引擎取图失败时抛错，避免退回到缺少图层的普通视图截图。
     func snapshotImage() throws -> UIImage?
+
+    /// 允许在可见玻璃上采样此插槽的真实画面。需要裁剪或脱敏的插槽保留默认值。
+    var allowsLiveGlassCapture: Bool { get }
 }
 
 /// A bottom panel's committed position in the slot's view coordinates.
@@ -227,6 +230,10 @@ public extension AppAgentWorkspaceSlotView {
 
     var isSnapshotReady: Bool {
         true
+    }
+
+    var allowsLiveGlassCapture: Bool {
+        false
     }
 
     func snapshotImage() -> UIImage? {

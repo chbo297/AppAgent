@@ -999,6 +999,20 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         ])
     }
 
+    func measureLayout(_ selectors: [String], session: AISession) async throws -> JSONValue {
+        guard let webView, isWorkspaceActive, isBound(to: session), hasPainted, isPageReady else {
+            throw AppAgentWorkspaceH5Error.invalid("Visible page not ready for measurement")
+        }
+        let revision = captureRevision
+        let epoch = webView.touchPolicy.epoch
+        let result = try await webView.measureLayout(selectors, epoch: epoch)
+        guard isWorkspaceActive, isBound(to: session), webView === self.webView,
+              revision == captureRevision, epoch == webView.touchPolicy.epoch else {
+            throw AppAgentWorkspaceH5Error.invalid("Page changed. Retry measure.")
+        }
+        return result
+    }
+
     // MARK: - 截图
 
     typealias WebSnapshot = @MainActor (
@@ -1150,6 +1164,13 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
                 if layer.content === capturedWebView {
                     capturedWebView?.drawGlassFallback(in: frame)
                     webImage?.draw(in: frame)
+
+                    // A Metal slot still supplies its own pixels. Only the glass footprint needs UIKit.
+                    if sources.allSatisfy({
+                        $0.allowsLiveGlassCapture
+                    }) {
+                        _ = capturedWebView?.drawLiveGlass(from: canvas, in: frame)
+                    }
                 } else if let image = slotImages[layer.content] {
                     image.draw(in: frame)
                 } else {

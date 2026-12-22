@@ -403,6 +403,9 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(overview.contains("Bottom Sheet [h5.sheet]"))
         XCTAssertTrue(overview.contains("data-aa-above"))
         XCTAssertTrue(overview.contains("No divider by default"))
+        XCTAssertTrue(overview.contains("data-aa-actions") && overview.contains("data-aa-grid"))
+        let buttons = try XCTUnwrap(tool.guides["h5.button"])
+        XCTAssertTrue(buttons.contains("data-aa-density") && buttons.contains("--aa-columns"))
         XCTAssertTrue(overview.contains("<details data-appagent-sheet><summary>…</summary><div>…</div></details>"))
         XCTAssertTrue(overview.contains("hostApp.requestChanges"))
         XCTAssertTrue(overview.contains("explicit submit"))
@@ -951,6 +954,24 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         XCTAssertEqual(session.workspace.h5.files["index.html"], "first")
         XCTAssertEqual(session.workspace.h5.state, ["rows": "[]", "filter": "all"])
+    }
+
+    @MainActor
+    func testLiveMeasureCannotMutateOrMixWithReplay() async throws {
+        let tool = AppAgentWorkspaceTool()
+        let session = AISession(id: "measure")
+        let read: JSONValue = .object(["action": .string("measure"), "target": .string(".row")])
+        let write = try await tool.execute(arguments: [
+            "op": .string("write"), "files": .object(["index.html": .string("bad")]), "steps": .array([read])
+        ], session: session)
+        guard case .error = write else {
+            return XCTFail("must reject before writing")
+        }
+        XCTAssertNil(session.workspace.h5.files["index.html"])
+        let mixed = try await tool.execute(arguments: [
+            "op": .string("verify"), "steps": .array([read, .object(["action": .string("tap")])])
+        ], session: session)
+        XCTAssertTrue(mixed.stringValue.contains("separate verify"))
     }
 
     @MainActor

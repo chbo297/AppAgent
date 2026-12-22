@@ -1,10 +1,10 @@
 /// Native material and geometry. Buttons, accessibility labels and actions stay in the original document.
 enum AppAgentWorkspaceGlassBridge {
     static let sheetSelector = #"details[data-appagent-sheet][data-appagent-sheet-layout="viewport"]:not([data-appagent-sheet-material="plain"],[data-appagent-sheet-material="solid"],[data-aa-fading])"#
-    static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"])"#
+    static let floatingTabs = #"aa-tabbar:is(body > aa-tabbar:not([variant="full"],[variant="inline"]),[variant="floating"]):not([material="plain"],[data-aa-material="plain"])"#
     private static let native = #":not([data-aa-material="plain"],[data-aa-material="solid"],[data-aa-material="inset"],[data-aa-material="outline"])"#
     static let field = #"[data-aa-field]:not([data-aa-field="plain"])"# + native
-    static let button = #"button[data-aa-button]:not([data-aa-floating="plain"])"# + native
+    static let button = #"button[data-aa-button]:not([data-aa-floating="plain"]):where(:not(:is([data-aa-actions],[data-aa-grid]) > button:not([data-aa-material],[data-aa-floating])))"# + native
     static let groups = #"[data-appagent-glass]:not([data-aa-button]),[data-aa-floating]:not([data-aa-floating="plain"],[data-aa-button])"#
     static let selector = [groups, field, sheetSelector, floatingTabs].joined(separator: ",")
 
@@ -30,7 +30,13 @@ enum AppAgentWorkspaceGlassBridge {
 
             function schedule() {
                 if (layout?.active && !frame && (layout.hasSlot || last || document.querySelector(standalone))) {
-                    frame = requestAnimationFrame(measure);
+                    // Offscreen verification can finish before WebKit produces its first animation frame.
+                    if (isolatedSheet) {
+                        frame = -1;
+                        queueMicrotask(measure);
+                    } else {
+                        frame = requestAnimationFrame(measure);
+                    }
                 }
             }
 
@@ -103,7 +109,6 @@ enum AppAgentWorkspaceGlassBridge {
                     return;
                 }
                 const panel = sheet.getBoundingClientRect();
-                const barID = ids.get(document.querySelector("body > aa-tabbar"));
                 const layers = [];
                 for (const item of items) {
                     const [x,y,w,h] = item.rect;
@@ -111,9 +116,8 @@ enum AppAgentWorkspaceGlassBridge {
                         continue;
                     }
                     const r = Math.min(item.radius,w/2,h/2);
-                    // Keep some of the sheet behind untinted tabs so map labels stay subdued.
-                    const opacity = item.id === barID && !item.tint ? 0.36 : 1;
-                    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><rect width="100%" height="100%" fill-opacity="'+opacity+'" rx="'+r+'"/></svg>';
+                    // Expose the entire native backdrop. A partial cutout mixes unblurred HTML into the glass.
+                    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><rect width="100%" height="100%" rx="'+r+'"/></svg>';
                     const offset = 'left '+(x-panel.left)+'px bottom '+(panel.bottom-y-h)+'px';
                     layers.push('url("data:image/svg+xml,'+encodeURIComponent(svg)+'") '+offset+' no-repeat');
                 }
@@ -160,6 +164,11 @@ enum AppAgentWorkspaceGlassBridge {
                 // Reserve native surfaces for existing panels, fields and groups first.
                 // Buttons that do not get a surface keep their CSS fallback.
                 const nodes = visible ? Array.from(document.querySelectorAll(layout.hasSlot ? selector : standalone)) : [];
+                if (nodes.length > 8) {
+                    // Reserve space for page navigation and header fields before optional glass groups.
+                    const primary = node => node.matches(tabs) || (node.matches(field) && node.closest("summary"));
+                    nodes.sort((a,b) => Number(!!primary(b)) - Number(!!primary(a)));
+                }
                 if (visible && layout.hasSlot) {
                     for (const button of document.querySelectorAll(buttonSelector)) {
                         nodes.push(button);
@@ -214,11 +223,18 @@ enum AppAgentWorkspaceGlassBridge {
                     const topOnly = radius > 0 && style.borderBottomLeftRadius === "0px" && style.borderBottomRightRadius === "0px";
                     const level = node.matches('body > aa-tabbar,[data-aa-layer="page"]') ? 2 :
                         node.closest("details[data-appagent-sheet]") ? 1 : 0;
-                    const requested = node.dataset.appagentSheetMaterial || node.dataset.aaMaterial;
-                    const material = requested || (control && node.parentElement?.closest(panels) ? "clear" : "glass");
+                    const requested = node.dataset.appagentSheetMaterial || node.dataset.aaMaterial ||
+                        (node.matches(tabs) ? node.getAttribute("material") : null);
+                    // A fading header sits over the map, not inside another glass surface.
+                    const overMap = isField && node.closest("details[data-aa-fading] > summary");
+                    const nested = control && !overMap && node.parentElement?.closest(panels);
+                    const material = requested || (nested ? "clear" : "glass");
+                    // Keep map labels from competing with navigation text. Explicit tints and clear glass win.
+                    const lightGlass = material === "glass" && (overMap || node.matches(tabs));
+                    const color = material === "blur" ? null : tint(node,style) ?? (lightGlass ? [255,255,255,56] : null);
                     items.push({
                         id: id(node), rect: [x, y, w, h], radius, topOnly, buttons, cut, level,
-                        material, tint: material === "blur" ? null : tint(node,style),
+                        material, tint: color,
                         opacity: node.style.getPropertyValue("--aa-tool-opacity") ? Number(style.opacity) : undefined
                     });
                 }
@@ -243,11 +259,55 @@ enum AppAgentWorkspaceGlassBridge {
                     last = key;
                     post(payload);
                 }
-                if (nodes.length && document.getAnimations().some(a => a.playState === "running" &&
+                if (!isolatedSheet && nodes.length && document.getAnimations().some(a => a.playState === "running" &&
                     a.effect?.getComputedTiming().endTime < Infinity)) {
                     schedule();
                 }
             }
+
+            // Explicit reads only. No page text, source, image addresses or internal IDs leave this call.
+            Object.defineProperty(window, "__appAgentMeasure", {value(selectors, materials, epoch) {
+                if (!layout?.active || epoch !== layout.epoch) return null;
+                const rect = r => [r.x,r.y,r.width,r.height].map(Math.round);
+                const rows = selectors.map(query => {
+                    let matches;
+                    try { matches = document.querySelectorAll(query); }
+                    catch { return {error:"invalid selector"}; }
+                    const node = matches[0];
+                    if (!node) return {count:0};
+                    const r = node.getBoundingClientRect(), style = getComputedStyle(node);
+                    const row = {rect:rect(r)};
+                    if (matches.length > 1) {
+                        row.count = matches.length;
+                        row.last = rect(matches[matches.length-1].getBoundingClientRect());
+                    }
+                    const x = r.x+r.width/2, y = r.y+r.height/2;
+                    if (!r.width || !r.height || style.visibility === "hidden" || Number(style.opacity) === 0) {
+                        row.hidden = true;
+                    } else if (r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth) {
+                        row.offscreen = true;
+                    } else {
+                        const overlays = (layout.overlays || []).filter(({rect:b}) =>
+                            b && r.left<b.x+b.width && r.right>b.x && r.top<b.y+b.height && r.bottom>b.y);
+                        if (overlays.length) row.overlays = overlays.slice(0,3).map(o => o.kind);
+                        if (x>=0 && y>=0 && x<innerWidth && y<innerHeight &&
+                            !node.contains(document.elementFromPoint(x,y))) row.centerCovered = true;
+                    }
+                    if (node.matches("details[data-appagent-sheet]"))
+                        row.header = node.hasAttribute("data-aa-fading") ? "fade" : "inside";
+                    const native = node.matches("[data-aa-native-surface],[data-aa-native-button]");
+                    const blur = (style.backdropFilter || style.webkitBackdropFilter || "").includes("blur");
+                    row.material = native ? materials[ids.get(node)] || "pending" : blur ? "css-blur" : "css";
+                    if (!native && node.matches(field) && node.closest('[data-appagent-sheet-material="solid"]:not([data-aa-fading])'))
+                        row.backing = "solid";
+                    if (node.matches("[data-aa-actions] > button[data-aa-button]")) {
+                        const face = getComputedStyle(node,"::before");
+                        if (face.content !== "none") row.faceHeight = Math.round(r.height-(parseFloat(face.top)||0)-(parseFloat(face.bottom)||0));
+                    }
+                    return row;
+                });
+                return {scope:"live_workspace",viewport:[innerWidth,innerHeight],rows};
+            }});
 
             Object.defineProperty(window, "__appAgentGlassClick", {
                 value: (epoch, key, x, y) => {
@@ -265,7 +325,7 @@ enum AppAgentWorkspaceGlassBridge {
                     node.removeAttribute("data-aa-native-surface");
                 }
                 watched.clear();
-                cancelAnimationFrame(frame);
+                if (frame > 0) cancelAnimationFrame(frame);
                 frame = 0;
                 // Keep the previous payload so resume also reports an empty layout
                 // when the last glass element disappeared during suspension.
@@ -446,6 +506,25 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
         ], in: nil, in: .page, completionHandler: nil)
     }
 
+    func measureLayout(_ selectors: [String], epoch: Int) async throws -> JSONValue {
+        let materials = glassEpoch == epoch ? Dictionary(uniqueKeysWithValues: surfaces.map {
+            (String($0.key), String(describing: $0.value.material))
+        }) : [:]
+        return try await withCheckedThrowingContinuation { continuation in
+            callAsyncJavaScript("return window.__appAgentMeasure(selectors, materials, epoch)",
+                                arguments: ["selectors": selectors, "materials": materials, "epoch": epoch],
+                                in: nil, in: .page) { result in
+                continuation.resume(with: Result {
+                    guard let raw = try result.get() as? [String: Any] else {
+                        throw AppAgentWorkspaceH5Error.invalid("Layout changed. Retry measure.")
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: raw)
+                    return try JSONDecoder().decode(JSONValue.self, from: data)
+                })
+            }
+        }
+    }
+
     /// WKWebView.takeSnapshot also captures our native subviews against an empty backdrop.
     /// Render just the document so its transparent pixels expose the separately drawn material.
     func glassDocumentImage(_ configuration: WKSnapshotConfiguration) -> UIImage? {
@@ -460,6 +539,33 @@ open class AppAgentWorkspaceGlassWebView: WKWebView {
             complete = scrollView.drawHierarchy(in: scrollView.frame, afterScreenUpdates: configuration.afterScreenUpdates)
         }
         return complete ? image : nil
+    }
+
+    /// Capture the visible composition only within native glass. Keep engine snapshots elsewhere.
+    func drawLiveGlass(from page: UIView, in frame: CGRect) -> Bool {
+        guard !surfaces.isEmpty, let window, page.window === window, isDescendant(of: page),
+              glassEpoch >= 0, !page.isHidden, page.alpha == 1 else {
+                  return false
+              }
+        let clip = UIBezierPath()
+        for surface in surfaces.values where surface.mask == nil && !surface.isHidden {
+            let rect = page.convert(surface.bounds, from: surface).intersection(frame)
+            guard !rect.isEmpty else {
+                continue
+            }
+            let corners: UIRectCorner = surface.topOnly ? [.topLeft, .topRight] : .allCorners
+            clip.append(UIBezierPath(roundedRect: rect, byRoundingCorners: corners,
+                                     cornerRadii: CGSize(width: surface.radius, height: surface.radius)))
+        }
+        guard !clip.isEmpty, let context = UIGraphicsGetCurrentContext() else {
+            return false
+        }
+        context.saveGState()
+        defer {
+            context.restoreGState()
+        }
+        clip.addClip()
+        return page.drawHierarchy(in: page.bounds, afterScreenUpdates: false)
     }
 
     /// Offscreen WebKit snapshots have no UIKit backdrop to sample.

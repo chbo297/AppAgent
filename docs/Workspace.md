@@ -141,6 +141,10 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致，配色�
 
 ### Button（通用按钮）
 
+在按钮容器上用 `data-aa-actions` 排一行等宽胶囊，用 `data-aa-grid` 排上图下文网格（默认 4 列，`--aa-columns` 可调）。直接子元素用 `button[data-aa-button]`，可保留原有点击事件和自定义图标容器。默认共享布局，不为每项创建玻璃。显式指定按钮材质或悬浮按钮时保留其独立样式。
+
+容器或祖先的 `data-aa-density="compact|regular|roomy"` 对应单行胶囊可见高度 32、38、44 px，点击高度至少 44 px，网格图标 36、40、48 px，间距 6、10、14 px。默认 regular。可覆盖 `--aa-face-height`、`--aa-fill`、`--aa-stroke`、`--aa-icon-size` 和 `--aa-gap`。长文本可以换行撑高。
+
 在标准按钮上加 `data-aa-button`，直接放文字、`aa-icon` 或 `aa-label`。点击沿用原事件。按钮最小 44 × 44 px，单图标为圆形，文字和图文为胶囊。单图标默认 22 px，图文按钮的图标随字号在 16–20 px 间变化，图文间距 6 px。显式 `aa-icon` 优先，其次为 `icon` 属性，再使用宿主动作提供的默认图标。`icon=""` 可关闭自动配图。按需设置 `--aa-button-size`、`--aa-radius` 和 `--aa-gap`。旧按钮保持原有样式。
 
 ```html
@@ -160,13 +164,13 @@ Workspace 通用手册要求首屏层级清晰、对齐和间距一致，配色�
 
 用 CSS 调整位置、尺寸、圆角、排列和前景色。`--aa-tint` 设置玻璃颜色，`data-aa-press="none"` 关闭原生按压反馈，保留普通点击。`data-aa-floating="plain"` 可自绘材质。完整选项见 `workspace read guide=h5.floating`。
 
-原生插槽上的常规主滑动面板、浮钮、输入栏和悬浮导航默认使用浅色系统玻璃。可用 `--aa-tint` 指定颜色，页面负责前景对比度。工作区截图单独绘制网页和材质底色，近似呈现原生玻璃。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
+原生插槽上的常规主滑动面板、浮钮、输入栏和悬浮导航默认使用浅色系统玻璃。可用 `--aa-tint` 指定颜色，页面负责前景对比度。当前台插槽均允许 `allowsLiveGlassCapture` 时，工作区截图在未裁切的原生材质区域尝试采集画布实况，其他区域仍用插槽快照。未授权、离屏或缺少实况时使用近似底色。自绘材质用 `data-appagent-sheet-material="plain"`。其他面板或单个 `button` 可加 `data-appagent-glass`。紧凑按钮组共用一个背景，在外层标记 `data-appagent-glass="interactive"`，内部使用普通 `button` 和原有点击事件。系统玻璃管理底色、模糊、描边和阴影，页面设置位置、尺寸、圆角和内容。支持级联层的 WebKit 通过独立样式层隔离主题覆盖。隔离检查会提示仍遮挡材质的高不透明度背景、重复模糊或描边。自绘时使用 plain 或移除显式玻璃标记。
 
-iOS 26 起使用系统液态玻璃，旧系统使用 `UIBlurEffect(.systemMaterial)`。开启「降低透明度」时使用系统纯色。两类玻璃都不叠加网页底色、描边、阴影或第二次模糊。仅液态玻璃接受显式 `--aa-tint`。短边不超过 100 pt 的交互式液态玻璃支持原生按压反馈，面板保留网页手势。
+iOS 26 起使用系统液态玻璃，旧系统使用 `UIBlurEffect(.systemMaterial)`。开启「降低透明度」时使用系统纯色。悬浮底栏覆盖网页正文时，WebKit 按胶囊轮廓完整露出原生材质。悬浮底栏和渐变头部的输入框默认使用浅色 Regular，优先保留原生层。仅液态玻璃接受显式 `--aa-tint`。短边不超过 100 pt 的交互式液态玻璃支持原生按压反馈，面板保留网页手势。
 
 ### Field（输入区域）
 
-`data-aa-field` 包裹真实 `input` 或启动搜索的按钮，尾部操作作为并列按钮放在同一块材质中。默认字号 17 px，最小高度 52 px，圆角 12 px，独立顶栏和悬浮面板头部使用胶囊。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-icon-size`，内层操作可单独覆盖。保留 `data-aa-field="plain"` 自绘用法。
+`data-aa-field` 包裹真实 `input` 或启动搜索的按钮，尾部操作作为并列按钮放在同一块材质中。默认字号 17 px，最小高度 52 px，圆角 12 px。前置图标默认内缩 16 px，独立图标按钮保留 44 px 点击区。独立顶栏、半嵌入的渐变头部和悬浮面板头部默认使用胶囊。渐变头部的输入栏默认用常规玻璃，完全包在玻璃面板内的输入栏默认用超透明玻璃。可改 `--aa-height`、`--aa-radius`、`--aa-gap`、`--aa-icon-size`，内层操作可单独覆盖。保留 `data-aa-field="plain"` 自绘用法。
 
 ### Bottom Sheet（底部滑动面板）
 
@@ -191,11 +195,11 @@ iOS 26 起使用系统液态玻璃，旧系统使用 `UIBlurEffect(.systemMateri
 </details>
 ```
 
-输入栏默认在独立悬浮和渐隐头部使用 Regular，在系统玻璃或毛玻璃面板上使用 Clear，在纯色面板上使用柔和填充。用 `data-appagent-sheet-material` 指定面板材质（`glass`、`blur`、`solid`、`plain`）。输入栏和通用按钮可用 `data-aa-material` 覆盖默认值，支持 `glass`（Regular）、`clear`、`blur`、`solid` 和 `inset`（填充可用 `--aa-fill`）、`outline`（线色可用 `--aa-stroke`）及 `plain`（自绘）。
+输入栏默认在独立悬浮和渐隐头部使用 Regular，在系统玻璃或毛玻璃面板上使用 Clear，在纯色面板上使用柔和填充。`rounded` 或 `solid` 会将输入框包在面板里。实心面板会遮挡底下的原生材质，仅给输入框指定 `glass` 无法启用半嵌入布局。用 `data-appagent-sheet-material` 指定面板材质（`glass`、`blur`、`solid`、`plain`）。输入栏和通用按钮可用 `data-aa-material` 覆盖默认值，支持 `glass`（Regular）、`clear`、`blur`、`solid` 和 `inset`（填充可用 `--aa-fill`）、`outline`（线色可用 `--aa-stroke`）及 `plain`（自绘）。
 
 按需修改 `--aa-sheet-inset`（左右外距）、`--aa-sheet-bottom`（底距）、`--aa-header-inset`（头部内距）和 `--aa-header-gap`（相邻控件间距），均可设为 0。通栏默认外距为 0，头部内距和相邻间距为 8 px。圆角用 CSS `border-radius`，渐隐长度和底色用 `--aa-fade`、`--aa-sheet-color`。展开时头部自动避让 Workspace 切换按钮。
 
-`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。通栏面板背景默认延伸至底边，内容为同级的全页导航预留空间。自动布局时按安全区、底栏和展开输入栏的最大占位避让。没有常驻底栏时，正文可以滑过底部安全区，末尾默认留出安全距离。用 `--aa-footer-inset` 调整两侧缩进。
+`summary` 随面板移动并在收起时保留，可放搜索栏或按钮。固定在屏幕边缘的独立控件留在面板外。第二个子元素包裹滚动正文，可为空。视口布局可追加第三个子元素作为面板自己的常驻操作栏。通栏面板背景默认延伸至底边，内容为同级的全页导航预留空间。自动布局时按安全区、底栏和展开输入栏的最大占位避让。无面板页脚或展开输入栏时，正文可滚过安全区并延伸至全页悬浮玻璃底栏背后，末行保留滚出遮挡区的空间。用 `--aa-footer-inset` 调整两侧缩进。
 
 有底栏时收起仅折叠正文，保留底栏与头部。此时 HTML 的 `details.open` 保持为真，逻辑状态见 `summary[aria-expanded]` 或面板换档事件。高度、布局和交互选项见 `workspace read guide=h5.sheet`。
 
@@ -239,7 +243,7 @@ iOS 26 起使用系统液态玻璃，旧系统使用 `UIBlurEffect(.systemMateri
 
 直接在 `body` 下使用 `variant="inline"` 可取消固定。用 `--aa-height` 改行高，`--aa-dock-inset` 改悬浮栏左右间距，`--aa-indicator` 设置选中项阴影或下划线。自绘页面底栏可在 `body` 直属元素上设置 `data-aa-dock` 复用悬浮定位和面板避让。
 
-`aa-tabbar` 内直接放 `aa-tab`。用 selected 声明当前项，disabled 禁用单项。切换后触发 change，event.detail.tab 指向新选中项。在单项 click 中 preventDefault() 可取消本次切换。整栏加 manual 时由页面自己管理 selected。悬浮样式默认高 56 px，使用系统玻璃，iOS 26 起支持原生按压反馈。用 `--aa-tint` 调整颜色。用 `data-aa-press="none"` 关闭反馈，`material="plain"` 改为自绘背景。通体或行内栏需要玻璃时才显式设置 `data-appagent-glass="interactive"`。
+`aa-tabbar` 内直接放 `aa-tab`。用 selected 声明当前项，disabled 禁用单项。切换后触发 change，event.detail.tab 指向新选中项。在单项 click 中 preventDefault() 可取消本次切换。整栏加 manual 时由页面自己管理 selected。悬浮样式默认高 56 px，iOS 26 起使用常规液态玻璃并支持原生按压反馈，旧系统使用系统模糊材质。用 `--aa-tint` 调整颜色。用 `data-aa-press="none"` 关闭反馈，`material="clear|blur|plain"` 切换透明玻璃、模糊或自绘背景。通体或行内栏需要玻璃时才显式设置 `data-appagent-glass="interactive"`。
 
 ### 可选反馈
 
@@ -379,8 +383,9 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。
 - 离屏验证复用组件的布局与吸附计算，在微任务中完成排版，按合成触摸的时间间隔计算滑动速度，直接检查吸附终点。原生回执、真实惯性和触感需另行验收。
 - `type` 只触发输入，`input` 随后还提交更改。对多个元素使用 `observe` 和按 DOM 顺序的 `equals` 数组，操作目标仍须唯一。输入值改变但观察结果保持时，`changed` 为 false。验证实际变化使用 `change`，静态检查使用 `assert`。操作后紧跟的断言可作为该操作的检查，合并结果保留两步编号。
-- `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
-- 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。`layoutWarnings` 提示图标、裁切、选中偏移与重叠等问题。偏好视口面板的插槽仅在疑似固定的底部滚动区或紧贴面板的外部栏出现时，在同一离屏副本中试拖一次。顶部独立搜索和已声明的单档面板不要求跟随。同行同尺寸按钮即使外框对齐，内部图标容器也可能因文字行数不同而错位。对可见的同类图标容器提示超过 3 CSS px 的顶部偏差，跳过显式变换、独立定位和上下留白不同的布局。提示不改变步骤结果。没有问题时不增加模型回执。自绘实现可以保留。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
+- 只读测量用 `op=verify` 和 `steps=[{"action":"measure","target":"选择器"}]`。每次最多 8 项，不能混入交互步骤或写入。按请求顺序返回前台页面视口、首个命中框 [x,y,w,h]（CSS px）和实际原生材质或网页回退方式。多项命中补数量与末项框。按需附带面板头部样式、按钮可见高度和宿主浮层相交情况。中心未命中自身或后代时标记 centerCovered，不能单凭它判定整个控件不可用。页面或布局切换时丢弃过期结果。
+- 其他 `verify` 在一次性 WebKit 副本中使用当前文件、初始状态、布局和宿主页面脚本。支持点按、输入、上下拖动及 `scroll`。先用 `scroll` 检查屏外目标变为 `visible`，再执行后续操作。可用 `valid` 检查控件有效性。
+- 可见页面写入或编辑时尽力检查当前布局，显式验证还检查操作后的布局。`layoutWarnings` 提示图标、裁切、选中偏移与重叠等问题。发生冲突时附上验证副本中测得的相关尺寸（CSS px），例如内容与可用宽高、外框交叠宽×高、面板与控件各自的位移。相同警告保留最近一次检测到冲突时的数值，最多返回 6 条。需要前台实测时再用 `measure`。偏好视口面板的插槽仅在疑似固定的底部滚动区或紧贴面板的外部栏出现时，在同一离屏副本中试拖一次。顶部独立搜索和已声明的单档面板不要求跟随。同行同尺寸按钮即使外框对齐，内部图标容器也可能因文字行数不同而错位。对可见的同类图标容器提示超过 3 CSS px 的顶部偏差，跳过显式变换、独立定位和上下留白不同的布局。提示不改变步骤结果。没有问题时不增加模型回执。自绘实现可以保留。可用 aria-current 或 aria-selected 断言当前项。unsupportedActions 列出副本实际尝试调用且宿主未注册的页面动作。
 - 验证副本不转发宿主动作。操作中触发的原生调用记录在 `requiresDevice`，整体验证标记为未通过，保留各步 DOM 结果。`domPassed` 在涉及原生调用或不支持的动作时单独说明网页断言的结果。用 `top` 验证控件位置，用 `open` 验证面板的逻辑展开状态。加载时跳过的调用列在 `skippedNativeDuringLoad`。原生手势、插槽反馈需在设备验证。
 - 独立的 `input[type=number]` 仅在提交更改时按显式 `min`、`max` 收敛越界数值，并重新触发 `input` 让关联内容更新。表单内控件和自定义错误沿用页面校验。
 - 文件和状态变更提交到会话后立即返回概览。前台的 `show_layer`、`hide_layer` 和不带路径的 `read` 可返回 `live`（触摸、加载失败、脚本错误）。页面重新加载期间的实况可能尚未就绪。
@@ -453,6 +458,12 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 - 当前插槽的 content / state 变化也会 bind；字典没变或只改 H5 时不重新绑定。宿主按差异应用，避免重置未变的用户交互。
 - 同一会话、同一轮工作区内，只改标题、插槽数据或 H5 state 时复用页面，保留滚动位置和焦点。文件变化、插槽背景在透明与不透明之间切换或切换工作区实例时重新加载。
 - 文档替换即失效旧 invoke 占用和回调，新文档不等待旧文档超时；已经发给宿主的动作不会因此取消。
+
+## TODO（预览版后）
+
+- [ ] 用多组不同布局的参考图重复生成，对比指南调整前后按钮组和网格的复用情况。分别记录是否读到组件说明、是否保留自定义图标和交互、首屏可见内容、耗时及工具调用次数。
+- [ ] 若自绘仍频繁造成遮挡或点击区域过小，评估按需给出等效组件建议。先验证误报率和修复收益，保留自定义实现，暂缓自动替换和强制复用。
+- [ ] 仅当现有尺寸警告仍无法解释反复修改时，再评估跨组件布局推断。对照前台测量与验证副本，覆盖安全区、面板不同档位及底栏叠放，避免对正常布局增加回执。
 
 ## 测试
 

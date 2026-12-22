@@ -219,7 +219,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             "data": .object(description: "write/set_data: business strings, null removes. Read via workspace.data and appagent:data."),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
             "guides": .array(description: "read 1–8 guide names together.", items: .string()),
-            "steps": .array(description: "Isolated DOM checks on write/edit or verify. Syntax in h5.verify.",
+            "steps": .array(description: "DOM checks or live verify/measure. See h5.verify.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "Read or edit. Edit defaults to index.html."),
             "offset": .integer(description: "Resume read at nextOffset.", minimum: 0),
@@ -371,6 +371,16 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             guard ["verify", "write", "edit"].contains(op), let steps = arguments["steps"]?.arrayValue, (1...8).contains(steps.count),
                   let data = try? JSONEncoder().encode(steps), data.count <= 8192 else {
                 return .error("verify, write or edit accepts 1–8 steps (8 KiB total)")
+            }
+        }
+        if let steps = arguments["steps"]?.arrayValue, steps.contains(where: {
+            $0["action"]?.stringValue == "measure"
+        }) {
+            guard op == "verify", steps.allSatisfy({ step in
+                step["action"]?.stringValue == "measure" && step.objectValue?.count == 2 &&
+                    step["target"]?.stringValue?.isEmpty == false
+            }) else {
+                return .error("Use measure with target only in a separate verify call.")
             }
         }
         if op == "verify", let steps = arguments["steps"]?.arrayValue {

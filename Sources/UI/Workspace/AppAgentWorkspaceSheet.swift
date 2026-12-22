@@ -174,6 +174,9 @@ public enum AppAgentWorkspaceSheet {
             object-fit:cover;
             border-radius:inherit;
         }
+        :where(details[data-aa-fading] > summary > [data-aa-field]:not([data-aa-field="plain"],[data-aa-material="plain"])) {
+            --aa-field-radius:999px;
+        }
         :where(details[data-appagent-sheet="floating"] > summary) {
             --aa-field-height:44px;
             --aa-field-radius:999px;
@@ -265,6 +268,13 @@ public enum AppAgentWorkspaceSheet {
             font:400 17px/1.25 -apple-system,system-ui,sans-serif;
             --aa-default-icon-size:20px;
         }
+        /* A leading symbol has no button padding of its own. Keep icon-only hit targets centered. */
+        :where([data-aa-field]:not([data-aa-field="plain"]):has(> aa-icon:first-child)) {
+            padding-inline-start:16px;
+        }
+        :where([data-aa-field]:not([data-aa-field="plain"]):has(> button:first-child:not([data-aa-icon-only]) > aa-icon:first-child)) {
+            padding-inline-start:10px;
+        }
         :where([data-aa-field] > :is(input,button)) {
             display:flex;
             align-items:center;
@@ -278,7 +288,8 @@ public enum AppAgentWorkspaceSheet {
             padding:0 6px;
             gap:8px;
         }
-        :where([data-aa-field] > input,[data-aa-field] > button:first-child:not(:has(~ input))) {
+        :where([data-aa-field] > input,[data-aa-field] > button:first-child:not(:has(~ input)),
+               [data-aa-field]:not([data-aa-field="plain"]) > aa-icon:first-child + button:not([data-aa-icon-only],:has(~ input))) {
             flex:1;
             min-width:0;
             justify-content:flex-start;
@@ -308,7 +319,7 @@ public enum AppAgentWorkspaceSheet {
         :where([data-aa-field]) > button[data-aa-button][data-aa-icon-only] {
             --aa-default-icon-size:20px;
         }
-        :where(details[data-appagent-sheet-material="solid"]) {
+        :where(details[data-appagent-sheet-material="solid"]:not([data-aa-fading])) {
             background:var(--aa-sheet-color,Canvas);
         }
         :is([data-aa-field],button[data-aa-button])[data-aa-material="solid"] {
@@ -318,10 +329,14 @@ public enum AppAgentWorkspaceSheet {
             background:transparent; border:1px solid var(--aa-stroke,GrayText);
         }
         :is([data-aa-field],button[data-aa-button])[data-aa-material="inset"],
-        details:is([data-appagent-sheet-material="solid"],[data-appagent-sheet-material="plain"])
+        details:is([data-appagent-sheet-material="solid"],[data-appagent-sheet-material="plain"]):not([data-aa-fading])
             [data-aa-field]:not([data-aa-field="plain"],[data-aa-material]) {
             background:var(--aa-fill,rgba(118,118,128,.12));
             -webkit-backdrop-filter:none; backdrop-filter:none;
+        }
+        /* On an opaque sheet WebKit can only blur a flat color. Keep the field distinguishable. */
+        details[data-appagent-sheet-material="solid"]:not([data-aa-fading]) [data-aa-field]:not([data-aa-field="plain"],[data-aa-native-surface]):is([data-aa-material="glass"],[data-aa-material="blur"]) {
+            background-color:var(--aa-fill,rgba(118,118,128,.12));
         }
         details[data-appagent-sheet]:where(:not([data-aa-fading])) > summary::before {
             content: "";
@@ -356,13 +371,21 @@ public enum AppAgentWorkspaceSheet {
             right:var(--aa-footer-inset,0px);
             margin:0;
         }
-        /* Move the safe inset inside scrolling content. Only a fixed footer or input blocks it. */
+        /* Keep the detents and collapsed header above the bar. Only the scrollable body extends under it. */
         details[data-appagent-sheet][data-appagent-sheet-layout="viewport"][open]:not([data-aa-has-footer]) {
             --sheet-body-inset: var(--sheet-obstruction);
             padding-bottom: var(--sheet-body-inset);
         }
         :where(details[data-appagent-sheet-layout="viewport"]:not([data-aa-has-footer]) > :nth-child(2)) {
             padding-bottom: max(0px, calc(var(--sheet-inner-bottom) - var(--sheet-body-inset, 0px)));
+        }
+        details[data-appagent-sheet][data-appagent-sheet-layout="viewport"][open][data-aa-scroll-under]:not([data-aa-has-footer]) {
+            --sheet-body-inset:0px;
+        }
+        details[data-aa-scroll-under][open] > :nth-child(2) {
+            /* A page's inline padding shorthand must not hide the last row behind the bar. */
+            padding-bottom:var(--sheet-inner-bottom) !important;
+            scroll-padding-bottom:var(--sheet-inner-bottom);
         }
         details[data-appagent-sheet][data-aa-collapsed]:not([data-appagent-sheet-dragging]) > :nth-child(2) {
             visibility:hidden;
@@ -432,7 +455,10 @@ public enum AppAgentWorkspaceSheet {
                 // WebKit can still have its pre-resize viewport when the host reports new insets.
                 // Read the bar's own bottom edge and size together, never mix the two viewports.
                 const barStyle = bar && getComputedStyle(bar);
-                const reserved = bar?.offsetHeight && barStyle.position === "fixed"
+                // A page bar can also be anchored to the bottom of an absolute, full-screen layout.
+                const pinned = barStyle?.position === "fixed" || (barStyle?.position === "absolute" &&
+                    bar.matches("aa-tabbar") && bar.getBoundingClientRect().top >= innerHeight / 2);
+                const reserved = bar?.offsetHeight && pinned
                     ? Math.max(0, bar.offsetHeight + (parseFloat(barStyle.bottom) || 0) + (parseFloat(barStyle.marginBottom) || 0)) : 0;
                 const override = document.body?.dataset.aaInputLift;
                 const custom = override?.trim() && Number.isFinite(Number(override)) && Number(override) >= 0;
@@ -470,6 +496,8 @@ public enum AppAgentWorkspaceSheet {
                 // Native details hides all siblings of summary when closed. Keep the footer mounted
                 // and collapse only the body for the three-part layout.
                 const footer = sheetFooter(sheet);
+                sheet.toggleAttribute("data-aa-scroll-under", !footer && !inputClearance && reserved > 0 &&
+                    !!pageBar?.matches('\(AppAgentWorkspaceGlassBridge.floatingTabs)'));
                 if (footer) {
                     sheet.open = true;
                     observeChrome(footer);

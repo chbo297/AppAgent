@@ -136,6 +136,17 @@ public final class AgentWorkspaceUI: NSObject {
                 throw AppAgentWorkspaceH5Error.invalid("Verification needs this session’s visible H5 layout. Use workspace(op: switch_view, target: workspace, trigger: now), then retry verify.")
             }
             let snapshot = session.workspace
+            if steps.first?["action"]?.stringValue == "measure" {
+                let selectors = steps.compactMap {
+                    $0["target"]?.stringValue
+                }
+                let result = try await page.measureLayout(selectors, session: session)
+                guard session.workspace == snapshot, session.isEditingDisplayedWorkspace,
+                      ui.page === page, ui.isShowing(pageId: session.id) else {
+                    throw AppAgentWorkspaceH5Error.invalid("Workspace changed during measurement")
+                }
+                return result
+            }
             let scripts = page.host?.workspaceDocumentScripts() ?? []
             let report = try await AppAgentWorkspaceVerifier.run(workspace: snapshot, layout: layout,
                                                                  steps: steps, scripts: scripts,

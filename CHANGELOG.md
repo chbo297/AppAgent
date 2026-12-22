@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Include relevant geometry in workspace layout warnings and clarify how to combine custom artwork and actions with button groups.
+
+- Add optional action rows and icon grids with adjustable density and separate tap and face heights. Support live layout and material checks in workspace verify, plus opt-in foreground glass capture for native slots.
+
+- Let sheet content scroll behind floating glass tabs while keeping the last row reachable. Keep regular native glass visible on floating tabs and capsule fields in fading headers. Avoid false glass warnings in offscreen verification.
+
 - Allow hosts to opt declared bulk slot commands into a 2 MiB JSON budget while retaining 16 KiB for ordinary commands.
 
 - Let independent Workspace reads opt into concurrent slot updates while keeping host actions serialized.

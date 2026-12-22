@@ -409,7 +409,19 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             return step.change === "increase" ? after > before : after < before;
         }
         // Layout hints never decide whether a page may be saved.
-        const warnings = new Set();
+        // Keep one message per conflict across the initial and final checks, with the latest measurements.
+        const warnings = new Map();
+        function warn(message, measurement) {
+            warnings.set(message, measurement ? message+" ("+measurement+")" : message);
+        }
+        function overlap(a, b) {
+            const w = Math.min(a.right,b.right) - Math.max(a.left,b.left);
+            const h = Math.min(a.bottom,b.bottom) - Math.max(a.top,b.top);
+            return w > 0 && h > 0 ? [w,h] : null;
+        }
+        function dimensions(size) {
+            return size && size.map(Math.round).join("×")+"px";
+        }
         const glassSelector = '\(AppAgentWorkspaceGlassBridge.selector)';
         function inspectGlass(node, style, label) {
             const surface = node.closest(glassSelector);
@@ -421,10 +433,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             const alpha = color.startsWith("rgba(") ? parseFloat(color.split(",").pop()) : 1;
             const filter = style.backdropFilter || style.webkitBackdropFilter;
             if (alpha * Number(style.opacity) >= 0.8 || (filter && filter !== "none")) {
-                warnings.add(label+" masks native glass. Use a transparent background without CSS blur.");
+                warn(label+" masks native glass. Use a transparent background without CSS blur.");
             }
             if (["Top","Bottom","Left","Right"].some(side => parseFloat(style["border"+side+"Width"]) > 0)) {
-                warnings.add(label+" adds a glass border. Keep only if intended.");
+                warn(label+" adds a glass border. Keep only if intended.");
             }
         }
         // Component suggestions are optional. Only occupied, overlapping controls produce warnings.
@@ -493,17 +505,30 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             const dy = panel.getBoundingClientRect().top - top;
             if (!main && Math.abs(dy) < 2) {
-                warnings.add("Bottom panel stayed fixed on drag. If movable, use h5.sheet with attached search in summary.");
+                warn("Bottom panel stayed fixed on drag. If movable, use h5.sheet with attached search in summary.",
+                     "top "+Math.round(top)+"px");
             }
-            if (bar && dy < -12 && Math.abs(bar[0].getBoundingClientRect().top - bar[1] - dy) > 8 &&
-                getComputedStyle(bar[0]).visibility === "visible") {
-                warnings.add("Bar above panel did not follow. Put attached controls in summary or use data-aa-above.");
+            if (bar && dy < -12 && getComputedStyle(bar[0]).visibility === "visible") {
+                const barDY = bar[0].getBoundingClientRect().top - bar[1];
+                if (Math.abs(barDY - dy) > 8) {
+                    warn("Bar above panel did not follow. Put attached controls in summary or use data-aa-above.",
+                         "bar moved "+Math.round(barDY)+"px, panel "+Math.round(dy)+"px");
+                }
             }
         }
         // Inspect the final layout once, including verification runs with interaction steps.
         function materialHint() {
             if (!layout.hasSlot) {
                 return;
+            }
+            const opaque = 'details[data-appagent-sheet-material="solid"]:not([data-aa-fading])';
+            const glassField = '[data-aa-field]:not([data-aa-field="plain"]):is([data-aa-material="glass"],[data-aa-material="clear"],[data-aa-material="blur"])';
+            for (const field of document.querySelectorAll(opaque + " " + glassField)) {
+                const rect = field.getBoundingClientRect();
+                if (rect.width && rect.height && rect.top < innerHeight && rect.bottom > 0 &&
+                    getComputedStyle(field).visibility === "visible") {
+                    return "Solid sheet blocks the field backdrop. Omit solid for native glass.";
+                }
             }
             const plain = '[data-aa-floating="plain"],[data-aa-field="plain"],details[data-appagent-sheet-material="plain"],body > aa-tabbar[material="plain"]:not([variant="inline"],[variant="full"])';
             let count = 0;
@@ -576,8 +601,9 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
                 const cover = hit?.closest('details[data-appagent-sheet],section,aside,[role=dialog]');
                 if (cover && !button.contains(hit) && !cover.contains(button) && visiblePoint(button)) {
-                    warnings.add((button.getAttribute("aria-label") || button.id || "Button").slice(0,40) +
-                        " partially covered by panel. Place its group above the sheet with data-aa-above.");
+                    warn((button.getAttribute("aria-label") || button.id || "Button").slice(0,40) +
+                         " partially covered by panel. Place its group above the sheet with data-aa-above.",
+                         dimensions(overlap(r, cover === sheet ? panel : cover.getBoundingClientRect())));
                 }
                 if (sheet && !anchor) {
                     const gap = edge - bounds.bottom;
@@ -585,7 +611,8 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                         initialGaps.set(group,gap);
                     }
                     if (initialGaps.has(group) && gap < -2 && Math.abs(gap-initialGaps.get(group)) > 8) {
-                        warnings.add("Controls no longer follow the sheet after dragging. Use data-aa-above.");
+                        warn("Controls no longer follow the sheet after dragging. Use data-aa-above.",
+                             "gap "+Math.round(initialGaps.get(group))+" → "+Math.round(gap)+"px");
                     }
                 }
             }
@@ -603,7 +630,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 if ((style.backgroundColor.startsWith("rgb(") || solidGradient) && Number(style.opacity) === 1 &&
                     style.display !== "contents" && style.backgroundClip !== "text") {
                     const label = node === anchor ? "Slot anchor" : node.localName;
-                    warnings.add(label+" background may hide the native slot. Keep the slot area transparent and color only panels.");
+                    warn(label+" background may hide the native slot. Keep the slot area transparent and color only panels.");
                     return;
                 }
             }
@@ -643,7 +670,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             }
             const delta = Math.abs(box.top-peer.box.top);
             if (delta > 3) {
-                warnings.add("Icon tops differ by "+Math.round(delta)+"px between "+peer.label+" and "+label+".");
+                warn("Icon tops differ by "+Math.round(delta)+"px between "+peer.label+" and "+label+".");
             }
         }
         function inspectLayout() {
@@ -665,14 +692,14 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 const icon = node.matches("aa-icon") ? node : node.shadowRoot?.querySelector("aa-icon");
                 if (icon?.hasAttribute("data-aa-missing") && !icon.hasAttribute("src")
                     && !icon.getAttribute("name")?.startsWith("host:")) {
-                    warnings.add(label+" missing symbol "+String(icon.getAttribute("name")).slice(0,64));
+                    warn(label+" missing symbol "+String(icon.getAttribute("name")).slice(0,64));
                 }
                 if (node.matches("aa-icon")) {
                     continue;
                 }
                 const glyph = /^[\\u2300-\\u23ff\\u25a0-\\u25ff\\u2600-\\u27bf\\u2b00-\\u2bff]|[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]/;
                 if (text.length <= 24 && glyph.test(text) && !node.querySelector("svg,img,aa-icon") && !icon) {
-                    warnings.add(label+' placeholder glyph. Use aa-icon with a matching SF Symbol [h5.icon].');
+                    warn(label+' placeholder glyph. Use aa-icon with a matching SF Symbol [h5.icon].');
                 }
                 const style = getComputedStyle(node);
                 if (node.matches("button") && text) {
@@ -683,10 +710,10 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 }
                 if (node.clientWidth && node.scrollWidth > node.clientWidth+2 && ["hidden","clip"].includes(style.overflowX)
                     && style.textOverflow !== "ellipsis") {
-                    warnings.add(label+" content clipped horizontally");
+                    warn(label+" content clipped horizontally", node.scrollWidth+" > "+node.clientWidth+"px");
                 }
                 if (node.clientHeight && node.scrollHeight > node.clientHeight+2 && ["hidden","clip"].includes(style.overflowY)) {
-                    warnings.add(label+" content clipped vertically");
+                    warn(label+" content clipped vertically", node.scrollHeight+" > "+node.clientHeight+"px");
                 }
                 if (!node.matches("aa-tab[selected],[aria-selected=true],[aria-current]:not([aria-current=false]),nav .active,.nav .active,.tabbar .active")) {
                     continue;
@@ -700,16 +727,15 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                 const top = Math.round(rect.top - bar.top - (parseFloat(padding?.paddingTop) || 0));
                 const bottom = Math.round(bar.bottom - rect.bottom - (parseFloat(padding?.paddingBottom) || 0));
                 if (rect.height >= bar.height*0.65 && Math.abs(top-bottom) > 2) {
-                    warnings.add(label+" selected inset top/bottom "+top+"/"+bottom+"px; check centering");
+                    warn(label+" selected inset top/bottom "+top+"/"+bottom+"px; check centering");
                 }
                 for (const sibling of parent.children) {
                     if (sibling === node || !sibling.matches(controls)) {
                         continue;
                     }
-                    const peer = sibling.getBoundingClientRect();
-                    if (Math.min(rect.bottom,peer.bottom)-Math.max(rect.top,peer.top) > 2 &&
-                        Math.min(rect.right,peer.right)-Math.max(rect.left,peer.left) > 2) {
-                        warnings.add(label+" overlaps another tab");
+                    const size = overlap(rect,sibling.getBoundingClientRect());
+                    if (size && size[0] > 2 && size[1] > 2) {
+                        warn(label+" overlaps another tab", dimensions(size));
                         break;
                     }
                 }
@@ -819,7 +845,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             report.componentHints = tips;
         }
         if (warnings.size) {
-            report.layoutWarnings = Array.from(warnings).slice(0,6);
+            report.layoutWarnings = Array.from(warnings.values()).slice(0,6);
         }
         return report;
         """
