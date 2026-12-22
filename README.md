@@ -43,7 +43,7 @@ Add the package to your app and select the `AppAgent` product.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.1.2")
+    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.2.0")
 ],
 targets: [
     .target(
