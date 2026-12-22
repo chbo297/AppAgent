@@ -396,7 +396,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 页面用 `const slot = appAgent.workspace.slot(name)` 获取接口。`slot.on(event, callback)` 可在首个布局前订阅，
 返回取消函数，监听随文档销毁。`slot.capabilities` 在有效布局到达后返回 commands/events 字典；
 此时 `await slot.invoke(command, args)` 返回 `{ok,result}` 或 `{ok:false,error}`。
-命令参数及事件载荷最多 16 KiB。插槽命令与宿主 invoke、requestChanges 默认共用一个在途请求，忙时返回 code=busy。独立读取可用 `hostApp.invoke(name,args,{allowSlotCommands:true})`，允许同时进行一个插槽命令。宿主动作之间、插槽命令之间仍各自串行。不要对导航和提交操作使用此选项。合并连续刷新，只提交最新状态，不在逐帧、布局或回调中无限重试。页面首次展示或重载时，可调用宿主声明的读取命令获取当前值。
+命令参数默认最多 16 KiB。宿主可在 `AppAgentWorkspaceSlot.bulkCommands` 中指定已声明的批量命令，每次最多 2 MiB（按序列化后的 JSON 字节数计）。该配置不增加命令权限。事件和宿主动作参数仍最多 16 KiB。插槽命令与宿主 invoke、requestChanges 默认共用一个在途请求，忙时返回 code=busy。独立读取可用 `hostApp.invoke(name,args,{allowSlotCommands:true})`，允许同时进行一个插槽命令。宿主动作之间、插槽命令之间仍各自串行。不要对导航和提交操作使用此选项。合并连续刷新，只提交最新状态，不在逐帧、布局或回调中无限重试。页面首次展示或重载时，可调用宿主声明的读取命令获取当前值。
 
 原生分发使用 `__appAgentSlotEvent(documentID,binding,slot,name,payload)`，
 接收命令使用 `slotCommand`（slot、binding、command、args、callID）。SDK 验证当前文档、会话、绑定和能力声明；

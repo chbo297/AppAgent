@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Allow hosts to opt declared bulk slot commands into a 2 MiB JSON budget while retaining 16 KiB for ordinary commands.
+
 - Let independent Workspace reads opt into concurrent slot updates while keeping host actions serialized.
 
 - Reuse measured chat row heights and completed step summaries when reopening activity details. Keep the existing row animations and clear diagnostic text on collapse.

@@ -1346,15 +1346,16 @@ final class AppAgentWorkspacePageVC: UIViewController, WKNavigationDelegate {
         }
         guard isWorkspaceActive, isPageReady, canHandleBridgeMessage(), host?.workspaceIsEnabled() == true,
               let slot = body["slot"] as? String, let binding = body["binding"] as? String, binding == channel(slot)?.id,
-              let name = body["command"] as? String, descriptor(slot)?.commands[name] != nil,
+              let name = body["command"] as? String, let descriptor = descriptor(slot), descriptor.commands[name] != nil,
               let endpoint = mountedView(slot) as? any AppAgentWorkspaceInteractiveSlot,
               let args = body["args"] as? [String: Any], JSONSerialization.isValidJSONObject(args),
               let data = try? JSONSerialization.data(withJSONObject: args) else {
             deliverInvokeResult(callID: callID, output: .error("slot command unavailable or invalid arguments"))
             return
         }
-        guard data.count <= 16_384 else {
-            deliverInvokeResult(callID: callID, output: .error("slot arguments exceed 16 KiB; reduce the payload before retrying"))
+        let limit = descriptor.argumentByteLimit(for: name)
+        guard data.count <= limit else {
+            deliverInvokeResult(callID: callID, output: .error("slot arguments exceed \(limit / 1024) KiB; reduce the payload before retrying"))
             return
         }
         guard let arguments = try? JSONDecoder().decode([String: JSONValue].self, from: data) else {

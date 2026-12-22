@@ -28,6 +28,15 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     public let commands: [String: String]
     public let events: [String: String]
 
+    /// Only the host can opt declared batch commands into a larger request budget.
+    private let bulkCommands: Set<String>
+    static let defaultArgumentKiB = 16
+    static let bulkArgumentKiB = 2048
+
+    public func argumentByteLimit(for command: String) -> Int {
+        (bulkCommands.contains(command) ? Self.bulkArgumentKiB : Self.defaultArgumentKiB) * 1024
+    }
+
     /// 详情按需读取，命令和事件仍属于同一插槽。分组不改变权限和绑定。
     public struct Topic: Sendable, Equatable {
         let title: String
@@ -42,10 +51,11 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
             self.events = events
         }
 
-        var guide: String {
+        func guide(for slot: AppAgentWorkspaceSlot) -> String {
             var lines = [detail]
             for key in commands.keys.sorted() {
-                lines.append("Command \(key): " + (commands[key] ?? ""))
+                let budget = slot.bulkCommands.contains(key) ? " (up to \(bulkArgumentKiB) KiB)" : ""
+                lines.append("Command \(key)\(budget): " + (commands[key] ?? ""))
             }
             for key in events.keys.sorted() {
                 lines.append("Event \(key): " + (events[key] ?? ""))
@@ -58,7 +68,8 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
     let topics: [String: Topic]
 
     public init(name: String, summary: String, designGuide: String? = nil, supportsDOMAnchor: Bool = false,
-                commands: [String: String] = [:], events: [String: String] = [:], topics: [String: Topic] = [:]) {
+                commands: [String: String] = [:], events: [String: String] = [:], topics: [String: Topic] = [:],
+                bulkCommands: Set<String> = []) {
         overview = Topic(summary, detail: "", commands: commands, events: events)
         self.topics = topics.filter { key, _ in
             SessionWorkspaceLimits.isValidSlotName(key)
@@ -76,6 +87,7 @@ public struct AppAgentWorkspaceSlot: Sendable, Equatable {
                 existing
             }
         }
+        self.bulkCommands = bulkCommands.intersection(allCommands.keys)
         self.commands = allCommands
         self.events = allEvents
         self.name = name
@@ -172,8 +184,9 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             if !slot.commands.isEmpty || !slot.events.isEmpty {
                 guide += "\nUse appAgent.workspace.slot('\(slot.name)').invoke(name, args) returning {ok,result|error}, "
                     + "and .on(name, payload => ...) returning an unsubscribe function."
-                    + " Slot arguments are limited to 16 KiB. Serialize slot and host calls together, coalescing repeated updates."
-                guide += slot.overview.guide
+                    + " Slot arguments default to \(AppAgentWorkspaceSlot.defaultArgumentKiB) KiB unless marked otherwise."
+                    + " Coalesce repeated updates and serialize calls by default."
+                guide += slot.overview.guide(for: slot)
             }
             if let design = slot.designGuide, !design.isEmpty {
                 guide += "\n" + design
@@ -184,7 +197,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 }
                 let name = slot.name + "." + key
                 guide += "\n" + topic.title + " [guide=\(name)]"
-                guides[name] = topic.guide
+                guides[name] = topic.guide(for: slot)
             }
             guides[slot.name] = guide
         }

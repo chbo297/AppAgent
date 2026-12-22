@@ -510,6 +510,21 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertFalse(tool.description.contains("data-appagent-slot"))
     }
 
+    func testBulkArgumentBudgetAppliesOnlyToDeclaredCommands() throws {
+        let slot = AppAgentWorkspaceSlot(name: "canvas", summary: "Canvas", commands: ["pick": "id"], topics: [
+            "layers": .init("Layers", detail: "Layer details", commands: ["draw": "items"])
+        ], bulkCommands: ["draw", "unknown"])
+        XCTAssertEqual(slot.argumentByteLimit(for: "draw"), 2 * 1024 * 1024)
+        XCTAssertEqual(slot.argumentByteLimit(for: "pick"), 16 * 1024)
+        XCTAssertNil(slot.commands["unknown"])
+        XCTAssertEqual(slot.argumentByteLimit(for: "unknown"), 16 * 1024)
+        let other = AppAgentWorkspaceSlot(name: "other", summary: "Other", commands: ["draw": "items"])
+        XCTAssertEqual(other.argumentByteLimit(for: "draw"), 16 * 1024)
+        let tool = AppAgentWorkspaceTool(slots: [slot])
+        XCTAssertTrue(try XCTUnwrap(tool.guides["canvas.layers"]).contains("Command draw (up to 2048 KiB)"))
+        XCTAssertTrue(try XCTUnwrap(tool.guides["canvas"]).contains("16 KiB"))
+    }
+
     func testSlotTopicsKeepBindingsAndLoadDetailsOnlyOnDemand() throws {
         let slot = AppAgentWorkspaceSlot(name: "canvas", summary: "Canvas", commands: ["pick": "id"], topics: [
             "layers": .init("Layers", detail: "Layer details", commands: ["hide": "ids"], events: ["hidden": "id"]),
