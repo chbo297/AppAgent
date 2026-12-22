@@ -437,6 +437,57 @@ extension H5Tests {
                 ])
             try require(report.objectValue?["passed"] == .bool(true) && report.objectValue?["layoutWarnings"] == nil, "\(report)")
         }
+        run("button/press keeps transparent padding and respects custom and disabled states") {
+            let browser = try H5Browser(content: page("""
+                <style>
+                  #tile {
+                      width:96px; border:none; background:transparent;
+                  }
+                  #tile span {
+                      display:block; width:32px; height:32px; border-radius:50%; background:blue;
+                  }
+                  #custom:active {
+                      opacity:.65;
+                  }
+                </style>
+                <button id="tile"><span></span>Home</button>
+                <button data-aa-button data-aa-material="plain" id="plain">Save</button>
+                <aa-tab id="tab" selected>Map</aa-tab>
+                <button id="custom">Custom</button>
+                <button id="locked" data-aa-button disabled>Off</button>
+                <button id="busy" aria-busy="true">Loading</button>
+                <button id="native" data-aa-native-button>Glass</button>
+                <div data-aa-floating data-aa-native-surface><button id="glassItem">Layer</button></div>
+                <div data-aa-press="none"><button id="quiet">Quiet</button></div>
+                """))
+            defer {
+                browser.close()
+            }
+            try browser.load()
+
+            // Hold :active deterministically in this test document without dispatching a click.
+            try browser.assertJS("""
+                (() => {
+                    const css = node => getComputedStyle(node);
+                    const before = css(tab).backgroundColor;
+                    const rules = Array.from(document.querySelectorAll('style'));
+                    if (!rules.some(s => s.textContent.includes('-webkit-tap-highlight-color:transparent'))) {
+                        return false;
+                    }
+                    for (const style of rules) {
+                        style.textContent = style.textContent.replaceAll(':active', '[data-down]');
+                    }
+                    const controls = [tile,plain,tab,custom,locked,busy,native,glassItem,quiet];
+                    controls.forEach(node => node.toggleAttribute('data-down', true));
+                    const ok = [tile,plain,tab].every(node => css(node).opacity === '0.84') &&
+                        css(tile).backgroundColor === 'rgba(0, 0, 0, 0)' && tile.offsetWidth === 96 &&
+                        css(tab).backgroundColor === before && css(custom).opacity === '0.65' &&
+                        css(locked).opacity === '0.45' && [busy,native,glassItem,quiet].every(node => css(node).opacity === '1');
+                    controls.forEach(node => node.removeAttribute('data-down'));
+                    return ok && css(tile).opacity === '1' && tab.hasAttribute('selected');
+                })()
+                """)
+        }
         run("button/short icon syntax, custom content and adaptive sizing") {
             let browser = try H5Browser(content: page("""
                 <button id="simple" data-aa-button icon="house">Home</button>

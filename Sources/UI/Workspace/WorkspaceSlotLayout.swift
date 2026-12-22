@@ -73,6 +73,20 @@ struct WorkspaceSlotLayout: Equatable {
 import UIKit
 import BODragScroll
 
+/// Keep the system button's layout and tint. Only its visible content responds to a press.
+final class WorkspaceActionButton: UIButton {
+    override var isHighlighted: Bool {
+        didSet {
+            guard isEnabled, oldValue != isHighlighted else {
+                return
+            }
+            let opacity: CGFloat = isHighlighted ? 0.84 : 1
+            imageView?.alpha = opacity
+            titleLabel?.alpha = opacity
+        }
+    }
+}
+
 /// Only outer geometry belongs here. Each slot lays out its own contents.
 @MainActor
 final class WorkspaceCanvasLayout {
@@ -248,6 +262,12 @@ final class WorkspaceCanvasLayout {
         group.layer.cornerCurve = .continuous
         let background = WorkspaceSheetView.material(item.material)
         group.addSubview(background)
+        var usesGlass = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            usesGlass = (background as? UIVisualEffectView)?.effect is UIGlassEffect
+        }
+        #endif
         let stack = UIStackView()
         stack.axis = item.axis == "horizontal" ? .horizontal : .vertical
         stack.spacing = item.spacing ?? 0
@@ -259,7 +279,7 @@ final class WorkspaceCanvasLayout {
                 length.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
                 stack.addArrangedSubview(line)
             }
-            let button = UIButton(type: .system)
+            let button = usesGlass ? UIButton(type: .system) : WorkspaceActionButton(type: .system)
             button.setTitle(spec.text, for: .normal)
             if let name = spec.icon { button.setImage(UIImage(systemName: name), for: .normal) }
             button.accessibilityLabel = spec.text ?? spec.icon

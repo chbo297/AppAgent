@@ -64,10 +64,21 @@ public enum AppAgentWorkspaceControls {
             --aa-image-radius:var(--aa-radius,999px);
         }
         button[data-aa-button]:disabled { opacity:.45; cursor:default; }
-        button[data-aa-button]:enabled:active:not([data-aa-press="none"],[data-aa-native-button]) { opacity:.72; }
         """
 
     public static let styleSheet = """
+        /* WebKit paints the hit rectangle, including transparent padding. Fade only painted pixels. */
+        :where(button,aa-tab,[role="button"]) {
+            -webkit-tap-highlight-color:transparent;
+        }
+        :where(button,aa-tab,[role="button"]):where(:active:not(
+            :disabled,[disabled],[aria-disabled="true"],[aria-busy="true"],
+            [data-aa-native-button],[data-aa-native-surface],
+            :is([data-aa-floating],aa-tabbar,[data-appagent-glass="interactive"])[data-aa-native-surface] *,
+            [data-aa-press="none"],[data-aa-press="none"] *
+        )) {
+            opacity:.84;
+        }
         /* Text-only rows. A constrained stack shrinks each row to one line before scrolling. */
         :where([data-aa-text-stack]) {
             display:flex; flex-direction:column; gap:var(--aa-gap,4px);
@@ -149,6 +160,15 @@ public enum AppAgentWorkspaceControls {
 
     public static let script = #"""
         (() => {
+            // iOS WebKit needs a touch listener to apply :active while the finger is down.
+            // One passive listener covers dynamic controls without intercepting scroll or taps.
+            if (navigator.maxTouchPoints > 0) {
+                document.addEventListener("touchstart", () => {
+                }, {
+                    passive:true
+                });
+            }
+
             class Icon extends HTMLElement {
                 static observedAttributes = ["name","src","size","fit","shape"];
                 static avatars = new Set();

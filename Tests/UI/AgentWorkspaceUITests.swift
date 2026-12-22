@@ -2243,6 +2243,51 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertNil(disabledSession.tool(AppAgentWorkspaceTool.self))
     }
 
+    func testNativeFloatingPressPreservesHitAreaAndNeighbors() throws {
+        var data = SessionWorkspace()
+        let json = """
+        [{"type":"floating","id":"zoom","material":"solid","buttons":[
+            {
+                "icon":"plus","text":"Zoom","action":"map.zoom"
+            },
+            {
+                "icon":"minus","action":"map.out"
+            }
+        ]}]
+        """
+        data.layout = try JSONDecoder().decode([WorkspaceLayoutElement].self, from: Data(json.utf8))
+        let layout = WorkspaceCanvasLayout()
+        let canvas = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        var actions: [String] = []
+        layout.configure(canvas: canvas, data: data, views: [:], save: { _, _ in
+        }, action: {
+            actions.append($0.action)
+        })
+        defer {
+            layout.reset()
+        }
+        canvas.layoutIfNeeded()
+        let group = try XCTUnwrap(canvas.subviews.first)
+        let stack = try XCTUnwrap(group.subviews.last as? UIStackView)
+        let first = try XCTUnwrap(stack.arrangedSubviews.first as? UIButton)
+        let second = try XCTUnwrap(stack.arrangedSubviews.last as? UIButton)
+        let frame = first.frame
+        XCTAssertGreaterThanOrEqual(frame.height, 46)
+        first.isHighlighted = true
+        XCTAssertEqual(try XCTUnwrap(first.imageView).alpha, 0.84, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(first.titleLabel).alpha, 0.84, accuracy: 0.001)
+        XCTAssertEqual(first.backgroundColor?.cgColor.alpha ?? 0, 0)
+        XCTAssertEqual(first.frame, frame)
+        XCTAssertEqual(group.alpha, 1)
+        XCTAssertEqual(second.imageView?.alpha, 1)
+        first.isHighlighted = false
+        XCTAssertEqual(first.imageView?.alpha, 1)
+        XCTAssertEqual(first.titleLabel?.alpha, 1)
+        XCTAssertTrue(actions.isEmpty)
+        first.sendActions(for: .touchUpInside)
+        XCTAssertEqual(actions, ["map.zoom"])
+    }
+
     func testSheetWithImplicitIDUsesItsOwnSavedDetent() async throws {
         var data = SessionWorkspace()
         let json = #"[{"type":"sheet","slot":"aa_h5","detents":[0.25,0.75],"follow":false},{"type":"fill","slot":"front","layer":20}]"#

@@ -78,8 +78,8 @@ public final class AppAgentWorkspaceMetricSlot: NSObject, AppAgentWorkspaceSlotV
     private let cards = UIStackView()
     private let trace = UILabel()
     private let notice = UILabel()
-    private let pinButton = UIButton(type: .system)
-    private let undoButton = UIButton(type: .system)
+    private let pinButton = WorkspaceActionButton(type: .system)
+    private let undoButton = WorkspaceActionButton(type: .system)
     private let timeFormatter = DateFormatter()
     private let numberFormatter = NumberFormatter()
 
@@ -446,7 +446,7 @@ public final class AppAgentWorkspaceMetricSlot: NSObject, AppAgentWorkspaceSlotV
             }
             self.changePins(previous, undo: true)
         }
-        let traceButton = UIButton(type: .system)
+        let traceButton = WorkspaceActionButton(type: .system)
         configure(traceButton, title: "查看原消息", id: "workspace-metric-trace") { [weak self] in
             self?.toggleTrace()
         }
@@ -482,7 +482,7 @@ public final class AppAgentWorkspaceMetricSlot: NSObject, AppAgentWorkspaceSlotV
     private final class MetricRow: UIStackView {
         let valueLabel = UILabel()
         let detailLabel = UILabel()
-        let removeButton = UIButton(type: .system)
+        let removeButton = WorkspaceActionButton(type: .system)
 
         init() {
             super.init(frame: .zero)

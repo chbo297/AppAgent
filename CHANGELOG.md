@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reuse measured chat row heights and completed step summaries when reopening activity details. Keep the existing row animations and clear diagnostic text on collapse.
 
+- Keep transparent padding clear on Workspace buttons and tabs and soften pressed-state dimming on native controls.
+
 - Update the current reply in place when a session snapshot leaves the chat history unchanged. This avoids reloading the table and preserves text selection and actions on earlier replies.
 
 - Keep individual tool failures in expanded activity details while a turn runs and after it answers. Preserve failure indicators for unsuccessful turns.
