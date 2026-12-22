@@ -513,7 +513,7 @@ public final class AISessionManager: @unchecked Sendable {
             turnRecords: snapshot.turnRecords ?? [], metadata: snapshot.metadata,
             permissionGrants: Set(snapshot.permissionGrants ?? []),
             chatPanel: snapshot.chatPanel ?? .half,
-            workspace: workspace, selectedWorkspaceRunID: snapshot.selectedWorkspaceRunID,
+            workspace: workspace, selectedWorkspaceRunID: snapshot.selectedWorkspaceRunID, workspaceStore: snapshot.workspaceStore,
             recoveryState: snapshot.recoveryState
         )
         // 进程死过一次：标「上次中断」，不自动重放有副作用的工具。
@@ -570,7 +570,7 @@ public final class AISessionManager: @unchecked Sendable {
                                        ownerAgentID: old.ownerAgentID,
                                        permissionGrants: old.permissionGrants,
                                        chatPanel: old.chatPanel, workspace: old.workspace,
-                                       selectedWorkspaceRunID: old.selectedWorkspaceRunID)
+                                       selectedWorkspaceRunID: old.selectedWorkspaceRunID, workspaceStore: old.workspaceStore)
             try await storage.save(session: next)
             session.rename(title)
         }
@@ -629,7 +629,7 @@ public final class AISessionManager: @unchecked Sendable {
                 metadata: ["mergedSourceSessionIDs": sourceIDs.joined(separator: ",")],
                 turnRecords: merged.records,
                 executionPolicy: agent?.buildMask().executionPolicy,
-                ownerAgentID: agent?.id
+                ownerAgentID: agent?.id, workspaceStore: merged.store
             )
             let result = await materialize(snapshot)
             try await storage.save(session: result.toSnapshot())

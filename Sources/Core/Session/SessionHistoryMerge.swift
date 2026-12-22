@@ -3,12 +3,19 @@ import Foundation
 /// Copies only historical data. System prompts, tools, grants and providers are deliberately absent.
 enum SessionHistoryMerge {
     static func merge(_ sources: [SessionSnapshot], into sessionID: String) throws
-        -> (messages: [AIAgentMessage], records: [AIAgentTurnRecord]) {
+        -> (messages: [AIAgentMessage], records: [AIAgentTurnRecord], store: WorkspaceStore) {
         var messages: [AIAgentMessage] = []
         var records: [AIAgentTurnRecord] = []
         var nextTurn = 0
+        var store = WorkspaceStore()
 
         for source in sources {
+            var ids: [UUID: UUID] = [:]
+            for (old, item) in source.workspaceStore.items {
+                let id = UUID()
+                ids[old] = id
+                store.items[id] = item
+            }
             var turns: [Int: Int] = [:]
             var currentTurn: Int?
             var calls: [String: String] = [:]
@@ -94,13 +101,14 @@ enum SessionHistoryMerge {
                 }
                 var copy = record
                 copy.turnID = mapTurn(record.turnID)
-                if copy.workspaceSnapshot != nil {
+                if let ref = copy.workspaceReference, let id = ids[ref.workspaceID] {
+                    copy.workspaceReference = WorkspaceReference(workspaceID: id, revision: ref.revision)
                     // A merge may include both an original session and a previous copy of it.
                     copy.runID = UUID()
                 }
                 records.append(copy)
             }
         }
-        return (messages, records.sorted { $0.turnID < $1.turnID })
+        return (messages, records.sorted { $0.turnID < $1.turnID }, store)
     }
 }

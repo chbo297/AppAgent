@@ -108,7 +108,7 @@ extension AppAgentWorkspaceTool {
         ]
         let topics = [
             Topic("workspace", "Files & views", """
-                Write index.html and local assets together. No network. Use edit for files or set_state for data. Label partial results.
+                Write index.html and local assets together. No network. Use edit for files or set_data for business values. Label partial results.
                 """, detail: """
                 Relative files only. index.html up to 1 MiB, css/js/json/svg up to 512 KiB each, 128 files
                 and 4 MiB total. write merges within the current result unless replace_all. clear_h5 only
@@ -142,6 +142,13 @@ extension AppAgentWorkspaceTool {
                 manual regions and emits appagent:layout. appAgent.workspace.useAutoTouchRegions() restores auto.
                 """),
             Topic("state", "State", "Read appAgent.workspace.state[key] as text on load and on window’s appagent:state event.", detail: """
+                Read appAgent.workspace.data on load and appagent:data (event.detail). Use write(data) or set_data
+                for business values, separate from page selections and view state.
+                For linked controls use one shared selection. On load and appagent:state, render all views
+                from workspace.shared. Only user actions call workspace.setShared(key,value) or setShared({a,b}).
+                write(cacheKeys:{result:["a","b"]}) indexes data.result by both shared inputs within this Item.
+                On a miss capture const inputs=workspace.shared before computing. Publish via
+                workspace.setCachedData("result",text,inputs). Changed inputs reject stale writes. Null evicts.
                 Supply verified state with write. set_state updates without reloading and sends
                 appagent:state on window with the new state in event.detail. In H5 use
                 appAgent.workspace.setState(key, value) with a string or null to delete. JSON.stringify

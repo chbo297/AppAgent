@@ -99,7 +99,6 @@ public enum Tool {
     /// Confirm the entire request only if the final result matches the preparation.
     public typealias FollowUpHandler = @Sendable (PreviousResult, [String: JSONValue], Output) -> Completion
 
-    static let workspaceModeKey = "workspaceMode"
     static let completionKey = "_completesTask"
     static let replyKey = "_reply"
 
@@ -374,17 +373,9 @@ public protocol ToolProtocol: Sendable {
     var waitsForUser: Bool { get }
 }
 
-/// Declare which calls build a result. Reads and window controls return nil.
-/// A tool editing an existing object can require continuation.
+/// Preserve ordering of content writes even when the host operation is classified safe.
 public protocol WorkspaceContentTool: ToolProtocol {
-    func workspaceMode(for arguments: [String: JSONValue]) -> WorkspaceMode?
-}
-
-public enum WorkspaceMode: String, Sendable {
-    case new
-    case `continue`
-
-    @TaskLocal static var current: WorkspaceMode?
+    func writesWorkspace(for arguments: [String: JSONValue]) -> Bool
 }
 
 extension ToolProtocol {
@@ -427,11 +418,6 @@ extension ToolProtocol {
     public var modelParameters: Tool.Schema {
         let schema = parameters
         var fields = schema.properties
-        if workspaceContentTool != nil {
-            fields[Tool.workspaceModeKey] = .string(
-                description: "First write: continue updates the selected result.",
-                enumValues: ["new", "continue"])
-        }
         if schema.valueReply && directCompletion != nil {
             fields[Tool.replyKey] = .string(description:
                 "Values only: one # per value, preserve requested separators/units (# #, #/#, #°). Omit for prose.")

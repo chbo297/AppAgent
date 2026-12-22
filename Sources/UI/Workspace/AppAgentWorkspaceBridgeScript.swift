@@ -13,18 +13,43 @@ enum AppAgentWorkspaceBridgeScript {
     /// 单条页面状态（key + value）的上限，整份状态另有 `SessionWorkspaceLimits.maximumStateBytes`。
     static let maximumStateBytes = SessionWorkspaceLimits.maximumStateBytes
 
-    static func source(documentID: String, state: [String: String], isolated: Bool = false) throws -> String {
+    static func applyWrite(_ type: String, body: [String: Any], to window: inout SessionWorkspace) throws {
+        if type == "setShared" {
+            guard let fields = body["fields"] as? [String: Any] else { throw SessionWorkspaceError("Invalid shared fields") }
+            for (key, value) in fields {
+                guard !key.isEmpty, key.utf8.count <= 256, value is String || value is NSNull else {
+                    throw SessionWorkspaceError("Invalid shared field")
+                }
+                window.shared[key] = value as? String
+            }
+        } else {
+            guard let key = body["key"] as? String, let inputs = body["inputs"] as? [String: String],
+                  body["value"] is String || body["value"] is NSNull,
+                  window.bindingKeys["aa_h5"]?.contains(key) != false else {
+                throw SessionWorkspaceError("Unavailable data binding")
+            }
+            try window.setCachedData(body["value"] as? String, for: key, matching: inputs)
+        }
+    }
+
+    static func source(documentID: String, state: [String: String], data: [String: String] = [:], generation: String = "", shared: [String: String] = [:], isolated: Bool = false) throws -> String {
+        let initialShared = String(decoding: try JSONEncoder().encode(shared), as: UTF8.self)
+        let initialData = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+        let initialGeneration = String(decoding: try JSONEncoder().encode(generation), as: UTF8.self)
         let initialState = String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
         let document = String(decoding: try JSONEncoder().encode(documentID), as: UTF8.self)
         return """
         (() => {
             "use strict";
             const documentID = \(document);
+            let shared = \(initialShared);
             let state = \(initialState);
+            let data = \(initialData);
+            let generation = \(initialGeneration);
             let layout = null;
             let reportedErrors = 0;
             function post(body) {
-                window.webkit.messageHandlers.\(messageHandlerName).postMessage(Object.assign({documentID}, body));
+                window.webkit.messageHandlers.\(messageHandlerName).postMessage(Object.assign({documentID, generation}, body));
             }
             \(AppAgentWorkspaceTouchBridge.script)
             function announceLayout() {
@@ -42,6 +67,7 @@ enum AppAgentWorkspaceBridgeScript {
                 return total;
             }
             // value 为 null 表示删掉这个 key；其余必须是字符串，对象请先 JSON.stringify。
+            let stateEventPending = false;
             function setState(key, value) {
                 if (typeof key !== "string" || key.length === 0
                     || new TextEncoder().encode(key).length > 256) {
@@ -50,6 +76,7 @@ enum AppAgentWorkspaceBridgeScript {
                 if (value !== null && typeof value !== "string") {
                     throw new TypeError("state value must be a string or null");
                 }
+                if (value === null ? !Object.prototype.hasOwnProperty.call(state, key) : state[key] === value) return;
                 const next = Object.assign({}, state);
                 if (value === null) {
                     delete next[key];
@@ -62,6 +89,13 @@ enum AppAgentWorkspaceBridgeScript {
                 state = next;
                 // 数据写回与页面是否显示无关；不在桥里积攒另一份业务状态。
                 post({type: "setState", key, value});
+                if (!stateEventPending) {
+                    stateEventPending = true;
+                    queueMicrotask(() => {
+                        stateEventPending = false;
+                        window.dispatchEvent(new CustomEvent("appagent:state", {detail: {...state}}));
+                    });
+                }
             }
             function reportError(message) {
                 if (reportedErrors >= 20) {
@@ -92,12 +126,12 @@ enum AppAgentWorkspaceBridgeScript {
             }
             let invokeSeq = 0;
             let pendingInvoke = null;
-            const pendingSwitches = new Map();
+            const pendingRequests = new Map();
             function request(body) {
                 const callID = ++invokeSeq;
                 return new Promise(resolve => {
-                    if (body.type === "switchView" || body.type === "setDisplayState") {
-                        pendingSwitches.set(callID, resolve);
+                    if (["switchView", "setDisplayState", "setCachedData", "setShared"].includes(body.type)) {
+                        pendingRequests.set(callID, resolve);
                     } else {
                         pendingInvoke = {
                             callID, resolve
@@ -175,8 +209,26 @@ enum AppAgentWorkspaceBridgeScript {
                         get layout() {
                             return layout && JSON.parse(JSON.stringify(layout));
                         },
+                        get data() {
+                            return Object.assign({}, data);
+                        },
                         get state() {
                             return Object.assign({}, state);
+                        },
+                        get shared() { return {...shared}; },
+                        setShared(key, value) {
+                            const fields = typeof key === "string" ? {[key]: value} : key;
+                            if (!fields || typeof fields !== "object" || Array.isArray(fields) ||
+                                Object.values(fields).some(v => v !== null && typeof v !== "string")) {
+                                throw new TypeError("Expected shared strings or null");
+                            }
+                            return request({type: "setShared", fields});
+                        },
+                        setCachedData(key, value, inputs) {
+                            if (typeof key !== "string" || (value !== null && typeof value !== "string") || !inputs) {
+                                throw new TypeError("Expected a key, string or null, and the shared inputs at request start");
+                            }
+                            return request({type: "setCachedData", key, value, inputs});
                         },
                         setState,
                         setTouchRegions,
@@ -195,9 +247,9 @@ enum AppAgentWorkspaceBridgeScript {
             });
             Object.defineProperty(window, "__appAgentInvokeResult", {
                 value: (callID, result) => {
-                    const finishSwitch = pendingSwitches.get(callID);
+                    const finishSwitch = pendingRequests.get(callID);
                     if (finishSwitch) {
-                        pendingSwitches.delete(callID);
+                        pendingRequests.delete(callID);
                         finishSwitch(result);
                         return;
                     }
@@ -255,13 +307,51 @@ enum AppAgentWorkspaceBridgeScript {
 
             // 模型经 set_state 改了状态：整份替换，页面收 appagent:state 事件按新数据刷新，不重新加载。
             Object.defineProperty(window, "__appAgentWorkspaceState", {
-                value: next => {
+                value: (next, values, token, fields) => {
+                    if (fields !== undefined) shared = fields;
                     state = Object.assign({}, next);
+                    if (token !== undefined && token !== generation) {
+                        generation = token;
+                        const cancelled = {ok: false, code: "stale", error: "Workspace binding changed"};
+                        if (pendingInvoke) window.__appAgentInvokeResult(pendingInvoke.callID, cancelled);
+                        for (const id of pendingRequests.keys()) window.__appAgentInvokeResult(id, cancelled);
+                    }
+                    if (values !== undefined) {
+                        data = Object.assign({}, values);
+                        window.dispatchEvent(new CustomEvent("appagent:data", {detail: Object.assign({}, data)}));
+                    }
                     window.dispatchEvent(new CustomEvent("appagent:state", {detail: Object.assign({}, state)}));
                 },
                 writable: false,
                 configurable: false
             });
+            // Opt-in bindings. Only explicitly named inputs participate, never credentials.
+            function renderBindings() {
+                document.querySelectorAll("[data-aa-bind]").forEach(el => {
+                    const key = el.dataset.aaBind;
+                    const text = shared[key] ?? data[key] ?? "";
+                    if (el.textContent !== text) el.textContent = text;
+                });
+                document.querySelectorAll("[data-aa-state]").forEach(el => {
+                    const value = shared[el.dataset.aaState];
+                    if (value == null || el.type === "password" || el.type === "file") return;
+                    if (el.type === "checkbox") el.checked = value === "true";
+                    else if (el.type === "radio") el.checked = el.value === value;
+                    else if (el.tagName === "DETAILS") el.open = value === "true";
+                    else if (el.value !== value) el.value = value;
+                });
+            }
+            function saveInput(event) {
+                const el = event.target, key = el.dataset?.aaState;
+                if (!key || el.type === "password" || el.type === "file") return;
+                const value = el.tagName === "DETAILS" ? String(el.open) :
+                    el.type === "checkbox" ? String(el.checked) : el.value;
+                if (typeof value === "string" && shared[key] !== value) window.appAgent.workspace.setShared(key, value);
+            }
+            document.addEventListener("change", saveInput, true);
+            document.addEventListener("toggle", saveInput, true);
+            document.addEventListener("DOMContentLoaded", renderBindings);
+            window.addEventListener("appagent:state", renderBindings);
             // A generated full HTML document can supply another viewport meta after the SDK's.
             // Use one edge-to-edge viewport so CSS pixels and native hit-test coordinates agree.
             document.addEventListener("DOMContentLoaded", () => {
@@ -724,20 +814,20 @@ public enum AppAgentWorkspaceSlotBridge {
     public static let script = """
     const slotEvents = new EventTarget();
     function slot(name) {
-        const current = () => layout && layout.active && layout.slot === name && layout.binding;
+        const current = () => layout?.active && (layout.endpoints?.[name] || (layout.slot === name && layout.binding && layout));
         return Object.freeze({
             get capabilities() {
-                return current() ? {commands: {...layout.commands}, events: {...layout.events}} : null;
+                return current() ? {commands: {...current().commands}, events: {...current().events}} : null;
             },
             invoke(command, args) {
                 const payload = actionPayload(command, args);
                 if (pendingInvoke) {
                     return Promise.resolve({ok: false, code: "busy", error: "another invoke is running"});
                 }
-                if (!current() || !payload || !Object.prototype.hasOwnProperty.call(layout.commands, command)) {
+                if (!current() || !payload || !Object.prototype.hasOwnProperty.call(current().commands, command)) {
                     return Promise.resolve({ok: false, error: "slot unavailable or invalid command arguments"});
                 }
-                return request({type: "slotCommand", slot: name, command, args: payload, binding: layout.binding});
+                return request({type: "slotCommand", slot: name, command, args: payload, binding: current().binding});
             },
             on(event, listener) {
                 const key = JSON.stringify([name, event]);
@@ -749,7 +839,7 @@ public enum AppAgentWorkspaceSlotBridge {
     }
     Object.defineProperty(window, "__appAgentSlotEvent", {
         value: (doc, binding, name, event, payload) => {
-            if (doc === documentID && layout && layout.active && layout.slot === name && layout.binding === binding) {
+            if (doc === documentID && layout && layout.active && (layout.endpoints?.[name]?.binding ?? (layout.slot === name && layout.binding)) === binding) {
                 slotEvents.dispatchEvent(new CustomEvent(JSON.stringify([name, event]), {detail: payload}));
             }
         }

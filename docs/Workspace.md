@@ -2,9 +2,9 @@
 
 Workspace 是 AppAgent 内置的会话工作区。它提供一块可交互的自由画布，支持纯 H5、宿主原生控件，以及叠在原生控件上的 H5。纯 H5 无需宿主扩展。
 
-每个 `AISession` 通过 [SessionWorkspace](../Sources/Core/Session/SessionWorkspace.swift) 保存自己的页面与插槽数据。每个 `AgentUI` 通过 `ui.workspace` 复用一个容器、一个页面及每种插槽的视图，随选中的会话和答案切换内容。宿主可注册多种插槽，当前同一时间只显示一个。
+每个 Session 有一个 WorkspaceStore。AgentUI 只维护一个页面，切换时绑定选中的 WorkspaceItem 和版本。内置 aa_h5 和宿主插槽都可以独立占用一层，也可以放进原生 Sheet。宿主注册类型，模板决定实际挂载的实例。
 
-SDK 负责隔离和恢复数据，宿主定义插槽内容的业务含义。页面可以调用宿主通过 [AppAgentWorkspaceHost](../Sources/UI/Workspace/AppAgentWorkspaceHost.swift) 开放的动作。Bridge 只传递消息，不另存业务状态。前后台切换和界面显隐不阻止会话更新数据。
+**意图优先，默认可用，按需定制。** SDK 提供通用布局、交互和生命周期管理，宿主负责真实业务数据、有效性及可执行动作。
 
 ## 界面层级
 
@@ -76,7 +76,7 @@ SDK 按视口和祖先的溢出边界裁剪，滚动时保留原生视图的完�
 
 ## 结果呈现
 
-尊重用户指定的形式。根据用户要理解的结果选择表达方式。可视化工具、宿主原生插槽或 Workspace 的组件和样式能让结果更直观时，优先使用，即使答案只有一个对象或数值。只有缺少合适的视图且文字更清楚时，才默认只在聊天中回答。多项推荐、比较、复杂规划和需要交互选择的结果默认使用 Workspace。
+尊重用户指定的形式。文字足够时直接在聊天中回答。视图或交互能帮助用户理解和选择时使用 Workspace。按用户的优先级组织内容，让推荐依据和取舍在页面内可见。补充需求时保留仍然有效的选择，更新受影响的结果。
 
 宿主通过 `AppAgentWorkspaceSlot.summary` 说明插槽适合呈现的内容和对应工具。SDK 把摘要随可用的 `workspace` 工具发给模型。宿主工具能直接展示结果时优先调用它，无需先打开空插槽。布局建议放在 `designGuide`，与绑定说明一同按需读取。仅为后续步骤取数时不单独展示中间结果。
 
@@ -92,13 +92,10 @@ SDK 按视口和祖先的溢出边界裁剪，滚动时保留原生视图的完�
 
 ## 新结果与追问
 
-同一会话可以连续处理多个任务。首次构建独立结果时，`workspaceMode` 默认取 `new`，标题、H5 文件和状态、所有插槽内容和状态一起从空白开始。窗口和浮动按钮位置保留。只有用户要修改、补充或组合当前选中的结果时，才在首次构建时传 `continue`。引用旧结果里的事实不要求继承整份界面。无需先清理旧内容。
-
-- 生成结果的工具遵循 `WorkspaceContentTool`，按操作返回默认模式。`write` 等创建操作返回 `.new`，允许显式延续。`edit`、`set_state` 等依赖已有内容的操作返回 `.continue`。查询和窗口操作返回 `nil`，不决定构建模式。
-- SDK 负责把模式放入模型工具定义，并在调用业务工具之前取出。工具通过 `session.workspace`、`slotContent`、`slotState` 准备数据，在 `updateWorkspace` 内提交。首次有效内容写入确定本轮模式，后续预览、补充和交付共享同一草稿。校验失败不占用模式。
-- 数据尚不足以展示时保留旧窗口。新结果可展示后整体切换。历史答复保留交付快照，编辑当前选择不会改写历史。未完成时落盘保留原选择，失败或取消恢复它。浏览其他历史结果时，正在执行的工具继续更新自己的草稿。
-- 独立原生结果用 `write(target=插槽名)`，省略 files。宿主打开正式页面后，先确认 `session.isCurrentWorkspaceResultSelected`，再用 `revealHostInterface(for:)` 收起当前预览。
-- `workspaceMode` 是 SDK 保留参数。`replace_all` 只控制本次写入是否替换草稿里的 H5 文件集合，`clear_h5` 只清理 H5 和标题。
+- 同一件事默认延续，另一个任务用 create。list 列出版本，open 定位版本，duplicate 从选定内容另起一个 Item。纯聊天无需创建。
+- 改固有内容、能力、文件或布局时追加完整模板。输入、计算、查询、选择、面板档位变更只更新当前 Item。旧消息引用同一模板时，看到的是该 Item 的当前兼容状态。
+- 每次 Run 在内存中暂存多步修改。关键工具先用 setWorkspaceRequirement 登记未完成，输出有效后解除。成功收轮且必需结果齐全才提交。异常、取消或中断丢弃草稿，保留用户独立的有效输入和已选择的窗口。一次事务不撤销外部副作用。用户已改选同一 Item 的其他版本时，提交保留该选择，按选中版本重新读取共享状态和数据。
+- 浏览别的页面时，执行中的草稿与显示分离。异步写入要校验所属会话、绑定和业务输入，避免旧回调写进新页面。
 
 ## 浏览和返回
 
@@ -122,7 +119,7 @@ SDK 按视口和祖先的溢出边界裁剪，滚动时保留原生视图的完�
 - 其他组件只列名称和索引。底栏读 `h5.tabbar`，选中背景读 `h5.selection`，短提示、加载、空状态、骨架屏和异步按钮共用 `h5.feedback`。例如 `workspace read guide=h5.tabbar` 一次返回底栏用法、切换事件和定制选项。
 - 首次构建时可在普通写入回执中看到可选组件建议 `componentHints`，显式验证步骤不重复返回建议。插槽锚点或祖先的不透明底色、拖动后脱离面板等布局问题放在 `layoutWarnings`。两者都不自动替换页面实现。
 
-`AppAgentWorkspaceTool+Guides.swift` 的条目同时生成索引和可读键。首读先说明文件与视图、布局与触摸、状态、原生动作、验证和演示，再列组件。长度仅作评审参考，重点检查默认用法能否直接使用、提交与验证边界是否清楚、定制参数是否留在详情。宿主通用补充只随首层返回。插槽用 `AppAgentWorkspaceSlot.Topic` 按主题提供详细命令、事件和用法，读取 `guide=<插槽名>.<主题名>` 时展开。详情键不参与图层选择，主题里的命令和事件仍注册到原插槽。
+`AppAgentWorkspaceTool+Guides.swift` 的条目同时生成索引和可读键。首读先说明文件与视图、布局与触摸、状态、原生动作、验证和演示，再列组件。长度仅作评审参考，重点检查默认用法能否直接使用、提交与验证边界是否清楚、定制参数是否留在详情。宿主通用补充 `hostGuide` 随 H5 首层返回，业务细节通过 `hostTopics` 按需读取 `guide=h5.host.<key>`。宿主手册不创建图层、不注册页面动作。插槽用 `AppAgentWorkspaceSlot.Topic` 按主题提供详细命令、事件和用法，读取 `guide=<插槽名>.<主题名>` 时展开。详情键不参与图层选择，主题里的命令和事件仍注册到原插槽。
 
 仅当宿主有同时声明命令与事件的插槽时，工具手册会补充双向联动原则。当列表和宿主视图呈现同一批可选择的对象时，两边按稳定标识关联。宿主负责可用操作和当前选择，页面通过回执或状态更新显示结果，切换后让选中项保持可见。选中、修改对象和打开详情应有各自的触发区，操作某一控件不能连带触发另一控件。已有宿主控件能处理的切换无需模型再次参与。
 
@@ -247,7 +244,7 @@ iOS 26 起使用系统液态玻璃。短边不超过 100 pt 的单按钮和按�
 
 `screenshot target=workspace` 默认截调用会话当前选中的工作区。可用 `session_id` 指定同一智能体下另一个正在前台显示的会话。目标不在前台时返回错误，不切页、不替换目标。
 
-默认等页面绑定、H5 显示更新和原生插槽就绪。取图期间插槽重新进入绘制时，两层一起重取，共用 2.5 秒等待预算。排查过渡画面用 `wait=false`，可能看到旧帧或未完成的图层。两种方式都检查前台归属，取图中换页、换绑或缺图会丢弃结果。
+默认等页面绑定、H5 显示更新和原生插槽就绪。合成顺序遵循实际画布层级，包含原生插槽、Sheet 中的内容和悬浮控件。取图期间插槽重新进入绘制时，所有可见层一起重取，共用 2.5 秒等待预算。排查过渡画面用 `wait=false`，可能看到旧帧或未完成的图层。两种方式都检查前台归属，取图中换页、换绑或缺图会丢弃结果。
 
 H5 快照与原生取图在同一轮主线程调用中发起。普通插槽默认就绪，合成时绘制视图。异步引擎实现 `isSnapshotReady` 和 `snapshotImage()`，取图失败时抛错。滚动和动画可能在取图时继续。
 
@@ -255,20 +252,39 @@ H5 快照与原生取图在同一轮主线程调用中发起。普通插槽默�
 
 ## 数据
 
-`AISession.workspace: SessionWorkspace`（`Core/Session/SessionWorkspace.swift`），随会话落盘、归档、恢复：
+- WorkspaceReference 由 workspaceID 和从 0 开始的 revision 组成。WorkspaceStore 保存 items 和 selection。每个 Item 只有 versions、state 和 data。SessionWorkspace 是用于编辑和渲染的当前窗口。
+- WorkspaceTemplate 保存插槽、布局和状态规则。版本独立读取，归档时复用大段相同文本。aa_h5 是保留实例。原生实例通过 slots 字典映射到注册类型。
+- WorkspaceState.shared 存共享输入，local 按稳定组件 ID 存私有状态。stateSchema 声明 fallback 和 options。受限版本使用有效的默认值，切回时未覆盖的选择仍可恢复。结果引用指向 DataStore。缓存按使用时间淘汰，当前引用受保护，业务有效期由提供方决定。
+- 快照格式 4。旧开发快照保留聊天只读，不做就地迁移。回退时使用原版本及其备份的快照。
+- Slot 使用 bind(_ context: WorkspaceSlotContext) 获取按绑定隔离的 shared、local、content 和 data，updateState 写回，emit 发送瞬时事件。解绑时失效。页面用 workspace.shared、setShared 或 data-aa-state 字段，data-aa-bind 以文本展示数据。模型事件走 HostStateReporter，业务通知由宿主决定。
 
-- `isShown` / `title`：整体显隐和标题。
-- `h5`：`isShown`、`files`（相对路径 → 文本，入口 `index.html`）、`state`（String → String）。
-- `slots`：插槽名 → `isShown`、`content`（业务展示数据）、`state`（交互 / 视图配置），两份字典都是 String → String，
-  各最多 2 MiB（键和值的 UTF-8 字节合计）；SDK 不解释其含义。插槽在 H5 之下，同一时间最多显示一个。
-  插槽必须保存 `content`，无内容时写空字典。从文件恢复时会跳过内容缺失、为 null、类型错误或超限的插槽，
-  保留网页和其他健康插槽，包括历史答复中的工作区。这类会话可浏览，原文件保持只读，页面桥暂停调用宿主动作和原生插槽命令。
-  H5 使用 `files` 和 `state`。
-- 上限见 `SessionWorkspaceLimits`；`AISession.updateWorkspace(_:)` 先整体校验，任一项超限整次拒绝，成功才提交并发
-  `AISession.workspaceDidChangeNotification`，随后延迟保存；保存失败有限重试并记录最终错误。恢复同样校验当前格式的工作区。
+### 组件联动与缓存
 
-对话面板档位 `AISession.chatPanel`（collapsed / half / full）同样属于会话；对话面板展开 / 收起（小球）、工作区展开 / 收起
-是界面状态，见「会话与界面的状态」。
+联动是模板的固定逻辑。控件只在用户操作时写共享输入，所有相关区域根据同一份有效状态刷新。渲染时避免把选中事件再发送给其他控件。多项联动可以用一次 `workspace.setShared({choice, filter})` 或原生 `context.updateState(shared:)` 提交。H5 首次加载及收到 `appagent:state` 时读取 `appAgent.workspace.shared` 和 `.data`，原生在 `bind` 时读取 context。控件自己的滚动位置等仍放在局部状态。
+
+模板按需声明 `cacheKeys: {"detail":["choice","filter"]}`。SDK 用当前 Item、结果名、声明的字段名及有效值匹配数据。状态变更或切换版本时先应用 stateSchema，再同步替换 detail。缺输入或未命中时移除当前显示值。其他字段变化不影响命中。未声明的结果仍按普通 data 读写。同一轮预览可以来回切换并复用本轮结果。提交后才写入 Item，取消时丢弃本轮临时缓存。容量不足可淘汰未引用的数据。
+
+业务方决定哪些参数影响结果、是否仍然有效、何时重算。语义或格式不同的结果使用不同的名字或显式的版本字段。H5 在请求前保存 `const inputs = appAgent.workspace.shared`，完成后调用 `appAgent.workspace.setCachedData("detail", text, inputs)`。原生使用 `context.setCachedData(text, for: "detail", matching: inputs)`。SDK 校验绑定和声明的输入，过时的结果不能覆盖另一组选择。传入 null 或 nil 清除当前组合。相同输入的并发请求次序及业务有效期由提供方管理。一次更新同时指定输入与结果时，使用 `session.updateWorkspace(writing: ["detail"])` 标明本次提供的结果。
+
+### 原生布局
+
+write 可传 slots、layout、stateSchema、bindings 和 shared。布局元素按 layer 从低到高排列，同层遵循声明顺序。fill 占满、stack 均分、overlay 定位、anchor 关联另一视图。原生 sheet 包裹一个 slot，内容不要再声明网页拖拽面板。
+
+以宿主已注册 chart 插槽和 zoomIn 命令为例，layout 可以写成
+
+```json
+[
+  {"type":"fill","slot":"chart"},
+  {"type":"sheet","id":"panel","slot":"aa_h5"},
+  {"type":"floating","id":"tools","anchor":"panel","buttons":[{"icon":"plus","action":"chart.zoomIn"}]}
+]
+```
+
+- sheet 默认三档，detents 是高度比例，空数组自由拖动，单值固定，多值吸附。scrollMode 默认为 coordinated，展开到底再滚动。independent 独立滚动，boundary 在边缘交接。
+- Sheet 可以覆盖底层插槽的部分或全部区域。底层插槽保留自己的布局尺寸。原生 Sheet 在松手确定目标档位时通过 `AppAgentWorkspaceSheetSlot` 发送目标位置，使用接收视图的局部坐标。拖动中悬浮控件可以逐帧跟随。松手记下用户选择的目标档位，实际停靠位置与预期不一致时校正。多面板取实际在该插槽上方且遮挡最多的面板。
+- 原生 Sheet 设置 `"follow":false` 或网页面板设置 `data-aa-sheet-follow="false"` 可以关闭内容跟随。插槽仍然收到几何变化，并按 `allowsFollowing`、`changedByUser` 和自己的交互策略决定是否移动内容。此选项与悬浮控件的 follow 分开。
+- floating 可指定 position、layer、follow、limits。以目标面板上沿为锚点，limits 在屏幕高度比例范围内限制跟随。按钮组默认纵向，支持 axis、separator、spacing、shape、cornerRadius 和 material。动作指向已声明的实例命令。
+- 原生控件按系统能力和辅助功能设置选择玻璃、模糊或纯色。数据绑定按实例限制可见键。开发与验收均需检查解绑、未完成的异步回调和恢复操作。
 
 ## 谁负责什么
 
@@ -312,11 +328,11 @@ try session.updateSlotState(["camera": "..."], slot: "canvas")
 
 ## 原生插槽生命周期
 
-每个 `AgentUI` 按需创建一个工作区容器和一个页面控制器，按插槽名各缓存一个原生视图。Session 保存工作区数据，不持有这套 UI。新建空会话不会创建视图，切换会话也不会复制缓存。不同 `AgentUI` 有各自的缓存。
+每个 `AgentUI` 按需创建一个工作区容器和一个页面控制器，按注册类型和实例 ID 缓存原生视图。Session 保存工作区数据，不持有这套 UI。新建空会话不会创建视图，切换会话也不会复制缓存。不同 `AgentUI` 有各自的缓存。
 
 1. **准备**。前台宿主可在业务操作开始时，或通过 `AIAgentDelegate.aiAgent(_:session:didStartUserTurn:)` 在首轮模型请求前异步准备常用插槽。回调只针对已接受的顶层用户提问，每轮一次。切到主线程后复核当前会话和轮次，再调用 `prepareSlotView(named:forSession:)`。命中缓存时直接返回，不改变现有绑定、挂载位置或显隐状态。
 2. **创建**。首次准备或实际展示时，`sharedSlotView(named:)` 在缓存为空时调用宿主工厂。提前准备默认只创建视图。声明 `preloadsInWindow` 的插槽若初始隐藏、尚无父视图且聊天窗口可用，SDK 可在首次准备时将其挂在窗口底层预绘，不打开工作区或绑定数据。
-3. **展示和切换**。渲染器调用 `bind(session:content:state:)`，插槽就绪后自行显示。换会话或切换到其他轮次结果时，旧插槽先解绑，随后按目标结果需要重新挂载。原生视图可复用，H5 文档单独管理。仅更新当前插槽的内容或状态时，仍使用原视图。
+3. **展示和切换**。渲染器为每个实例调用 `bind(_ context: WorkspaceSlotContext)`。异步回调使用本次绑定的 context，解绑后旧 context 自动失效。换会话或切换到其他轮次结果时，旧插槽先解绑，随后按目标结果需要重新挂载。原生视图可复用，H5 文档单独管理。仅更新当前插槽的内容或状态时，仍使用原视图。
 4. **暂时离开**。App 暂时失活且原会话仍展开时保留挂载、暂停交互，可用 `saveInteractionState()` 回存现场。页面撤下或换插槽时调用 `unbind()` 并移出画布。缓存没有按轮次或时长淘汰的策略。
 5. **释放和重建**。移除插槽名时释放对应视图。更换或移除宿主、重新配置检测到扩展关闭、关闭工作区 UI 或永久卸载 UI 时释放缓存。收到内存告警且容器没有挂载页面，或收到告警时 App 已在后台，也会释放缓存。前台页面仍挂载时保留缓存。释放时调用 `dispose()`，保留会话数据，下次准备或展示再按需创建。
 
@@ -338,7 +354,7 @@ iOS Demo 用 `-show-workspace-live-metric` 打开合成数据试点，无需模�
 
 - `read`（`path` 直接读取文件，长文本用返回的 `nextOffset` 作为 `offset` 续读）/ `write`（`files`、`title`、`replace_all`，可选 `state` 按键合并，值为字符串或 null）/ `edit`（单处传 `path`、`old`、`new`。多处传 `edits`，可共用外层 `path` 或逐项指定，省略时编辑 `index.html`。最多 32 处，按序精确匹配，任一项缺失或不唯一则整批不提交）
   / `delete_files`（`paths`）/ `set_state`（`state 中的值为 string 或 null`）/ `clear_h5`。
-- `show_layer` / `hide_layer` 配 `target`：不传是整个工作区（各层设置保留），也可显式传 `workspace`（若宿主注册了同名插槽，则优先指向插槽）；`h5` 是 H5 层；插槽名是该插槽，显示一个插槽会隐藏其他插槽。
+- `show_layer` / `hide_layer` 配 `target`：不传是整个工作区（各层设置保留），也可显式传 `workspace`（若宿主注册了同名插槽，则优先指向插槽）；`h5` 是 H5 层；插槽名是该插槽，显式布局支持同时显示多个插槽。
   H5 层隐藏且没有显示中的插槽时视为没有内容：页面不挂出来，顶栏也不出开关。
 - 首次展示可用 `write` 同时指定 `target` 为已注册插槽、`trigger=preview` 以及可选的 `steps`，一次写入、挂载并检查。只选插槽不抢前台，未知插槽整批拒绝。
 - `write`、`edit` 返回精简文件概览。可附 `steps` 验证已提交的页面，`saved` 和 `verification` 分开返回。验证失败时保留已写入的内容。需要完整状态时再读 `read`。

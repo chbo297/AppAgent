@@ -98,15 +98,8 @@ public enum AppAgentViewSwitchError: String, Error, Sendable {
 }
 
 public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
-    public func workspaceMode(for arguments: [String: JSONValue]) -> WorkspaceMode? {
-        switch arguments["op"]?.stringValue {
-        case "write":
-            return .new
-        case "edit", "set_state", "delete_files":
-            return .continue
-        default:
-            return nil
-        }
+    public func writesWorkspace(for arguments: [String: JSONValue]) -> Bool {
+        !["read", "list", "verify"].contains(arguments["op"]?.stringValue ?? "")
     }
 
     public let name = "workspace"
@@ -117,22 +110,27 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     public let outputMaxBytes: Int? = 32 * 1024
     public let safetyLevel: Tool.SafetyLevel = .moderate
 
-    static let operations = ["read", "verify", "write", "edit", "delete_files", "set_state", "clear_h5", "show_layer", "hide_layer", "switch_view"]
+    static let operations = ["list", "open", "create", "duplicate", "set_data", "read", "verify", "write", "edit", "delete_files", "set_state", "clear_h5", "show_layer", "hide_layer", "switch_view"]
 
     /// 原始不可变元数据；重配只换 slots，不从合成后的 usageGuide 反向解析宿主说明。
     let slots: [AppAgentWorkspaceSlot]
     let hostGuide: String?
+    let hostTopics: [String: String]
     private let slotNames: [String]
     let guides: [String: String]
 
     /// - Parameters:
     ///   - slots: 宿主提供的插槽，通常就是 `AppAgentWorkspaceHost.workspaceSlots`；空表示只有 H5 层。
     ///   - hostGuide: 接在通用用法后面的宿主补充说明（`hostApp.invoke` 可调的动作、示例等）。
-    public init(slots: [AppAgentWorkspaceSlot] = [], hostGuide: String? = nil) {
+    ///   - hostTopics: 按需读取的宿主页面手册，不注册插槽或开放页面权限。
+    public init(slots: [AppAgentWorkspaceSlot] = [], hostGuide: String? = nil, hostTopics: [String: String] = [:]) {
         let slots = Self.validatedSlots(slots)
         self.slots = slots
         self.hostGuide = hostGuide
+        self.hostTopics = hostTopics
         var description = """
+            Edit selected content by default. Before writing, create for an unrelated task, open by turn to revisit, duplicate for an independent copy.
+            Change existing inputs and selections via set_state (state for H5, shared for bound fields). Preserve existing controls. Edit files only to change authored content or capabilities.
             For H5 read guide=h5. Reuse prior reads. Pair reads with independent lookups.
             """
         if !slots.isEmpty {
@@ -148,6 +146,11 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         var guides = Self.h5Guides
         if let hostGuide, !hostGuide.isEmpty {
             guides["h5"]?.append("\n\n" + hostGuide)
+        }
+        for key in hostTopics.keys.sorted() where SessionWorkspaceLimits.isValidSlotName(key) {
+            let name = "h5.host." + key
+            guides["h5"]?.append("\n[guide=\(name)]")
+            guides[name] = hostTopics[key]
         }
         for slot in slots {
             var guide = slot.summary
@@ -192,6 +195,15 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             """
         parameters = Tool.Schema(properties: [
             "op": .string(description: "verify checks H5 interactions. switch_view to chat expands chat only. hide_layer without target hides Workspace.", enumValues: Self.operations),
+            "version": .string(description: "open or duplicate an exact version from list, instead of turn."),
+            "turn": .integer(description: "open or duplicate a version by turn from list.", minimum: 1),
+            "layout": .array(description: "write: ordered native layers {type:fill|stack|overlay|anchor|sheet,slot} or {type:floating,id,buttons:[{icon or text,action:slot.command}]}. aa_h5 is the built-in document. Sheet detents are fractions. sheet.follow=false keeps underlying views stationary on drag.", items: .object(), maxItems: 48),
+            "slots": .object(description: "write: instance id to registered native slot type. Omit for H5 alone."),
+            "stateSchema": .object(description: "write: shared key to {fallback,options}. Unsupported values stay stored but inactive."),
+            "shared": .object(description: "write/set_state: small shared strings or null. workspace.shared and setShared(key,value)."),
+            "cacheKeys": .object(description: "write: data name to shared input names, e.g. {result:['choice']}. Cache per Item. Changing inputs restores matching data or clears it. H5 can call workspace.setCachedData(name,stringOrNull,workspace.shared)."),
+            "bindings": .object(description: "write: slot id to list of data keys it consumes."),
+            "data": .object(description: "write/set_data: business strings, null removes. Read via workspace.data and appagent:data."),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
             "steps": .array(description: "Isolated DOM checks. Syntax in h5.verify.",
                             items: .object(), maxItems: 8),
@@ -201,16 +213,13 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                             items: .object(properties: ["path": .string(), "old": .string(), "new": .string()],
                                            required: ["old", "new"]), maxItems: 32),
             "files": .object(description: "Relative paths to text. Entry index.html."),
-            "title": .string(description: "write: page title."),
+            "title": .string(description: "create/write: page title."),
             "replace_all": .boolean(description: "Write removes unlisted files."),
             "old": .string(description: "Unique match."),
             "new": .string(description: "Replacement."),
             "paths": .array(description: "delete_files: files to remove.", items: .string()),
             "state": .object(description: "write/set_state: string values, null deletes."),
-            "target": .string(description: "write: slot. show_layer/hide_layer: h5, slot or workspace (default). switch_view: workspace/chatPanel.",
-                              enumValues: ["h5"] + slotNames + ["workspace", "chatPanel"].filter { target in
-                                  !slotNames.contains(target)
-                              }),
+            "target": .string(description: "write: registered slot or instance ID. show_layer/hide_layer: h5, slot instance or workspace (default). switch_view: workspace/chatPanel."),
             "trigger": .string(description: "now displays, preview shows progress. switch_view defaults to button for workspace (attach only). chatPanel requires now.",
                                enumValues: ["button", "now", "preview"]),
             "fullscreen": .boolean(description: "Collapse input on immediate or preview display.")
@@ -240,7 +249,8 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         var result = tools
         let configured: AppAgentWorkspaceTool
         if let override = agent?.workspaceToolOverride {
-            configured = AppAgentWorkspaceTool(slots: override.slots, hostGuide: override.hostGuide ?? original.hostGuide)
+            configured = AppAgentWorkspaceTool(slots: override.slots, hostGuide: override.hostGuide ?? original.hostGuide,
+                                               hostTopics: override.hostTopics.isEmpty ? original.hostTopics : override.hostTopics)
         } else {
             configured = original
         }
@@ -261,14 +271,14 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     static func validatedSlots(_ slots: [AppAgentWorkspaceSlot]) -> [AppAgentWorkspaceSlot] {
         var seen: Set<String> = []
         return slots.filter { slot in
-            slot.name != "h5" && SessionWorkspaceLimits.isValidSlotName(slot.name)
+            slot.name != "h5" && slot.name != "aa_h5" && SessionWorkspaceLimits.isValidSlotName(slot.name)
                 && seen.insert(slot.name).inserted
         }
     }
 
     public func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel {
         switch arguments["op"]?.stringValue {
-        case "read", "verify", "switch_view":
+        case "read", "list", "verify", "switch_view":
             return .safe
         default:
             return .moderate
@@ -286,6 +296,21 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
         let op = arguments["op"]?.stringValue ?? ""
         guard Self.operations.contains(op) else {
             return .error("unknown workspace operation")
+        }
+        if op == "list" { return .json(session.workspaceCatalog()) }
+        if ["create", "open", "duplicate"].contains(op) {
+            let turn = arguments["turn"]?.numberValue.flatMap(Int.init(exactly:))
+            let version = arguments["version"]?.stringValue
+            guard arguments.keys.allSatisfy({ ["op", "turn", "version"].contains($0) || (op == "create" && $0 == "title") }),
+                  arguments["title"] == nil || arguments["title"]?.stringValue != nil,
+                  arguments["version"] == nil || (version != nil && turn == nil && op != "create"),
+                  arguments["turn"] == nil || (turn != nil && op != "create") else {
+                return .error("Choose the target in a separate call before writing")
+            }
+            do {
+                try session.prepareWorkspace(op, turn: turn, version: version, title: arguments["title"]?.stringValue)
+                return .text("Target ready. Subsequent edits apply to this workspace.")
+            } catch { return .error(error.localizedDescription) }
         }
         if let requested = arguments["guide"] {
             guard op == "read", arguments.count == 2, let name = requested.stringValue, let guide = guides[name] else {
@@ -393,9 +418,23 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 mutation.removeValue(forKey: "target")
             }
             do {
-                let updated = try session.updateWorkspace { workspace in
+                let written = op == "write" || op == "set_data" ? Set(mutation["data"]?.objectValue?.keys.map { $0 } ?? []) : []
+                let updated = try session.updateWorkspace(writing: written) { workspace in
                     try Task.checkCancellation()
-                    try configured.apply(op, arguments: mutation, to: &workspace)
+                    if op == "set_data" || (op == "write" && mutation["data"] != nil) {
+                        guard case .object(let values)? = mutation["data"] else {
+                            throw SessionWorkspaceError("data must be an object")
+                        }
+                        for (key, value) in values {
+                            guard value == .null || value.stringValue != nil else {
+                                throw SessionWorkspaceError("data values must be strings or null")
+                            }
+                            workspace.data[key] = value.stringValue
+                        }
+                    }
+                    if op != "set_data" {
+                        try configured.apply(op, arguments: mutation, to: &workspace)
+                    }
                 }
                 if changesVisibility && mutation["target"] == nil {
                     session.setWorkspaceVisibilityPreference(op == "show_layer")
@@ -465,6 +504,8 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             guard let binding else { return AppAgentViewSwitchError.notForeground.rawValue }
             let switched = try await binding.commit(self, arguments: arguments) {
                 guard let switchView = Self.switchView else { return false }
+                if target == .workspace { binding.session.previewPreparedWorkspace() }
+                guard binding.session.isEditingDisplayedWorkspace else { return false }
                 try switchView(target, binding.session, fullscreen)
                 return true
             }
@@ -499,8 +540,8 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             workspace.isShown = shown
         case "h5"?:
             workspace.h5.isShown = shown
-        case let name? where slotNames.contains(name):
-            if shown {
+        case let name? where slotNames.contains(workspace.slotTypes[name] ?? name):
+            if shown && workspace.layout.isEmpty {
                 for other in workspace.slots.keys where other != name {
                     workspace.slots[other]?.isShown = false
                 }
@@ -514,9 +555,43 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
     }
 
     private func apply(_ op: String, arguments: [String: JSONValue], to workspace: inout SessionWorkspace) throws {
+        func decode<T: Decodable>(_ key: String, _ type: T.Type) throws -> T {
+            do { return try JSONDecoder().decode(type, from: JSONEncoder().encode(arguments[key])) }
+            catch { throw SessionWorkspaceError("Invalid \(key): \(error)") }
+        }
+        if op == "write" || op == "set_state", let fields = arguments["shared"]?.objectValue {
+            for (key, value) in fields {
+                guard value == .null || value.stringValue != nil else { throw SessionWorkspaceError("Expected a shared string") }
+                workspace.shared[key] = value.stringValue
+            }
+        }
         switch op {
         case "write":
-            if arguments["files"] == nil, let name = arguments["target"]?.stringValue, slotNames.contains(name) {
+            if arguments["stateSchema"] != nil { workspace.stateSchema = try decode("stateSchema", [String: WorkspaceStateField].self) }
+            if arguments["cacheKeys"] != nil { workspace.cacheKeys = try decode("cacheKeys", [String: [String]].self) }
+            if arguments["bindings"] != nil { workspace.bindingKeys = try decode("bindings", [String: [String]].self) }
+            if arguments["slots"] != nil {
+                let types = try decode("slots", [String: String].self)
+                guard types.values.allSatisfy(slotNames.contains), types.keys.allSatisfy({ id in
+                    !["aa_h5", "h5", "workspace", "chatPanel"].contains(id) && (!slotNames.contains(id) || types[id] == id)
+                }) else {
+                    throw SessionWorkspaceError("Use only registered native slot types")
+                }
+                workspace.removeLayout(for: Set(workspace.slots.keys).subtracting(types.keys))
+                workspace.slotTypes = types.filter { $0.key != $0.value }
+                workspace.slots = workspace.slots.filter { types[$0.key] != nil }
+                for id in types.keys { workspace.slots[id, default: .init()].isShown = true }
+            }
+            if arguments["layout"] != nil {
+                workspace.layout = try decode("layout", [WorkspaceLayoutElement].self)
+            }
+            if arguments["files"] == nil, arguments["target"] == nil, workspace.hasContent,
+               ["layout", "slots", "stateSchema", "cacheKeys", "bindings"].contains(where: { arguments[$0] != nil }) {
+                if let state = arguments["state"] { try applyState(state, to: &workspace) }
+                if let title = arguments["title"]?.stringValue { workspace.title = title }
+                return
+            }
+            if arguments["files"] == nil, let name = arguments["target"]?.stringValue, slotNames.contains(workspace.slotTypes[name] ?? name) {
                 guard arguments["state"] == nil, arguments["steps"] == nil, arguments["replace_all"] == nil else {
                     throw SessionWorkspaceError("H5 options require files")
                 }
@@ -586,12 +661,15 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             for path in paths.compactMap(\.stringValue) {
                 workspace.h5.files.removeValue(forKey: path)
             }
+            if workspace.h5.files["index.html"] == nil { workspace.removeLayout(for: ["aa_h5"]) }
         case "set_state":
+            if arguments["state"] == nil, arguments["shared"] != nil { return }
             try applyState(arguments["state"], to: &workspace)
         case "clear_h5":
             guard arguments.count == 1 else {
                 throw SessionWorkspaceError("clear_h5 resets all H5 files, state and title. Use delete_files with paths for individual files.")
             }
+            workspace.removeLayout(for: ["aa_h5"])
             workspace.h5 = SessionWorkspace.H5()
             workspace.title = ""
         case "show_layer", "hide_layer":
@@ -633,6 +711,21 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
                 "shown": .bool(workspace.h5.isShown), "files": .array(files),
                 "state": .object(workspace.h5.state.mapValues(JSONValue.string))
             ])
+            result["shared"] = .object(workspace.shared.mapValues(JSONValue.string))
+            if !workspace.slotTypes.isEmpty { result["slotTypes"] = .object(workspace.slotTypes.mapValues(JSONValue.string)) }
+            if !workspace.bindingKeys.isEmpty {
+                result["bindings"] = .object(workspace.bindingKeys.mapValues { .array($0.map(JSONValue.string)) })
+            }
+            if !workspace.cacheKeys.isEmpty {
+                result["cacheKeys"] = .object(workspace.cacheKeys.mapValues { .array($0.map(JSONValue.string)) })
+            }
+            if let bytes = try? JSONEncoder().encode(workspace.stateSchema), !workspace.stateSchema.isEmpty {
+                result["stateSchema"] = try? JSONDecoder().decode(JSONValue.self, from: bytes)
+            }
+            if let bytes = try? JSONEncoder().encode(workspace.layout) {
+                result["layout"] = try? JSONDecoder().decode(JSONValue.self, from: bytes)
+            }
+            result["data"] = .object(workspace.data.mapValues(JSONValue.string))
             result["slots"] = .object(workspace.slots.mapValues { slot in
                 .object([
                     "shown": .bool(slot.isShown),

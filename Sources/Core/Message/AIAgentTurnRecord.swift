@@ -39,8 +39,8 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
 
     @TaskLocal static var executingRunID: UUID?
 
-    /// 本轮交付时的工作区内容，随历史保存。HTML 和宿主插槽共用相同的表示。
-    public var workspaceSnapshot: SessionWorkspace?
+    /// Only the reference belongs to the turn. Content lives in the session store.
+    public var workspaceReference: WorkspaceReference?
 
     /// Links to saved reminders, including after this chat is restored.
     public internal(set) var reminderIDs: [UUID]?
@@ -49,7 +49,7 @@ public struct AIAgentTurnRecord: Codable, Sendable, Equatable {
     var chatAction: ChatAction?
 
     public var offersWorkspace: Bool {
-        workspaceSnapshot != nil
+        workspaceReference != nil
     }
 
     public var turnID: Int

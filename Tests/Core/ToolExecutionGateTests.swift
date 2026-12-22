@@ -5,34 +5,22 @@ import UIKit
 @testable import AppAgent
 
 final class ToolExecutionGateTests: XCTestCase {
-    func testWorkspaceModeReachesHostReadsButIsNotABusinessArgument() async throws {
+    func testHostWritesInheritCurrentContentWithoutModeArgument() async throws {
         let tool = HostTool(base: CanvasTool(), namespace: "host")
-        XCTAssertNotNil(tool.modelParameters.properties["workspaceMode"])
-        XCTAssertNil(GateTool().modelParameters.properties["workspaceMode"])
-        for mode in [nil, "new", "continue", "unknown"] {
-            let gate = GateProbe()
-            var arguments = ["op": JSONValue.string("draw")]
-            arguments["workspaceMode"] = mode.map(JSONValue.string)
-            let (agent, session, responder) = await Self.makeSession(tool: tool, gate: gate, arguments: arguments)
-            defer {
-                _ = agent
-                _ = responder
-            }
-            try session.updateWorkspace { value in
-                value.h5.files["index.html"] = "old page"
-                value.slots["canvas"] = .init(isShown: true, content: ["drawing": "old"])
-            }
-            await Self.run(session, text: "allow writes")
-            let checks = await gate.checks
-            XCTAssertFalse(checks.isEmpty)
-            XCTAssertTrue(checks.allSatisfy {
-                $0.arguments["workspaceMode"] == nil
-            })
-            let expected = mode == "unknown" ? "old" : mode == "continue" ? "old+" : "+"
-            XCTAssertEqual(session.slotContent(slot: "canvas")["drawing"], expected)
-            XCTAssertEqual(session.workspace.h5.files.isEmpty, mode == nil || mode == "new")
-            XCTAssertEqual(results(session).first?.isError, mode == "unknown")
+        XCTAssertNil(tool.modelParameters.properties["workspaceMode"])
+        let gate = GateProbe()
+        let (agent, session, responder) = await Self.makeSession(tool: tool, gate: gate, arguments: ["op": .string("draw")])
+        defer { _ = (agent, responder) }
+        try session.updateWorkspace { value in
+            value.h5.files["index.html"] = "old page"
+            value.slots["canvas"] = .init(isShown: true, content: ["drawing": "old"])
         }
+        await Self.run(session, text: "allow writes")
+        let checks = await gate.checks
+        XCTAssertFalse(checks.isEmpty)
+        XCTAssertEqual(session.slotContent(slot: "canvas")["drawing"], "old+")
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "old page")
+        XCTAssertEqual(results(session).first?.isError, false)
     }
 
     func testReadsDoNotCrossWritesOrUIActions() {
@@ -482,8 +470,8 @@ private struct CanvasTool: WorkspaceContentTool {
     let description = "Draw"
     let parameters = Tool.Schema(properties: ["op": .string()], required: ["op"])
 
-    func workspaceMode(for arguments: [String: JSONValue]) -> WorkspaceMode? {
-        .new
+    func writesWorkspace(for arguments: [String: JSONValue]) -> Bool {
+        true
     }
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {

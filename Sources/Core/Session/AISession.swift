@@ -150,7 +150,9 @@ public final class AISession: @unchecked Sendable {
     /// Serializes the visible selection, the current tool run and publication into turn history.
     let workspaceLock = NSRecursiveLock()
     @TrackedLocked internal var selectedWorkspaceRunID: UUID?
-    var workspaceDraft: WorkspaceTurnDraft?
+    var workspaceStore = WorkspaceStore()
+    var workspaceDraft: WorkspaceTransaction?
+    var workspaceBindingGeneration = UUID()
 
     public var workspace: SessionWorkspace {
         workspaceLock.lock()
@@ -161,14 +163,7 @@ public final class AISession: @unchecked Sendable {
             return displayedWorkspace
         }
 
-        // Scope reads too. Hosts often prepare a complete slot by merging data before updateWorkspace.
-        let current = draft.detached ?? draft.pending ?? displayedWorkspace
-        if draft.mode == nil, WorkspaceMode.current == .new {
-            var empty = SessionWorkspace(isShown: current.isShown)
-            empty.togglePosition = current.togglePosition
-            return empty
-        }
-        return current
+        return draft.staged ?? displayedWorkspace
     }
 
     /// 本会话和对话界面的绑定状态（连同写入方）。只在内存里，由 AppAgent 界面层写入，
@@ -313,7 +308,7 @@ public final class AISession: @unchecked Sendable {
          permissionGrants: Set<String> = [],
          chatPanel: SessionChatPanel = .half,
          workspace: SessionWorkspace = SessionWorkspace(), selectedWorkspaceRunID: UUID? = nil,
-         recoveryState: SessionSnapshot.RecoveryState = .complete) {
+         workspaceStore: WorkspaceStore = .init(), recoveryState: SessionSnapshot.RecoveryState = .complete) {
         self.id = id
         self.createdAt = createdAt
         self.metadata = metadata
@@ -329,15 +324,20 @@ public final class AISession: @unchecked Sendable {
         // agent 的来回就会被划到旧的一轮里去。
         self._currentTurnID = Locked(wrappedValue: max(messages.compactMap(\.turnID).max() ?? 0,
                                                        turnRecords.map(\.turnID).max() ?? 0))
+        self.workspaceStore = recoveryState == .chatOnly ? WorkspaceStore() : workspaceStore
         var records: [Int: AIAgentTurnRecord] = [:]
         for var record in turnRecords {
             if recoveryState.isReadOnly {
                 record.chatAction = nil
             }
-            if let snapshot = record.workspaceSnapshot,
-               recoveryState == .chatOnly || record.outcome != .answered || record.runID == nil || !snapshot.hasContent
-                || SessionWorkspaceLimits.violation(in: snapshot) != nil {
-                record.workspaceSnapshot = nil
+            if let ref = record.workspaceReference {
+                guard recoveryState != .chatOnly, let snapshot = workspaceStore.content(ref), snapshot.hasContent,
+                      record.outcome == .answered, record.runID != nil,
+                      SessionWorkspaceLimits.violation(in: snapshot) == nil else {
+                    record.workspaceReference = nil
+                    records[record.turnID] = record
+                    continue
+                }
             }
             records[record.turnID] = record
         }
@@ -354,7 +354,7 @@ public final class AISession: @unchecked Sendable {
             restoredWorkspace.isShown = false
         }
         self._displayedWorkspace = TrackedLocked(wrappedValue: restoredWorkspace, isEqual: ==)
-        let restoredSelection = selectedRecord?.workspaceSnapshot == nil ? nil : selectedWorkspaceRunID
+        let restoredSelection = selectedRecord?.workspaceReference == nil ? nil : selectedWorkspaceRunID
         self._selectedWorkspaceRunID = TrackedLocked(wrappedValue: restoredSelection, isEqual: ==)
         self._toolPolicy = Locked(wrappedValue: nil)
         self._decisionResponders = Locked(wrappedValue: .default)
@@ -632,6 +632,9 @@ public final class AISession: @unchecked Sendable {
         currentTurnID = 0
         turnRecords = [:]
         selectedWorkspaceRunID = nil
+        displayedWorkspace = SessionWorkspace()
+        workspaceStore = WorkspaceStore()
+        workspaceBindingGeneration = UUID()
         workspaceDraft = nil
         workspaceLock.unlock()
         workspaceDidChange()
@@ -655,7 +658,10 @@ public final class AISession: @unchecked Sendable {
         }
         workspaceDraft = runID.map { id in
             let visible = uiBinding?.isWorkspaceVisible == true && displayedWorkspace.isShown && displayedWorkspace.hasContent
-            return WorkspaceTurnDraft(runID: id, openingPageRunID: visible ? selectedWorkspaceRunID : nil)
+            let base = workspaceStore.selection
+            let target = base?.workspaceID ?? UUID()
+            return WorkspaceTransaction(runID: id, openingPageRunID: visible ? selectedWorkspaceRunID : nil,
+                                        base: base, target: target, head: workspaceStore.latest(target))
         }
         $turnRecords.mutate {
             $0[turnID] = AIAgentTurnRecord(
@@ -751,20 +757,34 @@ public final class AISession: @unchecked Sendable {
                 return
             }
             if let draft = workspaceDraft, draft.runID == runID {
-                var result = draft.detached ?? draft.pending ?? displayedWorkspace
-                if outcome == .answered || outcome == .empty, draft.hasWorkspaceContent, result.hasContent {
+                var result = draft.staged ?? displayedWorkspace
+                if outcome == .answered || outcome == .empty, draft.hasWorkspaceContent, result.hasContent,
+                   draft.pending.isEmpty, !draft.invalidated, SessionWorkspaceLimits.violation(in: result) == nil,
+                   workspaceStore.latest(draft.target) == draft.head {
                     result.isShown = !draft.keepHidden
                     result.togglePosition = displayedWorkspace.togglePosition
-                    record.workspaceSnapshot = result
-                    displayedWorkspace = result
-                    selectedWorkspaceRunID = runID
+                    if !draft.detached && draft.previous == nil { workspaceStore.remember(displayedWorkspace) }
+                    let ref = workspaceStore.publish(result, target: draft.target, base: draft.base, cache: draft.cache)
+                    record.workspaceReference = ref
+                    if !draft.detached {
+                        workspaceStore.selection = ref
+                        displayedWorkspace = result
+                        selectedWorkspaceRunID = runID
+                    } else if let selection = workspaceStore.selection, selection.workspaceID == draft.target,
+                              var refreshed = workspaceStore.content(selection) {
+                        // Keep the user's template, but don't let the old window undo
+                        // this Item's committed state on the next save.
+                        refreshed.isShown = displayedWorkspace.isShown
+                        refreshed.togglePosition = displayedWorkspace.togglePosition
+                        displayedWorkspace = refreshed
+                    }
                     published = true
-                } else if selectedWorkspaceRunID == draft.runID, let previous = draft.previous,
-                          outcome != .answered, outcome != .empty {
+                } else if !draft.detached, selectedWorkspaceRunID == draft.runID, let previous = draft.previous {
                     var restored = previous.content
                     restored.togglePosition = displayedWorkspace.togglePosition
                     displayedWorkspace = restored
                     selectedWorkspaceRunID = previous.runID
+                    workspaceBindingGeneration = UUID()
                     restoredDraft = true
                 }
                 workspaceDraft = nil
@@ -1072,6 +1092,7 @@ public final class AISession: @unchecked Sendable {
             chatPanel: chatPanel,
             workspace: previous?.content ?? displayedWorkspace,
             selectedWorkspaceRunID: previous == nil ? selectedWorkspaceRunID : previous?.runID,
+            workspaceStore: workspaceStore,
             recoveryState: recoveryState
         )
     }

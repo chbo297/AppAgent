@@ -43,6 +43,7 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
     /// 同一页面的数据变化也会调用；宿主应按差异应用，不重置未变的交互。
     /// - Throws: 恢复失败。页面随之打开失败。
     func bind(session: AISession, content: [String: String], state: [String: String]) throws
+    func bind(_ context: WorkspaceSlotContext) throws
 
     /// App 暂时失活时，将当前交互状态写回绑定的 Session。返回已应用的完整插槽 state，沿用原状态时返回 nil。
     func saveInteractionState() -> [String: String]?
@@ -73,7 +74,7 @@ public protocol AppAgentWorkspaceSlotView: AnyObject, Sendable {
 }
 
 /// A bottom panel's committed position in the slot's view coordinates.
-public struct AppAgentWorkspaceSheetPosition: Sendable {
+public struct AppAgentWorkspaceSheetPosition: Sendable, Equatable {
     public enum Detent: String, Sendable {
         case collapsed, half, full, custom
     }
@@ -82,6 +83,8 @@ public struct AppAgentWorkspaceSheetPosition: Sendable {
     public let top: CGFloat
     public let collapsedTop: CGFloat
     public let changedByUser: Bool
+    /// Geometry always applies. A slot may opt out of following a user transition.
+    public internal(set) var allowsFollowing = true
 }
 
 /// Optional preference and layout callback for slots displayed under a Workspace bottom panel.
@@ -95,7 +98,8 @@ public protocol AppAgentWorkspaceSheetSlot: AppAgentWorkspaceSlotView {
     /// The previous document's panel geometry stops applying when a new document is mounted.
     func workspaceSheetLayoutWillChange()
 
-    /// Called on initial layout, geometry changes, and once per committed user transition.
+    /// Called on initial layout, geometry changes and the resolved target at release.
+    /// A final correction is sent only when the actual landing differs.
     /// nil indicates that there is no viewport-sized panel.
     func workspaceSheetDidChange(_ position: AppAgentWorkspaceSheetPosition?)
 }
@@ -195,6 +199,14 @@ public protocol AppAgentWorkspaceHost: AnyObject {
 
 /// 不关心安全区的插槽视图（纯背景）不必实现；普通 UIKit 内容的插槽不必提供截图。
 public extension AppAgentWorkspaceSlotView {
+    func bind(_ context: WorkspaceSlotContext) throws {
+        try bind(session: context.owner, content: context.content, state: context.local)
+    }
+
+    func bind(session: AISession, content: [String: String], state: [String: String]) throws {
+        throw SessionWorkspaceError("Implement bind(_:) for the workspace slot")
+    }
+
 
     var preloadsInWindow: Bool {
         false
@@ -271,4 +283,56 @@ public extension AppAgentWorkspaceHost {
     }
 }
 
+
+/// A capability for exactly one mounted slot. Keeping it after unbind grants no writes.
+@MainActor
+public final class WorkspaceSlotContext {
+    public let id: String
+    let owner: AISession
+    private let generation: UUID
+    private let run: UUID?
+    private weak var channel: AppAgentWorkspaceSlotChannel?
+
+    init(id: String, session: AISession, channel: AppAgentWorkspaceSlotChannel) {
+        self.id = id
+        owner = session
+        (_, run, _, generation) = session.workspaceWindowContents()
+        self.channel = channel
+    }
+
+    public var isCurrent: Bool {
+        channel?.receive != nil && owner.workspaceWindowContents().3 == generation
+    }
+    public var local: [String: String] { isCurrent ? owner.displayedWorkspace.slots[id]?.state ?? [:] : [:] }
+    public var shared: [String: String] { isCurrent ? owner.displayedWorkspace.shared : [:] }
+    public var content: [String: String] { isCurrent ? owner.displayedWorkspace.slots[id]?.content ?? [:] : [:] }
+    public var data: [String: String] { isCurrent ? owner.displayedWorkspace.boundData(for: id) : [:] }
+
+    public func updateState(shared: [String: String?] = [:], local: [String: String?] = [:]) throws {
+        guard isCurrent, !owner.isHistoryReadOnly else { throw SessionWorkspaceError("Slot unavailable") }
+        _ = try owner.withWorkspaceBinding(run) {
+            try owner.updateWorkspace { window in
+                guard self.isCurrent else { throw SessionWorkspaceError("Slot detached") }
+                for (key, value) in shared { window.shared[key] = value }
+                for (key, value) in local { window.slots[self.id]?.state[key] = value }
+            }
+        }
+    }
+
+    public func setCachedData(_ value: String?, for key: String, matching inputs: [String: String]) throws {
+        guard isCurrent, !owner.isHistoryReadOnly else { throw SessionWorkspaceError("Slot unavailable") }
+        _ = try owner.withWorkspaceBinding(run) {
+            try owner.updateWorkspace { window in
+                guard self.isCurrent, window.bindingKeys[self.id]?.contains(key) != false else {
+                    throw SessionWorkspaceError("Unavailable slot binding")
+                }
+                try window.setCachedData(value, for: key, matching: inputs)
+            }
+        }
+    }
+
+    public func emit(_ name: String, payload: JSONValue, modelEvent: HostEvent? = nil) {
+        if isCurrent { channel?.emit(name, payload: payload, modelEvent: modelEvent) }
+    }
+}
 #endif

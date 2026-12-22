@@ -2,6 +2,7 @@
 import XCTest
 import UIKit
 import WebKit
+import BODragScroll
 @testable import AppAgent
 
 @MainActor
@@ -12,11 +13,8 @@ final class AgentWorkspaceUITests: XCTestCase {
                 sessionStorage: InMemorySessionStorage())
     }
 
-    private func targets(_ tool: AppAgentWorkspaceTool) -> [String]? {
-        guard case .string(_, let values, _)? = tool.parameters.properties["target"] else {
-            return nil
-        }
-        return values
+    private func registeredSlots(_ tool: AppAgentWorkspaceTool) -> [String] {
+        tool.slots.map(\.name)
     }
 
     private func assertNoLazyControllers(_ workspace: AgentWorkspaceUI, file: StaticString = #filePath, line: UInt = #line) {
@@ -405,6 +403,46 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
     }
 
+    func testScreenshotIncludesMultipleSlotsAndSheetAndReleasesReplacedDocument() async throws {
+        let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
+        let host = WorkspaceExtensionSpy()
+        workspace.configure(host: host)
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        page.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+        }
+        let session = AISession(id: UUID().uuidString)
+        try session.updateWorkspace { data in
+            data.h5.files["index.html"] = "<main>one</main>"
+            for id in ["first", "second"] {
+                data.slotTypes[id] = "canvas"
+                data.slots[id] = .init(isShown: true)
+            }
+            let json = #"[{"type":"fill","slot":"first"},{"type":"fill","slot":"second"},{"type":"sheet","slot":"aa_h5"}]"#
+            data.layout = try JSONDecoder().decode([WorkspaceLayoutElement].self, from: Data(json.utf8))
+        }
+        try page.render(session: session)
+        page.setWorkspaceActive(true)
+        page.view.layoutIfNeeded()
+        var document: WKWebView?
+        let image = await page.captureImage(for: session, maxPixelWidth: 320, wait: false, isStillPresented: { true },
+                                            takeWebSnapshot: { web, _, finish in
+            document = web
+            finish(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in })
+        })
+        XCTAssertNotNil(image)
+        XCTAssertNotNil(document?.superview)
+        for id in ["first", "second"] {
+            XCTAssertEqual((page.mountedView(id) as? WorkspaceSlotSpy)?.snapshotCount, 1)
+        }
+        try session.updateWorkspace { $0.h5.files["index.html"] = "<main>two</main>" }
+        try page.render(session: session)
+        XCTAssertNil(document?.superview)
+    }
+
     func testWorkspaceScreenshotWaitsOnlyForTheRequestedFrame() async throws {
         let workspace = AgentWorkspaceUI(chatViewController: AppAgentViewController())
         let host = WorkspaceExtensionSpy()
@@ -638,6 +676,117 @@ final class AgentWorkspaceUITests: XCTestCase {
             webImage
         }
         XCTAssertNil(hiddenDuringNativeCapture)
+    }
+
+    func testLinkedDocumentAndNativeSlotRejectLateResults() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        host.slots = [.init(name: "canvas", summary: "Choice")]
+        ui.workspace.configure(host: host)
+        defer { ui.hide(); ui.workspace.tearDown() }
+        let run = UUID()
+        let turn = session.addUserMessage("choice")
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            _ = try session.updateWorkspace {
+                $0.h5.files["index.html"] = #"<output data-aa-bind="choice"></output><span data-aa-bind="detail"></span>"#
+                $0.slots["canvas"] = .init(isShown: true)
+                $0.shared = ["choice":"a", "filter":"1"]
+                $0.cacheKeys = ["detail":["filter","choice"]]
+                $0.data["detail"] = "A1"
+            }
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        ui.show()
+        let slot = try XCTUnwrap(ui.workspace.slotView(named: "canvas", forSession: session.id) as? WorkspaceSlotSpy)
+        let ctx = try XCTUnwrap(slot.context)
+        func findWeb(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let web = findWeb(child) { return web }
+            }
+            return nil
+        }
+        let web = try XCTUnwrap(findWeb(ui.viewController.view))
+        func expectText(_ text: String) async throws {
+            for _ in 0..<100 {
+                let script = "document.querySelector('output').textContent + document.querySelector('span[data-aa-bind]').textContent"
+                if let current = try? await web.evaluateJavaScript(script) as? String, current == text { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTFail("Missing rendered selection or result: \(text)")
+        }
+        try await expectText("aA1")
+        let original = ctx.shared
+        _ = try await web.evaluateJavaScript("appAgent.workspace.setShared({choice:'b',filter:'2'}); null")
+        try await expectText("b")
+        XCTAssertEqual(ctx.shared, ["choice":"b", "filter":"2"])
+        XCTAssertNil(ctx.data["detail"])
+        XCTAssertThrowsError(try ctx.setCachedData("late", for: "detail", matching: original))
+        _ = try await web.evaluateJavaScript("appAgent.workspace.setCachedData('detail','B2',appAgent.workspace.shared); null")
+        try await expectText("bB2")
+        try ctx.updateState(shared: ["choice":"a", "filter":"1"])
+        try await expectText("aA1")
+        _ = try await web.evaluateJavaScript("appAgent.workspace.setCachedData('detail','late',{choice:'b',filter:'2'}); appAgent.workspace.setState('done','yes'); null")
+        for _ in 0..<100 where session.workspace.h5.state["done"] == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(session.workspace.h5.state["done"], "yes")
+        XCTAssertEqual(ctx.data["detail"], "A1")
+        try ctx.updateState(shared: ["choice":"b", "filter":"2"])
+        try await expectText("bB2")
+        XCTAssertEqual(session.toSnapshot().workspaceStore.items.values.first?.versions.count, 1)
+    }
+
+    func testWorkspaceRevisionPushesDataWithoutReloadingDocument() async throws {
+        let owner = AppAgentViewController()
+        let workspace = AgentWorkspaceUI(chatViewController: owner)
+        let page = AppAgentWorkspacePageVC()
+        page.workspace = workspace
+        defer {
+            page.releaseResources()
+            workspace.tearDown()
+        }
+        let session = AISession(id: "live")
+        func publish(_ value: String, create: Bool = false) throws {
+            let run = UUID()
+            let turn = session.addUserMessage(value)
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+            try AIAgentTurnRecord.$executingRunID.withValue(run) {
+                if create { try session.prepareWorkspace("create") }
+                try session.updateWorkspace {
+                    $0.h5.files["index.html"] = "<main>Test</main>"
+                    $0.data["value"] = value
+                }
+            }
+            session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+            try page.render(session: session)
+        }
+        func webView() throws -> WKWebView {
+            try XCTUnwrap(page.view.subviews.flatMap(\.subviews).compactMap { $0 as? WKWebView }.first)
+        }
+        try publish("first")
+        let web = try webView()
+        for _ in 0..<150 where !page.isPageReady {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(page.isPageReady)
+        _ = try await web.evaluateJavaScript("""
+            window.seen = appAgent.workspace.data.value;
+            addEventListener('appagent:data', e => window.seen += '/' + e.detail.value);
+            appAgent.workspace.setState('tab','two'); null
+            """)
+        for _ in 0..<50 where session.workspace.h5.state["tab"] == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try publish("second")
+        XCTAssertTrue(try webView() === web)
+        let result = try await web.evaluateJavaScript("window.seen + '/' + appAgent.workspace.state.tab")
+        XCTAssertEqual(result as? String, "first/second/two")
+        try publish("third", create: true)
+        XCTAssertFalse(try webView() === web)
     }
 
     func testHostlessH5IgnoresStoredSlotsAndExtensionDisable() throws {
@@ -1799,17 +1948,17 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         await workspace.installTools(for: agent)
         let rawRegistry = await ToolCentral.default.resolveTools()
-        XCTAssertEqual(targets(try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)), ["h5", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)), [])
         let unrelatedFuture = await unrelated.createSession()
         let future = await agent.createSession()
         for session in [existing, future] {
-            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
+            XCTAssertEqual(registeredSlots(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["canvas"])
             XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide,
                            AppAgentWorkspaceTool(hostGuide: guide).usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
-            XCTAssertEqual(targets(try XCTUnwrap(offered.first { tool in
+            XCTAssertEqual(registeredSlots(try XCTUnwrap(offered.first { tool in
                 tool.name == "workspace"
-            } as? AppAgentWorkspaceTool)), ["h5", "canvas", "workspace", "chatPanel"])
+            } as? AppAgentWorkspaceTool)), ["canvas"])
             let output = try await XCTUnwrap(session.tool(AppAgentWorkspaceTool.self)).execute(arguments: [
                 "op": .string("show_layer"), "target": .string("canvas")
             ], session: session)
@@ -1821,12 +1970,12 @@ final class AgentWorkspaceUITests: XCTestCase {
         for session in [unrelatedSession, unrelatedFuture] {
             await session.reinstallTools(replacing: ["workspace"])
             let tool = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-            XCTAssertEqual(targets(tool), ["h5", "workspace", "chatPanel"])
+            XCTAssertEqual(registeredSlots(tool), [])
             XCTAssertEqual(tool.usageGuide, AppAgentWorkspaceTool().usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
-            XCTAssertEqual(targets(try XCTUnwrap(offered.first { tool in
+            XCTAssertEqual(registeredSlots(try XCTUnwrap(offered.first { tool in
                 tool.name == "workspace"
-            } as? AppAgentWorkspaceTool)), ["h5", "workspace", "chatPanel"])
+            } as? AppAgentWorkspaceTool)), [])
             let rejected = try await tool.execute(arguments: [
                 "op": .string("show_layer"), "target": .string("canvas")
             ], session: session)
@@ -1845,17 +1994,17 @@ final class AgentWorkspaceUITests: XCTestCase {
             otherWorkspace.tearDown()
         }
         await otherWorkspace.installTools(for: unrelated)
-        XCTAssertEqual(targets(try XCTUnwrap(unrelatedSession.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(unrelatedSession.tool(AppAgentWorkspaceTool.self))), ["gallery"])
         await unrelated.registerBuiltInTools()
         await existing.reinstallTools(replacing: ["workspace"])
-        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["canvas"])
         try await agent.sessionManager.saveSession(future)
         try await agent.archiveSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
-        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["canvas"])
         workspace.configure(host: nil)
         await workspace.installTools(for: agent)
-        XCTAssertEqual(targets(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), ["h5", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(existing.tool(AppAgentWorkspaceTool.self))), [])
         XCTAssertEqual(host.makeCount, 0)
     }
 
@@ -1872,17 +2021,17 @@ final class AgentWorkspaceUITests: XCTestCase {
         for session in [session, future] {
             for replacing: Set<String> in [[], ["workspace"]] {
                 let installed = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-                XCTAssertEqual(targets(installed), ["h5", "canvas", "workspace", "chatPanel"])
+                XCTAssertEqual(registeredSlots(installed), ["canvas"])
                 XCTAssertEqual(installed.usageGuide, registered.usageGuide)
                 await session.reinstallTools(replacing: replacing)
                 let reinstalled = try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))
-                XCTAssertEqual(targets(reinstalled), ["h5", "canvas", "workspace", "chatPanel"])
+                XCTAssertEqual(registeredSlots(reinstalled), ["canvas"])
                 XCTAssertEqual(reinstalled.usageGuide, registered.usageGuide)
                 let offered = await LLMExecutor(session: session).availableTools(session: session)
                 let requestTool = try XCTUnwrap(offered.first { tool in
                     tool.name == "workspace"
                 } as? AppAgentWorkspaceTool)
-                XCTAssertEqual(targets(requestTool), ["h5", "canvas", "workspace", "chatPanel"])
+                XCTAssertEqual(registeredSlots(requestTool), ["canvas"])
                 XCTAssertEqual(requestTool.usageGuide, registered.usageGuide)
             }
         }
@@ -1900,7 +2049,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         )
         let configured = AppAgentWorkspaceTool.configuredTools(["workspace": original], for: agent, policies: [])
         let tool = try XCTUnwrap(configured["workspace"] as? AppAgentWorkspaceTool)
-        XCTAssertEqual(targets(tool), ["h5", "gallery", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(tool), ["gallery"])
         XCTAssertEqual(tool.usageGuide, original.usageGuide)
         XCTAssertEqual(tool.safetyLevel(for: ["op": .string("read")]), .safe)
         XCTAssertEqual(tool.safetyLevel(for: [:]), .moderate)
@@ -1931,7 +2080,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         // AgentUI.start installs before configure(host:); this must not erase registered metadata.
         await workspace.installTools(for: agent)
         XCTAssertNil(agent.workspaceToolOverride)
-        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "canvas", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["canvas"])
         XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
 
         // UI configuration must recover the original session guide even if the registry is now default H5.
@@ -1952,7 +2101,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         let future = await agent.createSession()
         for session in [session, future] {
             await session.reinstallTools(replacing: ["workspace"])
-            XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
+            XCTAssertEqual(registeredSlots(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["gallery"])
             XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
             let offered = await LLMExecutor(session: session).availableTools(session: session)
             XCTAssertEqual(offered.first { tool in
@@ -1962,18 +2111,18 @@ final class AgentWorkspaceUITests: XCTestCase {
         try await agent.sessionManager.saveSession(future)
         try await agent.archiveSession(future.id)
         let restored = try await agent.sessionManager.restoreArchivedSession(future.id)
-        XCTAssertEqual(targets(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["h5", "gallery", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(restored.tool(AppAgentWorkspaceTool.self))), ["gallery"])
         XCTAssertEqual(restored.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
         workspace.configure(host: nil)
         await workspace.installTools(for: agent)
-        XCTAssertEqual(targets(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), ["h5", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(try XCTUnwrap(session.tool(AppAgentWorkspaceTool.self))), [])
         XCTAssertEqual(session.tool(AppAgentWorkspaceTool.self)?.usageGuide, registered.usageGuide)
         XCTAssertFalse(workspace.hasHostUIBinding(sessionId: session.id))
         XCTAssertEqual(host.makeCount, 0)
         assertNoLazyControllers(workspace)
         let rawRegistry = await agent.toolCentral.resolveTools()
         let defaultTool = try XCTUnwrap(rawRegistry["workspace"] as? AppAgentWorkspaceTool)
-        XCTAssertEqual(targets(defaultTool), ["h5", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(defaultTool), [])
         XCTAssertEqual(defaultTool.usageGuide, AppAgentWorkspaceTool().usageGuide)
     }
 
@@ -2003,6 +2152,75 @@ final class AgentWorkspaceUITests: XCTestCase {
         XCTAssertNil(disabledSession.tool(AppAgentWorkspaceTool.self))
     }
 
+    func testSheetWithImplicitIDUsesItsOwnSavedDetent() async throws {
+        var data = SessionWorkspace()
+        let json = #"[{"type":"sheet","slot":"aa_h5","detents":[0.25,0.75],"follow":false},{"type":"fill","slot":"front","layer":20}]"#
+        data.layout = try JSONDecoder().decode([WorkspaceLayoutElement].self, from: Data(json.utf8))
+        data.h5.state = ["detent": "0.75"]
+        data.local["sheet:aa_h5"] = ["detent": "0.25"]
+        let layout = WorkspaceCanvasLayout()
+        let canvas = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        var saved: [String: Double] = [:]
+        let base = UIView(), front = UIView(), page = UIView()
+        layout.configure(canvas: canvas, data: data, views: ["aa_h5": page, "base": base, "front": front],
+                         save: { saved[$0] = $1 }, action: { _ in })
+        defer { layout.reset() }
+        let position = try XCTUnwrap(layout.sheetPosition(over: base))
+        XCTAssertEqual(position.top, 600, accuracy: 1)
+        XCTAssertFalse(position.allowsFollowing)
+        XCTAssertNil(layout.sheetPosition(over: front))
+        XCTAssertNil(layout.sheetPosition(over: page))
+        let drag = try XCTUnwrap(canvas.subviews.compactMap { $0 as? BODragScrollView }.first)
+        var events: [Bool] = []
+        layout.onSheetTarget = { events.append($0) }
+        drag.eventDelegate?.dragScrollView(drag, didChangeDisplayHeight: 310)
+        XCTAssertEqual(layout.sheetPosition(over: base)?.top, 600)
+        drag.eventDelegate?.dragScrollView(drag, willMoveToDisplayHeight: 600, reason: .dragRelease)
+        XCTAssertEqual(layout.sheetPosition(over: base)?.top, 200)
+        XCTAssertEqual(events, [true])
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(saved, ["sheet:aa_h5":0.75])
+        drag.eventDelegate?.dragScrollView(drag, didBecomeIdleAtDisplayHeight: 600)
+        XCTAssertEqual(events, [true])
+        drag.eventDelegate?.dragScrollView(drag, willMoveToDisplayHeight: 200, reason: .programmatic)
+        drag.eventDelegate?.dragScrollView(drag, didBecomeIdleAtDisplayHeight: 600)
+        XCTAssertEqual(layout.sheetPosition(over: base)?.top, 200)
+        XCTAssertEqual(events, [true, false, false])
+    }
+
+    func testMultipleNativeMountsShareInputAndDetachTogether() async throws {
+        let agent = agent()
+        let session = await agent.createSession()
+        let ui = AgentUI(agent: agent, session: session, window: AgentUITestWindow())
+        let host = WorkspaceExtensionSpy()
+        host.slots = [.init(name: "canvas", summary: "View", commands: ["read":"Echo"])]
+        ui.workspace.configure(host: host)
+        defer { ui.hide(); ui.workspace.tearDown() }
+        let layout = """
+        [{"slot":"first","type":"fill"},{"type":"sheet","id":"panel","slot":"second","detents":[0.5]},
+         {"type":"floating","id":"zoom","anchor":"panel","buttons":[{"icon":"plus","action":"first.read"}]}]
+        """
+        try session.updateWorkspace {
+            $0.isShown = true
+            $0.slots = ["first": .init(isShown: true), "second": .init(isShown: true)]
+            $0.slotTypes = ["first":"canvas", "second":"canvas"]
+            $0.layout = try JSONDecoder().decode([WorkspaceLayoutElement].self, from: Data(layout.utf8))
+        }
+        ui.show()
+        let first = try XCTUnwrap(ui.workspace.slotView(named:"first", forSession:session.id) as? WorkspaceSlotSpy)
+        let second = try XCTUnwrap(ui.workspace.slotView(named:"second", forSession:session.id) as? WorkspaceSlotSpy)
+        XCTAssertFalse(first === second)
+        XCTAssertGreaterThan(first.view.bounds.height, second.view.bounds.height)
+        XCTAssertGreaterThan(second.view.bounds.height, 0)
+        let ctx = try XCTUnwrap(first.context)
+        try ctx.updateState(shared:["id":"two"], local:["position":"4"])
+        XCTAssertEqual(second.context?.shared["id"], "two")
+        XCTAssertNil(second.context?.local["position"])
+        ui.workspace.configure(host: nil)
+        XCTAssertFalse(ctx.isCurrent)
+        XCTAssertThrowsError(try ctx.updateState(shared:["id":"late"]))
+    }
+
     func testSlotDescriptorsRejectReservedInvalidAndDuplicateNamesWithoutViews() {
         let controller = AppAgentViewController()
         let workspace = AgentWorkspaceUI(chatViewController: controller)
@@ -2018,7 +2236,7 @@ final class AgentWorkspaceUITests: XCTestCase {
         }
         workspace.configure(host: host)
         XCTAssertEqual(workspace.slotNames, ["canvas"])
-        XCTAssertEqual(targets(AppAgentWorkspaceTool(slots: host.slots)), ["h5", "canvas", "workspace", "chatPanel"])
+        XCTAssertEqual(registeredSlots(AppAgentWorkspaceTool(slots: host.slots)), ["canvas"])
         XCTAssertEqual(host.makeCount, 0)
         assertNoLazyControllers(workspace)
     }
@@ -2109,6 +2327,12 @@ private final class WorkspaceSlotSpy: AppAgentWorkspaceInteractiveSlot {
     func safeAreaDidChange(_ insets: UIEdgeInsets) {
         safeAreas.append(insets)
         frameAtSafeArea = view.frame
+    }
+
+    var context: WorkspaceSlotContext?
+    func bind(_ context: WorkspaceSlotContext) throws {
+        self.context = context
+        try bind(session: context.owner, content: context.content, state: context.local)
     }
 
     var failBinding = false

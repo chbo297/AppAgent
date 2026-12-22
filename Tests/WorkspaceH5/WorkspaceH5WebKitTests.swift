@@ -186,12 +186,14 @@ extension H5Tests {
         return try content(files: files, slot: slot)
     }
 
-    static func verify(_ html: String, steps: [[String: Any]], slot: Bool = false, viewport: Bool = false, supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
+    static func verify(_ html: String, steps: [[String: Any]], slot: Bool = false, viewport: Bool = false,
+                       cacheKeys: [String: [String]] = [:], supportsAction: ((String) -> Bool)? = nil) throws -> JSONValue {
         let values = try JSONDecoder().decode([JSONValue].self, from: JSONSerialization.data(withJSONObject: steps))
         var result: Result<JSONValue, Error>?
         Task { @MainActor in
             do {
                 var workspace = SessionWorkspace(h5: .init(files: ["index.html": html]))
+                workspace.cacheKeys = cacheKeys
                 if slot {
                     workspace.slots["canvas"] = .init(isShown: true)
                 }
@@ -1293,6 +1295,33 @@ extension H5Tests {
             try require(report.objectValue?["passed"] == .bool(true) && steps?.last?.objectValue?["changed"] == .bool(false),
                         "\(report)")
         }
+        run("verify/shared changes update the isolated page before resolving") {
+            let report = try verify("""
+                <button onclick="appAgent.workspace.setShared('choice','B').then(() => this.textContent=appAgent.workspace.shared.choice)">A</button>
+                """, steps: [
+                ["action":"tap", "target":"button", "property":"text", "equals":"B"]
+            ])
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
+        run("verify/cached data follows the input on the isolated page") {
+            let report = try verify("""
+                <button onclick="choose(this)">start</button>
+                <script>
+                async function choose(button) {
+                    const w = appAgent.workspace;
+                    await w.setShared("choice", "A");
+                    await w.setCachedData("result", "A1", w.shared);
+                    await w.setShared("choice", "B");
+                    if (w.data.result !== undefined) return;
+                    await w.setShared("choice", "A");
+                    button.textContent = w.data.result;
+                }
+                </script>
+                """, steps: [
+                ["action":"tap", "target":"button", "property":"text", "equals":"A1"]
+            ], cacheKeys: ["result": ["choice"]])
+            try require(report.objectValue?["passed"] == .bool(true), "\(report)")
+        }
         run("verify/no-op clicks cannot prove an interaction") {
             let report = try verify("<button>Done</button>", steps: [
                 ["action":"tap", "target":"button", "property":"text", "equals":"Done"]
@@ -2176,6 +2205,28 @@ extension H5Tests {
             _ = try browser.evaluate("window.__appAgentInvokeResult(\(callID + 100), {ok: true, result: 'stale'}); null")
             _ = try browser.evaluate("window.__appAgentInvokeResult(\(callID), {ok: true, result: 'opened'}); null")
             try browser.waitForJS("window.invokeResults.length === 2 && window.invokeResults[1].result === 'opened'")
+        }
+        run("bridge/rebinding settles old calls without releasing the new call on a late reply") {
+            let count = browser.messages(ofType: "invoke").count
+            _ = try browser.evaluate("""
+                window.rebound = [];
+                hostApp.invoke('old', {}).then(r => rebound.push(r.code));
+                appAgent.workspace.setShared('selection','A').then(r => rebound.push(r.code));
+                window.__appAgentWorkspaceState({}, {}, 'new-binding', {});
+                hostApp.invoke('new', {}).then(r => rebound.push(r.result));
+                null
+                """)
+            try browser.waitForJS("rebound.join(',') === 'stale,stale'")
+            try browser.wait("new request") { browser.messages(ofType: "invoke").count == count + 2 }
+            let calls = browser.messages(ofType: "invoke")
+            let old = calls[count]["callID"] as! Int
+            let new = calls[count+1]["callID"] as! Int
+            _ = try browser.evaluate("""
+                window.__appAgentInvokeResult(\(old), {ok:true, result:'wrong'});
+                window.__appAgentInvokeResult(\(new), {ok:true, result:'fresh'});
+                null
+                """)
+            try browser.waitForJS("rebound.join(',') === 'stale,stale,fresh'")
         }
         run("bridge/send posts without a pending call and rejects non-object args") {
             let count = browser.messages(ofType: "send").count

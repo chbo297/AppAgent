@@ -22,6 +22,8 @@ public final class AppAgentDebugViewController: UIViewController {
     private var rows: [AppAgentDebugEvent] = []
     /// 是否跟随最新（列表滚到顶部时为真）。
     private var onlyFailures = false
+    private let rawDetails = UISwitch()
+    private let rawLabel = UILabel()
 
     public init(log: AppAgentDebugLog = .shared) {
         self.log = log
@@ -75,6 +77,16 @@ public final class AppAgentDebugViewController: UIViewController {
         view.addSubview(filterControl)
         view.addSubview(statusLabel)
         view.addSubview(exportAllButton)
+        rawLabel.text = ActivityCopy.text("展开时显示原始执行日志")
+        rawLabel.font = .systemFont(ofSize: 14)
+        rawDetails.isOn = AppAgentSettingsStore.showsRawActivityDetails
+        rawDetails.accessibilityLabel = rawLabel.text
+        rawDetails.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            AppAgentSettingsStore.showsRawActivityDetails = self.rawDetails.isOn
+        }, for: .valueChanged)
+        view.addSubview(rawLabel)
+        view.addSubview(rawDetails)
         view.addSubview(tableView)
 
         reload()
@@ -94,7 +106,12 @@ public final class AppAgentDebugViewController: UIViewController {
         exportAllButton.frame = CGRect(
             x: 16, y: statusLabel.frame.maxY + 8, width: view.bounds.width - 32, height: 36
         )
-        let listTop = exportAllButton.frame.maxY + 6
+        rawDetails.sizeToFit()
+        rawDetails.frame.origin = CGPoint(x: exportAllButton.frame.maxX - rawDetails.bounds.width,
+                                          y: exportAllButton.frame.maxY + 8)
+        rawLabel.frame = CGRect(x: 16, y: rawDetails.frame.minY, width: rawDetails.frame.minX - 24,
+                                height: rawDetails.frame.height)
+        let listTop = rawDetails.frame.maxY + 8
         tableView.frame = CGRect(
             x: 0, y: listTop, width: view.bounds.width, height: max(0, view.bounds.height - listTop)
         )

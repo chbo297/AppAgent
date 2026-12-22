@@ -188,8 +188,9 @@ public final class AgentWorkspaceUI: NSObject {
         self.host = host
         page?.host = host
         workspaceSlots = slots
-        for name in Array(slotViews.keys) where !slotNames.contains(name) {
-            if page?.slotName == name {
+        for name in Array(slotViews.keys) where !slotNames.contains(String(name.prefix { $0 != "/" })) {
+            if let instance = name.split(separator: "/").last, let slot = slotViews[name],
+               page?.mountedView(String(instance))?.view === slot.view {
                 page?.detachSlotView()
             }
             slotViews.removeValue(forKey: name)?.dispose()
@@ -230,19 +231,22 @@ public final class AgentWorkspaceUI: NSObject {
             }
 
             // 优先保留本 agent 已绑定的手册，再读原会话工具，最后只读注册工具兜底。
-            var hostGuide = agent.workspaceToolOverride?.hostGuide ?? agent.allSessions.lazy.compactMap { session in
-                session.tool(AppAgentWorkspaceTool.self)?.hostGuide
-            }.first
-            if hostGuide == nil {
+            var source = agent.workspaceToolOverride
+            if source?.hostGuide == nil && source?.hostTopics.isEmpty != false {
+                source = agent.allSessions.lazy.compactMap { $0.tool(AppAgentWorkspaceTool.self) }
+                    .first { $0.hostGuide != nil || !$0.hostTopics.isEmpty }
+            }
+            if source == nil {
                 let registeredTools = await agent.toolCentral.resolveTools()
                 guard !self.isTornDown, !Task.isCancelled, self.chatViewController?.agent === agent else {
                     return
                 }
-                hostGuide = (registeredTools["workspace"] as? AppAgentWorkspaceTool)?.hostGuide
+                source = registeredTools["workspace"] as? AppAgentWorkspaceTool
             }
 
             // 完整不可变快照限定到 agent，禁止回写可能共享的 ToolCentral.default。
-            agent.workspaceToolOverride = AppAgentWorkspaceTool(slots: self.workspaceSlots, hostGuide: hostGuide)
+            agent.workspaceToolOverride = AppAgentWorkspaceTool(slots: self.workspaceSlots, hostGuide: source?.hostGuide,
+                                                               hostTopics: source?.hostTopics ?? [:])
 
             // 在首次挂起前记录本次配置，重装期间的新配置仍可使它失效。
             self.toolsInstalledFor = agent
@@ -303,12 +307,12 @@ public final class AgentWorkspaceUI: NSObject {
               hasVisibleSessionContent(sessionId: sessionId), isShowing(pageId: sessionId),
               let container, let page,
               page.isBound(to: currentSession()),
-              page.slotName == name else {
+              page.mountedView(name) != nil else {
             return nil
         }
         container.view.layoutIfNeeded()
         page.view.layoutIfNeeded()
-        return page.slotView
+        return page.mountedView(name)
     }
 
     /// 提前创建插槽。仅首次创建时允许隐藏预绘，不绑定数据或移动已挂载的视图。
@@ -468,15 +472,17 @@ public final class AgentWorkspaceUI: NSObject {
 
     // MARK: - 插槽视图
 
-    func sharedSlotView(named name: String) throws -> any AppAgentWorkspaceSlotView {
-        guard extensionsAreEnabled, slotNames.contains(name), let host else {
+    func sharedSlotView(named name: String, type: String? = nil) throws -> any AppAgentWorkspaceSlotView {
+        let type = type ?? name
+        let key = type == name ? name : type + "/" + name
+        guard extensionsAreEnabled, slotNames.contains(type), let host else {
             throw AppAgentWorkspaceH5Error.invalid("no enabled workspace extension provides slot \(name)")
         }
-        if let made = slotViews[name] {
+        if let made = slotViews[key] {
             return made
         }
-        let made = try host.makeWorkspaceSlotView(named: name)
-        slotViews[name] = made
+        let made = try host.makeWorkspaceSlotView(named: type)
+        slotViews[key] = made
         return made
     }
 
@@ -623,7 +629,7 @@ public final class AgentWorkspaceUI: NSObject {
     }
 
     func displayableSlotName(in data: SessionWorkspace) -> String? {
-        guard extensionsAreEnabled, let name = data.shownSlot, slotNames.contains(name) else {
+        guard extensionsAreEnabled, let name = data.visibleSlots.first(where: { slotNames.contains(data.slotTypes[$0] ?? $0) }) else {
             return nil
         }
         return name
@@ -956,7 +962,7 @@ public final class AgentWorkspaceUI: NSObject {
     func buttonState(for message: ChatMessage) -> (enabled: Bool, selected: Bool) {
         guard let session = currentSession(), let turnID = message.turnID, let runID = message.workspaceRunID,
               isEnabled, let record = session.turnRecord(turnID: turnID), record.runID == runID,
-              let content = record.workspaceSnapshot, hasDisplayableContent(content) else {
+              let ref = record.workspaceReference, let content = session.workspaceVersion(ref), hasDisplayableContent(content) else {
             return (false, false)
         }
         let selected = session.selectedWorkspaceRunID == runID
@@ -967,7 +973,7 @@ public final class AgentWorkspaceUI: NSObject {
         let state = buttonState(for: message)
         guard state.enabled, !state.selected, let session = currentSession(), hasVisibleSessionContent(session: session),
               let turnID = message.turnID, let runID = message.workspaceRunID,
-              session.selectWorkspaceSnapshot(turnID: turnID, runID: runID) else {
+              session.selectWorkspaceVersion(turnID: turnID, runID: runID) else {
             return
         }
         render()

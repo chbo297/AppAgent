@@ -43,7 +43,7 @@ protocol OwnedSessionArchiveStorage: SessionStorage {
 /// including tool calls and tool results.
 public struct SessionSnapshot: Sendable, Codable {
     /// 兼容扩展沿用原版本。只有新旧读写无法安全往返时才递增。
-    public static let currentFormatVersion = 2
+    public static let currentFormatVersion = 4
 
     /// 缺失或无效的版本为 nil。
     public let formatVersion: Int?
@@ -84,12 +84,16 @@ public struct SessionSnapshot: Sendable, Codable {
     public let chatPanel: SessionChatPanel?
 
     /// 工作区数据。
-    public let workspace: SessionWorkspace?
+    public let workspaceStore: WorkspaceStore
+    private let unversionedWindow: SessionWorkspace?
+    public var workspace: SessionWorkspace? {
+        workspaceStore.selection.flatMap(workspaceStore.content) ?? unversionedWindow
+    }
     public let selectedWorkspaceRunID: UUID?
 
     private enum CodingKeys: String, CodingKey {
         case formatVersion, id, title, createdAt, updatedAt, messages, metadata, turnRecords, executionPolicy
-        case archivedAt, ownerAgentID, permissionGrants, chatPanel, workspace, selectedWorkspaceRunID
+        case archivedAt, ownerAgentID, permissionGrants, chatPanel, unversionedWindow = "workspace", selectedWorkspaceRunID, workspaceStore
     }
 
     public init(id: String, title: String, createdAt: Date, updatedAt: Date,
@@ -100,7 +104,7 @@ public struct SessionSnapshot: Sendable, Codable {
                 permissionGrants: [String]? = nil,
                 chatPanel: SessionChatPanel? = nil,
                 workspace: SessionWorkspace? = nil, selectedWorkspaceRunID: UUID? = nil,
-                recoveryState: RecoveryState = .complete) {
+                workspaceStore: WorkspaceStore = .init(), recoveryState: RecoveryState = .complete) {
         self.formatVersion = Self.currentFormatVersion
         self.recoveryState = recoveryState
         self.id = id
@@ -115,7 +119,10 @@ public struct SessionSnapshot: Sendable, Codable {
         self.ownerAgentID = ownerAgentID
         self.permissionGrants = permissionGrants
         self.chatPanel = chatPanel
-        self.workspace = workspace
+        var store = workspaceStore
+        if let workspace { store.remember(workspace) }
+        self.workspaceStore = store
+        self.unversionedWindow = store.selection == nil ? workspace : nil
         self.selectedWorkspaceRunID = selectedWorkspaceRunID
     }
 
@@ -153,8 +160,10 @@ public struct SessionSnapshot: Sendable, Codable {
         self.permissionGrants = try? container.decodeIfPresent([String].self, forKey: .permissionGrants)
         self.chatPanel = try? container.decodeIfPresent(SessionChatPanel.self, forKey: .chatPanel)
         self.selectedWorkspaceRunID = try? container.decodeIfPresent(UUID.self, forKey: .selectedWorkspaceRunID)
-        let decodedWorkspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .workspace)
-        self.workspace = decodedWorkspace
+        let decodedWorkspace = try? container.decodeIfPresent(SessionWorkspace.self, forKey: .unversionedWindow)
+        self.unversionedWindow = decodedWorkspace
+        let store = try? container.decodeIfPresent(WorkspaceStore.self, forKey: .workspaceStore)
+        workspaceStore = store ?? WorkspaceStore()
 
         if unreadableHistory {
             recoveryState = .chatOnly
@@ -164,11 +173,13 @@ public struct SessionSnapshot: Sendable, Codable {
         func lostWorkspaceData(_ workspace: SessionWorkspace) -> Bool {
             workspace.recoveredSlots || SessionWorkspaceLimits.violation(in: workspace) != nil
         }
-        let unreadableWorkspace = container.contains(.workspace) && (try? container.decodeNil(forKey: .workspace)) == false
+        let unreadableWorkspace = container.contains(.unversionedWindow) && (try? container.decodeNil(forKey: .unversionedWindow)) == false
             && (decodedWorkspace.map(lostWorkspaceData) ?? true)
-        let unreadableSnapshot = decodedRecords?.contains { entry in
-            entry.value?.workspaceSnapshot.map(lostWorkspaceData) ?? false
-        } ?? false
+        let unreadableSnapshot = (container.contains(.workspaceStore) && store == nil)
+            || workspaceStore.references.lazy.compactMap(workspaceStore.content).contains(where: lostWorkspaceData)
+            || turnRecords?.lazy.compactMap(\.workspaceReference).contains { ref in
+                store?.items[ref.workspaceID]?.versions.indices.contains(ref.revision) != true
+            } == true
         recoveryState = unreadableWorkspace || unreadableSnapshot ? .partialWorkspace : .complete
     }
 

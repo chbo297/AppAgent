@@ -13,6 +13,298 @@ final class SessionWorkspaceTests: XCTestCase {
                 memoryStorage: InMemoryMemoryStorage(), sessionStorage: storage)
     }
 
+    func testSchemaFallbackIsTemporaryAndStateIsSharedAcrossRevisions() throws {
+        let session = AISession(id: "schema")
+        var runs = [UUID]()
+        func commit(_ change: (inout SessionWorkspace) -> Void) throws {
+            let id = UUID()
+            runs.append(id)
+            let turn = session.addUserMessage("change")
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: id)
+            _ = try AIAgentTurnRecord.$executingRunID.withValue(id) {
+                try session.updateWorkspace(change)
+            }
+            session.closeTurnRecord(turnID: turn, outcome: .answered, runID: id)
+        }
+        try commit {
+            $0.h5.files["index.html"] = "page"
+            $0.stateSchema = ["mode": .init(options: ["a","b"]), "input": .init(), "extra": .init()]
+            $0.shared = ["mode": "b", "input": "1", "extra": "keep"]
+            $0.data["result"] = "first"
+        }
+        try commit {
+            $0.stateSchema = ["mode": .init(fallback: "a", options: ["a"]), "input": .init()]
+        }
+        XCTAssertEqual(session.workspace.shared, ["mode": "a", "input": "1"])
+        try commit {
+            $0.shared["input"] = "2"
+            $0.data["result"] = "second"
+        }
+        let store = try JSONDecoder().decode(WorkspaceStore.self, from: JSONEncoder().encode(session.toSnapshot().workspaceStore))
+        let item = try XCTUnwrap(store.items.values.first)
+        XCTAssertEqual(item.versions.count, 2)
+        XCTAssertEqual(item.data.entries.count, 2)
+        XCTAssertEqual(store.selection?.revision, 1)
+        XCTAssertEqual(item.state.shared["mode"], "b")
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: runs[0]))
+        XCTAssertEqual(session.workspace.shared, ["mode":"b", "extra":"keep", "input":"2"])
+        XCTAssertEqual(session.workspace.data["result"], "second")
+    }
+
+    func testPreviewCacheRetainsEachChoiceOnlyOnCommit() throws {
+        let session = AISession(id: "preview")
+        let run = UUID()
+        let turn = session.addUserMessage("preview")
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try session.updateWorkspace {
+                $0.h5.files["index.html"] = "page"
+                $0.cacheKeys = ["result": ["id"]]
+                $0.shared["id"] = "a"
+                $0.data["result"] = "first"
+            }
+            try session.updateWorkspace { $0.shared["id"] = "b" }
+            XCTAssertNil(session.workspace.data["result"])
+            try session.updateWorkspace { $0.data["result"] = "second" }
+            try session.updateWorkspace { $0.shared["id"] = "a" }
+            XCTAssertEqual(session.workspace.data["result"], "first")
+            XCTAssertTrue(session.toSnapshot().workspaceStore.items.isEmpty)
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
+        try session.updateWorkspace { $0.shared["id"] = "b" }
+        XCTAssertEqual(session.workspace.data["result"], "second")
+        XCTAssertEqual(session.toSnapshot().workspaceStore.items.count, 1)
+    }
+
+    func testTemplateCacheUsesEffectiveInputsAcrossVersionsAndRollback() throws {
+        let session = AISession(id: "cache")
+        func publish(_ change: (inout SessionWorkspace) -> Void, cancel: Bool = false) throws -> UUID {
+            let id = UUID()
+            let turn = session.addUserMessage("change")
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: id)
+            try AIAgentTurnRecord.$executingRunID.withValue(id) {
+                _ = try session.updateWorkspace(change)
+            }
+            session.closeTurnRecord(turnID: turn, outcome: cancel ? .cancelled : .answered, runID: id)
+            return id
+        }
+        let first = try publish {
+            $0.h5.files["index.html"] = "page"
+            $0.cacheKeys = ["result": ["choice", "filter"]]
+            $0.stateSchema = ["choice": .init(options: ["a", "b"]), "filter": .init(), "panel": .init()]
+            $0.shared = ["filter": "1", "choice": "a"]
+            $0.data = ["result": "one", "title": "page"]
+        }
+        try session.updateWorkspace { $0.shared["choice"] = "b" }
+        XCTAssertNil(session.workspace.data["result"])
+        try session.updateWorkspace { $0.data["result"] = "two" }
+        try session.updateWorkspace { $0.shared["panel"] = "open" }
+        XCTAssertEqual(session.workspace.data["result"], "two")
+        let second = try publish { $0.stateSchema["choice"] = .init(options: ["a"]) }
+        XCTAssertEqual(session.workspace.data["result"], "one")
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
+        XCTAssertEqual(session.workspace.data["result"], "two")
+        _ = try publish({ $0.data["result"] = "aborted" }, cancel: true)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 2, runID: second))
+        XCTAssertEqual(session.workspace.data["result"], "one")
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
+        XCTAssertEqual(session.workspace.data["result"], "two")
+        let snapshot = session.toSnapshot().workspaceStore
+        let store = try JSONDecoder().decode(WorkspaceStore.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(store.items.values.first?.versions.count, 2)
+        XCTAssertEqual(store.content(try XCTUnwrap(store.selection))?.data["result"], "two")
+        try session.updateWorkspace { $0.data["result"] = nil }
+        try session.updateWorkspace { $0.shared["choice"] = "a" }
+        XCTAssertEqual(session.workspace.data["result"], "one")
+        try session.updateWorkspace { $0.shared["choice"] = "b" }
+        XCTAssertEqual(session.workspace.data, ["title": "page"])
+        try session.updateWorkspace { $0.shared["filter"] = nil }
+        XCTAssertThrowsError(try session.updateWorkspace { $0.data["result"] = "missing input" })
+        _ = try publish { $0.shared["choice"] = "a" }
+        XCTAssertNil(session.workspace.data["result"])
+    }
+
+    func testRequiredResultCanFailAfterPreviewAndKeepIndependentInput() throws {
+        let session = AISession(id: "required")
+        for number in 1...2 {
+            let id = UUID()
+            session.openTurnRecord(turnID: session.addUserMessage("step"), modelRef: nil, runID: id)
+            try AIAgentTurnRecord.$executingRunID.withValue(id) {
+                session.setWorkspaceRequirement("operation", fulfilled: false)
+                try session.updateWorkspace {
+                    $0.h5.files["index.html"] = "page"
+                    $0.data["result"] = String(number)
+                }
+                if number == 1 { session.setWorkspaceRequirement("operation", fulfilled: true) }
+            }
+            if number == 2 { try session.updateWorkspace { $0.shared["choice"] = "mine" } }
+            session.closeTurnRecord(turnID: number, outcome: .answered, runID: id)
+        }
+        XCTAssertNil(session.turnRecord(turnID: 2)?.workspaceReference)
+        XCTAssertEqual(session.workspace.data["result"], "1")
+        XCTAssertEqual(session.workspace.shared["choice"], "mine")
+        XCTAssertEqual(session.toSnapshot().workspaceStore.items.values.first?.data.entries.count, 1)
+    }
+
+    func testLRUEvictsUnusedDataOnly() {
+        var store = WorkspaceDataStore()
+        let old = store.store("old", now: Date(timeIntervalSince1970: 1))
+        let active = store.store("active", now: Date(timeIntervalSince1970: 2))
+        let recent = store.store("recent", now: Date(timeIntervalSince1970: 3))
+        XCTAssertEqual(old, store.store("old", now: Date(timeIntervalSince1970: 4)))
+        store.trim(protected: [active], limit: 140)
+        XCTAssertNil(store.entries[recent])
+        XCTAssertNotNil(store.entries[active])
+        XCTAssertNotNil(store.entries[old])
+    }
+
+    func testWorkspaceVersionsUseSelectedBaseAndShareStoredResources() throws {
+        let session = AISession(id: "history")
+        let html = String(repeating: "shared-page", count: 500)
+        @discardableResult
+        func publish(_ text: String, target: String? = nil, turn: Int? = nil) throws -> WorkspaceReference {
+            let run = UUID()
+            let number = session.addUserMessage(text)
+            session.openTurnRecord(turnID: number, modelRef: nil, runID: run)
+            try AIAgentTurnRecord.$executingRunID.withValue(run) {
+                if let target { try session.prepareWorkspace(target, turn: turn) }
+                try session.updateWorkspace { value in
+                    value.h5.files["index.html"] = html
+                    value.data[text] = "\0literal"
+                    value.slots["map"] = .init(isShown: true, content: ["line": html])
+                }
+                XCTAssertThrowsError(try session.prepareWorkspace("create"))
+            }
+            session.closeTurnRecord(turnID: number, outcome: .answered, runID: run)
+            return try XCTUnwrap(session.turnRecord(turnID: number)?.workspaceReference)
+        }
+        let first = try publish("a")
+        try session.updateH5State(["tab": "user"])
+        let second = try publish("b")
+        XCTAssertEqual(first.workspaceID, second.workspaceID)
+        XCTAssertEqual(second.revision, 0)
+        let other = try publish("c", target: "create")
+        XCTAssertNotEqual(other.workspaceID, first.workspaceID)
+        XCTAssertEqual(session.workspace.data.count, 1)
+        let third = try publish("d", target: "open", turn: 1)
+        XCTAssertEqual(third.workspaceID, first.workspaceID)
+        XCTAssertEqual(third.revision, 0)
+        XCTAssertEqual(session.workspace.h5.state["tab"], "user")
+        XCTAssertEqual(session.workspace.data["b"], "\0literal")
+        XCTAssertEqual(session.workspaceVersion(first)?.h5.state["tab"], "user")
+        let copy = try publish("e", target: "duplicate")
+        XCTAssertNotEqual(copy.workspaceID, first.workspaceID)
+        XCTAssertEqual(copy.revision, 0)
+        XCTAssertEqual(session.workspace.data["d"], "\0literal")
+        let encoded = try JSONEncoder().encode(session.toSnapshot())
+        XCTAssertEqual(String(decoding: encoded, as: UTF8.self).components(separatedBy: html).count, 2)
+        let saved = try JSONDecoder().decode(SessionSnapshot.self, from: encoded)
+        XCTAssertEqual(saved.recoveryState, .complete)
+        XCTAssertEqual(saved.workspaceStore.references.count, 3)
+        XCTAssertEqual(saved.workspaceStore.selection, copy)
+        XCTAssertEqual(saved.workspace, session.workspace)
+        let merged = try SessionHistoryMerge.merge([saved, saved], into: "merged")
+        XCTAssertEqual(merged.store.references.count, 6)
+        XCTAssertNotEqual(merged.records.first?.workspaceReference, merged.records[5].workspaceReference)
+    }
+
+    func testHistorySwitchBeforeWriteKeepsTargetAndRejectsOldCallbacks() async throws {
+        let session = AISession(id: "switch")
+        let first = UUID(), second = UUID(), edit = UUID()
+        for id in [first, second] {
+            let turn = session.addUserMessage("page")
+            session.openTurnRecord(turnID: turn, modelRef: nil, runID: id)
+            try AIAgentTurnRecord.$executingRunID.withValue(id) {
+                try session.prepareWorkspace("create")
+                try session.updateWorkspace { $0.h5.files["index.html"] = id.uuidString }
+            }
+            session.closeTurnRecord(turnID: turn, outcome: .answered, runID: id)
+        }
+        let turn = session.addUserMessage("update")
+        session.openTurnRecord(turnID: turn, modelRef: nil, runID: edit)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
+        try AIAgentTurnRecord.$executingRunID.withValue(edit) {
+            XCTAssertFalse(session.isEditingDisplayedWorkspace)
+            XCTAssertEqual(session.workspace.h5.files["index.html"], second.uuidString)
+            try session.updateSlotContent(["marker": "new"], slot: "map")
+        }
+        session.closeTurnRecord(turnID: turn, outcome: .answered, runID: edit)
+        XCTAssertEqual(session.selectedWorkspaceRunID, first)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], first.uuidString)
+        let ref = try XCTUnwrap(session.turnRecord(turnID: turn)?.workspaceReference)
+        XCTAssertEqual(ref.workspaceID, session.turnRecord(turnID: 2)?.workspaceReference?.workspaceID)
+        XCTAssertEqual(session.workspaceVersion(ref)?.slots["map"]?.content["marker"], "new")
+        _ = await session.withWorkspacePageAction(first) {
+            XCTAssertTrue(session.selectWorkspaceVersion(turnID: 2, runID: second))
+            XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
+            do {
+                try session.updateH5State(["stale": "yes"])
+                XCTFail("A stale callback survived a round trip")
+            } catch { XCTAssertTrue(error is SessionWorkspaceError) }
+            return .text("ok")
+        }
+    }
+
+    func testBrowsingAnotherVersionKeepsSelectionAndCommittedDataInSync() throws {
+        let session = AISession(id: "versions")
+        let first = UUID()
+        for (index, run) in [first, UUID()].enumerated() {
+            session.openTurnRecord(turnID: session.addUserMessage("page"), modelRef: nil, runID: run)
+            try AIAgentTurnRecord.$executingRunID.withValue(run) {
+                _ = try session.updateWorkspace {
+                    $0.h5.files["index.html"] = "page \(index)"
+                    $0.data["result"] = "before"
+                }
+            }
+            session.closeTurnRecord(turnID: index + 1, outcome: .answered, runID: run)
+        }
+        let run = UUID()
+        session.openTurnRecord(turnID: session.addUserMessage("update"), modelRef: nil, runID: run)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: first))
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            _ = try session.updateWorkspace { $0.data["result"] = "after" }
+        }
+        session.closeTurnRecord(turnID: 3, outcome: .answered, runID: run)
+        XCTAssertEqual(session.selectedWorkspaceRunID, first)
+        XCTAssertEqual(session.workspace.h5.files["index.html"], "page 0")
+        XCTAssertEqual(session.workspace.data["result"], "after")
+        let snapshot = session.toSnapshot()
+        XCTAssertEqual(snapshot.workspaceStore.selection?.revision, 0)
+        let updated = try XCTUnwrap(session.turnRecord(turnID: 3)?.workspaceReference)
+        XCTAssertEqual(updated.revision, 1)
+        XCTAssertEqual(snapshot.workspaceStore.content(updated)?.data["result"], "after")
+    }
+
+    func testNativeResultInvalidatesStaleRunWithoutNewRevision() throws {
+        let session = AISession(id: "native-revision")
+        let run = UUID()
+        session.openTurnRecord(turnID: session.addUserMessage("show"), modelRef: nil, runID: run)
+        try AIAgentTurnRecord.$executingRunID.withValue(run) {
+            try session.updateWorkspace { $0.h5.files["index.html"] = "document" }
+        }
+        session.closeTurnRecord(turnID: 1, outcome: .answered, runID: run)
+        let pending = UUID()
+        session.openTurnRecord(turnID: session.addUserMessage("pending"), modelRef: nil, runID: pending)
+        try session.updateWorkspace(replacesResult: true) { $0.data["mode"] = "walking" }
+        XCTAssertThrowsError(try AIAgentTurnRecord.$executingRunID.withValue(pending) {
+            try session.updateWorkspace { $0.data["mode"] = "stale" }
+        })
+        session.closeTurnRecord(turnID: 2, outcome: .answered, runID: pending)
+        let ref = try XCTUnwrap(session.toSnapshot().workspaceStore.selection)
+        XCTAssertEqual(ref.revision, 0)
+        XCTAssertNil(session.turnRecord(turnID: 2)?.workspaceReference)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: run))
+        XCTAssertEqual(session.workspace.data["mode"], "walking")
+        let next = UUID()
+        session.openTurnRecord(turnID: session.addUserMessage("open"), modelRef: nil, runID: next)
+        try AIAgentTurnRecord.$executingRunID.withValue(next) {
+            try session.prepareWorkspace("open", version: ref.key)
+        }
+        session.closeTurnRecord(turnID: 3, outcome: .answered, runID: next)
+        XCTAssertEqual(session.workspace.data["mode"], "walking")
+        XCTAssertEqual(session.turnRecord(turnID: 3)?.workspaceReference, ref)
+    }
+
     func testWorkspaceGuideReadsAreScopedAndReadOnly() async throws {
         let session = await agent(InMemorySessionStorage()).createSession(title: "Guides")
         let slot = AppAgentWorkspaceSlot(name: "feed", summary: "Feed", commands: ["pick": "id"])
@@ -132,7 +424,8 @@ final class SessionWorkspaceTests: XCTestCase {
             return XCTFail("Missing guide or layer selector")
         }
         XCTAssertEqual(Set(names ?? []), Set(tool.guides.keys))
-        XCTAssertEqual(Set(targets ?? []), ["h5", "sheet", "workspace", "chatPanel"])
+        XCTAssertNil(targets, "Template instances are dynamic. Validate their registered type at execution.")
+        XCTAssertEqual(tool.slots.map(\.name), ["sheet"])
         XCTAssertEqual(tool.guides["sheet"], slot.summary)
         XCTAssertTrue(tool.description.contains("sheet: " + slot.summary))
         XCTAssertFalse(tool.description.contains(collision.summary))
@@ -144,6 +437,18 @@ final class SessionWorkspaceTests: XCTestCase {
         for (name, text) in plain.guides where name != "h5" {
             XCTAssertEqual(tool.guides[name], text)
         }
+    }
+
+    func testHostTopicsAreOptionalAndCannotShadowSlotsOrH5Guides() throws {
+        let tool = AppAgentWorkspaceTool(slots: [.init(name: "host", summary: "Native")],
+                                         hostTopics: ["search": "Search details", "h5.sheet": "Invalid"])
+        let index = try XCTUnwrap(tool.guides["h5"])
+        XCTAssertTrue(index.contains("guide=h5.host.search"))
+        XCTAssertFalse(index.contains("Search details"))
+        XCTAssertEqual(tool.guides["h5.host.search"], "Search details")
+        XCTAssertNil(tool.guides["h5.host.h5.sheet"])
+        XCTAssertEqual(tool.guides["host"], "Native")
+        XCTAssertEqual(tool.slots.map(\.name), ["host"])
     }
 
     func testDOMAnchorIsOptInAndScopedToTheSlotGuide() throws {
@@ -240,28 +545,31 @@ final class SessionWorkspaceTests: XCTestCase {
         let b = UUID()
         session.openTurnRecord(turnID: text, modelRef: nil, runID: b)
         session.closeTurnRecord(turnID: text, outcome: .answered, runID: b)
-        XCTAssertNil(session.turnRecord(turnID: text)?.workspaceSnapshot)
+        XCTAssertNil(session.turnRecord(turnID: text)?.workspaceReference.flatMap(session.workspaceVersion))
         XCTAssertEqual(session.selectedWorkspaceRunID, a)
 
         let third = session.addUserMessage("C")
         let c = UUID()
         session.openTurnRecord(turnID: third, modelRef: nil, runID: c)
         try AIAgentTurnRecord.$executingRunID.withValue(c) {
+            XCTAssertTrue(session.isEditingDisplayedWorkspace)
             try session.updateWorkspace { data in
                 data.h5 = .init()
                 data.slots["canvas"] = .init(isShown: true, content: ["shape": "circle"], state: ["zoom": "2"])
             }
         }
         // Revisit A while C still has another host tool to run.
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: first, runID: a))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: first, runID: a))
         try AIAgentTurnRecord.$executingRunID.withValue(c) {
+            XCTAssertFalse(session.isEditingDisplayedWorkspace)
             XCTAssertEqual(session.workspace.shownSlot, "canvas")
             try session.updateSlotState(["zoom": "3"], slot: "canvas")
         }
         XCTAssertEqual(session.workspace.h5.state["tab"], "details")
         XCTAssertNil(session.workspace.shownSlot)
         session.closeTurnRecord(turnID: third, outcome: .answered, runID: c)
-        XCTAssertEqual(session.selectedWorkspaceRunID, c)
+        XCTAssertEqual(session.selectedWorkspaceRunID, a)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: third, runID: c))
         XCTAssertTrue(session.workspace.isShown)
         XCTAssertTrue(session.workspace.h5.files.isEmpty)
         XCTAssertEqual(session.workspace.slots["canvas"]?.state["zoom"], "3")
@@ -270,8 +578,8 @@ final class SessionWorkspaceTests: XCTestCase {
             workspace.isShown = false
             workspace.togglePosition = dock
         }
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: first, runID: a))
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: first, runID: a))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: first, runID: a))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: first, runID: a))
         XCTAssertFalse(session.workspace.isShown)
         try await owner.sessionManager.saveSession(session)
         let restarted = agent(storage)
@@ -279,9 +587,9 @@ final class SessionWorkspaceTests: XCTestCase {
         let restored = try XCTUnwrap(restarted.session(id: session.id))
         XCTAssertEqual(restored.selectedWorkspaceRunID, a)
         XCTAssertFalse(restored.workspace.isShown)
-        XCTAssertTrue(restored.selectWorkspaceSnapshot(turnID: first, runID: a))
+        XCTAssertTrue(restored.selectWorkspaceVersion(turnID: first, runID: a))
         XCTAssertEqual(restored.workspace.h5.files["index.html"], "<main>A</main>")
-        XCTAssertTrue(restored.selectWorkspaceSnapshot(turnID: third, runID: c))
+        XCTAssertTrue(restored.selectWorkspaceVersion(turnID: third, runID: c))
         XCTAssertFalse(restored.workspace.isShown)
         XCTAssertEqual(restored.workspace.togglePosition, dock)
         XCTAssertEqual(restored.workspace.slots["canvas"]?.content["shape"], "circle")
@@ -311,19 +619,20 @@ final class SessionWorkspaceTests: XCTestCase {
         let run = UUID()
         let turn = session.addUserMessage("Update")
         session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 2, runID: opening))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 2, runID: opening))
         XCTAssertEqual(session.workspaceProgressRecord(runID: run, pageID: opening)?.runID, run)
         XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: history))
         try AIAgentTurnRecord.$executingRunID.withValue(run) {
-            try WorkspaceMode.$current.withValue(.new) {
+            try session.prepareWorkspace("create")
+            do {
                 try session.updateSlotContent(["lines": "pending"], slot: "canvas")
             }
         }
         XCTAssertEqual(session.selectedWorkspaceRunID, opening)
         XCTAssertNotNil(session.workspaceProgressRecord(runID: run, pageID: opening))
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 1, runID: history))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: history))
         XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: history))
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 2, runID: opening))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: 2, runID: opening))
         XCTAssertNil(session.workspaceProgressRecord(runID: run, pageID: opening))
         session.closeTurnRecord(turnID: turn, outcome: .cancelled, runID: run)
         session.clearUIBinding(owner: owner)
@@ -354,7 +663,8 @@ final class SessionWorkspaceTests: XCTestCase {
         session.openTurnRecord(turnID: second, modelRef: nil, runID: b)
         try AIAgentTurnRecord.$executingRunID.withValue(b) {
             XCTAssertEqual(session.workspace, saved)
-            try WorkspaceMode.$current.withValue(.new) {
+            try session.prepareWorkspace("create")
+            do {
                 XCTAssertTrue(session.slotContent(slot: "canvas").isEmpty)
                 XCTAssertTrue(session.slotState(slot: "canvas").isEmpty)
                 XCTAssertTrue(session.workspace.h5.files.isEmpty)
@@ -364,12 +674,12 @@ final class SessionWorkspaceTests: XCTestCase {
                     throw SessionWorkspaceError("invalid input")
                 })
             }
-            XCTAssertEqual(session.workspace, saved)
-            try WorkspaceMode.$current.withValue(.new) {
+            XCTAssertFalse(session.workspace.hasContent)
+            do {
                 try session.updateSlotContent(["lines": "five"], slot: "canvas")
             }
             XCTAssertEqual(session.workspaceWindowContents().0, saved)
-            try WorkspaceMode.$current.withValue(.new) {
+            do {
                 try session.updateWorkspace { data in
                     data.slots["canvas"]?.isShown = true
                     data.h5.files["index.html"] = "List"
@@ -382,11 +692,11 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         session.closeTurnRecord(turnID: second, outcome: .answered, runID: b)
         let list = session.workspace
-        XCTAssertEqual(session.turnRecord(turnID: first)?.workspaceSnapshot, saved)
-        XCTAssertEqual(session.turnRecord(turnID: second)?.workspaceSnapshot, list)
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: first, runID: a))
+        XCTAssertEqual(session.turnRecord(turnID: first)?.workspaceReference.flatMap(session.workspaceVersion), saved)
+        XCTAssertEqual(session.turnRecord(turnID: second)?.workspaceReference.flatMap(session.workspaceVersion), list)
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: first, runID: a))
         XCTAssertEqual(session.workspace, saved)
-        XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: second, runID: b))
+        XCTAssertTrue(session.selectWorkspaceVersion(turnID: second, runID: b))
         XCTAssertEqual(session.workspace, list)
     }
 
@@ -408,11 +718,11 @@ final class SessionWorkspaceTests: XCTestCase {
         let b = UUID()
         session.openTurnRecord(turnID: second, modelRef: nil, runID: b)
         try AIAgentTurnRecord.$executingRunID.withValue(b) {
-            try WorkspaceMode.$current.withValue(.continue) {
+            do {
                 XCTAssertEqual(session.workspace, selected)
                 try session.updateH5State(["choice": "edited"])
             }
-            try WorkspaceMode.$current.withValue(.new) {
+            do {
                 try session.updateSlotContent(["extra": "another step"], slot: "canvas")
             }
             XCTAssertEqual(session.workspace.h5.state["choice"], "edited")
@@ -422,8 +732,8 @@ final class SessionWorkspaceTests: XCTestCase {
         session.closeTurnRecord(turnID: second, outcome: .cancelled, runID: b)
         XCTAssertEqual(session.workspace, selected)
         XCTAssertEqual(session.selectedWorkspaceRunID, a)
-        XCTAssertNil(session.turnRecord(turnID: second)?.workspaceSnapshot)
-        XCTAssertNil(session.turnRecord(turnID: first)?.workspaceSnapshot?.h5.state["choice"])
+        XCTAssertNil(session.turnRecord(turnID: second)?.workspaceReference.flatMap(session.workspaceVersion))
+        XCTAssertEqual(session.turnRecord(turnID: first)?.workspaceReference.flatMap(session.workspaceVersion)?.h5.state["choice"], "live")
         XCTAssertThrowsError(try AIAgentTurnRecord.$executingRunID.withValue(b) {
             try session.updateH5State(["choice": "late"])
         })
@@ -446,7 +756,7 @@ final class SessionWorkspaceTests: XCTestCase {
             session.closeTurnRecord(turnID: turn, outcome: .answered, runID: runID)
         }
         _ = await session.withWorkspacePageAction(b) {
-            XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 1, runID: a))
+            XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: a))
             await Task.yield()
             do {
                 try session.updateH5State(["late": "wrong result"])
@@ -535,6 +845,27 @@ final class SessionWorkspaceTests: XCTestCase {
         XCTAssertTrue(session.workspace.h5.state.isEmpty)
         XCTAssertTrue(session.workspace.title.isEmpty)
         XCTAssertEqual(session.workspace.slots["canvas"]?.content["id"], "kept")
+    }
+
+    func testClearDocumentRemovesItsLayoutAndKeepsNativeInstanceUsable() async throws {
+        let session = AISession(id: "layout")
+        let tool = AppAgentWorkspaceTool(slots: [.init(name: "canvas", summary: "Drawing")])
+        _ = try await tool.execute(arguments: [
+            "op": .string("write"), "slots": .object(["plot": .string("canvas")]),
+            "files": .object(["index.html": .string("page")]),
+            "bindings": .object(["aa_h5": .array([.string("chart")])]),
+            "layout": .array([.object(["type": .string("fill"), "slot": .string("plot")]),
+                              .object(["type": .string("sheet"), "slot": .string("aa_h5"), "id": .string("panel")]),
+                              .object(["type": .string("floating"), "id": .string("btn"), "anchor": .string("panel"),
+                                       "buttons": .array([.object(["text": .string("+"), "action": .string("plot.zoom")])])])])
+        ], session: session)
+        XCTAssertEqual(session.workspace.layout.count, 3)
+        _ = try await tool.execute(arguments: ["op": .string("clear_h5")], session: session)
+        XCTAssertEqual(session.workspace.layout.map(\.identity), ["plot"])
+        XCTAssertNil(session.workspace.bindingKeys["aa_h5"])
+        XCTAssertEqual(session.workspace.shownSlot, "plot")
+        _ = try await tool.execute(arguments: ["op": .string("hide_layer"), "target": .string("plot")], session: session)
+        XCTAssertNil(session.workspace.shownSlot)
     }
 
     func testWriteCommitsInitialStateWithPageOrRejectsBoth() async throws {
@@ -702,7 +1033,7 @@ final class SessionWorkspaceTests: XCTestCase {
         session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
         XCTAssertFalse(session.workspace.isShown)
         XCTAssertEqual(session.chatPanel, .full)
-        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceSnapshot?.h5.files["index.html"], "saved")
+        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceReference.flatMap(session.workspaceVersion)?.h5.files["index.html"], "saved")
 
         try session.updateWorkspace {
             $0.isShown = true
@@ -717,7 +1048,7 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         session.closeTurnRecord(turnID: next, outcome: .answered, runID: nextRun)
         XCTAssertTrue(session.workspace.isShown)
-        XCTAssertEqual(session.turnRecord(turnID: next)?.workspaceSnapshot?.isShown, true)
+        XCTAssertEqual(session.turnRecord(turnID: next)?.workspaceReference, session.turnRecord(turnID: turn)?.workspaceReference)
     }
 
     func testNativeSlotWriteHandsOffOnlyTheSelectedDraft() async throws {
@@ -731,9 +1062,8 @@ final class SessionWorkspaceTests: XCTestCase {
         session.openTurnRecord(turnID: turn, modelRef: nil, runID: run)
         try await AIAgentTurnRecord.$executingRunID.withValue(run) {
             XCTAssertFalse(session.isCurrentWorkspaceResultSelected)
-            let output = try await WorkspaceMode.$current.withValue(.new) {
-                try await tool.execute(arguments: ["op": .string("write"), "target": .string("canvas")], session: session)
-            }
+            try session.prepareWorkspace("create")
+            let output = try await tool.execute(arguments: ["op": .string("write"), "target": .string("canvas")], session: session)
             guard case .json = output else {
                 return XCTFail(output.stringValue)
             }
@@ -746,7 +1076,7 @@ final class SessionWorkspaceTests: XCTestCase {
         }
         session.closeTurnRecord(turnID: turn, outcome: .answered, runID: run)
         XCTAssertFalse(session.workspace.isShown)
-        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceSnapshot?.shownSlot, "canvas")
+        XCTAssertEqual(session.turnRecord(turnID: turn)?.workspaceReference.flatMap(session.workspaceVersion)?.shownSlot, "canvas")
     }
 
     func testReadWorkspaceFilePagesLosslessly() async throws {
@@ -864,7 +1194,7 @@ final class SessionWorkspaceTests: XCTestCase {
         let storage = InMemorySessionStorage()
         let invalidWorkspaces = [
             SessionWorkspace(h5: .init(files: ["../escape.js": "bad"])),
-            SessionWorkspace(slots: ["a": .init(isShown: true), "b": .init(isShown: true)]),
+            SessionWorkspace(slots: ["aa_h5": .init(isShown: true)]),
             SessionWorkspace(slots: ["a": .init(content: [
                 "x": String(repeating: "a", count: SessionWorkspaceLimits.maximumSlotContentBytes)
             ])])
@@ -927,7 +1257,7 @@ final class SessionWorkspaceTests: XCTestCase {
         })
         XCTAssertThrowsError(try session.updateWorkspace { workspace in
             workspace.slots["map"] = SessionWorkspace.Slot(isShown: true)
-            workspace.slots["chart"] = SessionWorkspace.Slot(isShown: true)
+            workspace.slots["aa_h5"] = SessionWorkspace.Slot(isShown: true)
         })
         XCTAssertEqual(session.workspace.title, "")
         XCTAssertTrue(session.workspace.slots.isEmpty)

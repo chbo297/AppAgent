@@ -99,21 +99,18 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
 - **失活时合并会话刷新**。Session 继续写入消息、过程和面板档位，VC 暂停运行通知、延时过程刷新和流收尾引起的展示更新。恢复时从当前会话快照刷新一次，保留阅读位置。决策请求仍归原会话。
 - **流消费 Task 必须认会话**：`sendMessage` 先 `currentStreamTask?.cancel()`，Task 内每个事件前 `guard !Task.isCancelled, currentSessionId == boundSessionId`，流断掉后的补收尾也过同一道闸——否则切走再切回来时旧 Task 会把上一个会话的时间线写到新列表上。
 - **工具失败只看 `ToolCallResult.isError`**，不嗅 `Error:` 前缀：那串文案是给模型看的，工具正常返回的正文（比如读出来的日志）也可能这么开头。
-- **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，运行中标题显示模型轮数与当前动作。等待模型时用本次请求的起始时间按秒更新，已结束的标题不显示耗时和轮数。
+- **过程区从记录推导**，不是运行时快照：所以切换会话、重启 App 之后历史里的工具往返与中间发言仍可查看（旧的 `lastTurnActivity` 快照机制已删除；仅实时 reasoning delta 尚未持久化）。时间线起止优先取 `turnRecord.startedAt/endedAt`，旧历史才回退消息时间戳。`roundCount` 仍记录执行循环次数（含重试/回退），不是工具调用数；旧记录未带此键时以 assistant 消息数回退，轮数只在诊断模式展示。没有工具摘要时，等待时间按本次请求起始时间计算。
 - **过程区刷新只走一条路径**：`runActivityKey` 通知经 `scheduleRunActivityRefresh` 合并，首个立即刷新、其后至多每 100 ms 一次；
   事件流只为 `.notice`（不发 runActivity 通知）催刷新。不要在事件流里对思考 / 工具事件再刷一遍：每次刷新都会重建时间线并重测行高。
 - **过程内容属于 Session，不属于 UI 消费者**：Core 在 `SessionUIState.runActivities` 按 turnID 保存临时 reasoning/工具内容；新 run 不清旧轮，重试只丢当前尝试，清历史时清空。`reloadFromSession` 按 turnID + startedAt 合并，切会话/重绑从所属 Session 重建，不用 VC 缓存补数据。wire 最终结果和 turnRecord 仍决定阶段/终局；reasoning 不跨重启持久化。
 - 消息没有 `turnID` 时，按用户发言划分轮次。
 - **整体替换消息列表也要带上编号**：`AISession.updateMessages` 把 `currentTurnID` 抬到新列表里的最大号（只往前走）。否则恢复快照 / 压缩回写 / 灌样例对话之后，下一条提问会复用旧号并被并进历史里的某一轮。
 
-### 过程区的 Codex 风格输出
+### 过程区的精简步骤与调试明细
 
-- 对照源码：`openai/codex` 的 `codex-rs/tui/src/exec_cell/compact.rs`、`history_cell/activity_preview.rs` 与 `chatwidget/activity_presentation.rs`（本次参考 revision `a69d757cd8ef8310001186865911b69e4b4175e5`）。采用 `• 动作` 主行 + `└` 缩进明细，折叠只留标题行，展开读取保留的全文。
-- **折叠就只剩标题行**：标题本身已经在说「思考中…」/「执行 X…」/「处理过程」，下面不许再挂一条「最新动作预览」。踩过：运行中点收起，`previewLabel` 恰好满足「运行中 + 已收起 + 有明细」而显形，同一条 thinking 被标题和预览各渲染一遍，看起来像收起之后又冒出一个新的「思考」块。`AppAgentActivityTranscript.detail` 因此不再有预览分支，展开即全文。
-- `AppAgentActivityTranscript` 只负责展示格式；不要在 `ChatMessageAssembler` 中提前截断工具错误和输出。工具预算仍由 Core 管，展示层不做二次裁剪。
-- 取消后，展开的过程区将缺少回执的工具标为「未收到结果」。判定来自轮次终局和条目的 `hasToolResult`，空文本回执仍算已收到。
-- `AppAgentActivityView` 保留运行中阶段图标；无失败的完成轮隐藏阶段条。终局失败只在阶段条标记位置，有明细时点错误图标可展开。失败原因和操作由 `ChatFailure` 在结果区展示。工具条目自身的失败结果仍属于真实过程明细，可以在展开后查看。
-- 运行中默认展开，结束默认收起；显式选择由 `expandedActivityTurnIDs` / `collapsedActivityTurnIDs` 保存，阶段重建和终止事件均尊重用户选择。切换会话时清空。
+- 运行中保留阶段图标和 28pt 标题。默认展开可读步骤，明细按实际高度显示，最高 140pt。超过上限在内部滚动，默认跟随最新步骤，用户上滑时保留阅读位置。手动收起只留标题。最终回答开始后按显示偏好隐藏。展开和收起选择仍按 turnID 保存。
+- 宿主可注册 `AgentUI.toolActivitySummaries`，按同批调用和区域设置返回以调用 ID 为键的 `ToolActivitySummary`。同批连续同组的结果共享标题并保留各项明细。手动收起时从最近一批优先选取进行中且优先级高的动作。SDK 文案通过 `AppAgentActivity.strings` 本地化，宿主管理业务文案。工具字段只作为结构化输入，显示内容由宿主按白名单提取。
+- 实时与重建分别从原始 JSON 和历史回执的 JSON 部分读取。结果缺失、失败、解析失败时不回显技术内容。终局失败保留阶段条和结果区的错误操作。调试面板的“展开时显示原始执行日志”独立控制原始明细，默认关闭。设置不改变执行、日志和历史消息。
 - 当次运行的最新 assistant 回复按「半屏有效列表区域 + 用户消息尾部仍可见」决定初始留白，内容顶对齐、空白留在下方；外层几何未就绪时先用 fallback，首次真实几何到达后接管。内容增长沿既有阶梯策略单调增加，当前连续阅读期间不因几何变化、成功、失败或折叠缩高。同会话收起时保留绑定，重新展开先检查消息、轮次和实时输出版本；内容相同就保留现有行与滚动位置。切回会话、内容变化后重新浏览或显式刷新时，已结束的尾回复恢复实际内容高度，仍在运行的回复保留已分配高度。`reloadFromSession` 默认代表重新浏览；运行通知 / 终局事件调用时必须显式传 `preservingReplyHeight: true`。用户消息始终按实际高度。
 - **跨重建的行状态一律挂在稳定身份上，身份由有意义的字段生成**：`ChatRowIdentity` =
   `turn(turnID:role:)`。`turnID` 由 Core 分配并随快照落盘，一轮里「用户气泡 / agent 回复」用 `role`
@@ -132,7 +129,7 @@ AppAgent 自己的调试页，跑在 AppAgent 自己的窗口里，不是宿主�
   换会话显式重置；宽度变化只重测内容，不降低当前轮已分配高度。增长是一条显式命令
   （`reserveLatestReplyHeight()`），`rowHeight(at:)` / `heightForRowAt` **纯读不写** —— 把增长藏在
   getter 里会让「读一次高度」等于「消耗一次增长」，刷新前后两次取值相等就把该提交的 batch 短路掉了。
-- 思考和工具明细共用一个带高度上限的内部 `UIScrollView`（具体上限见 `AppAgentActivityView`），超出内部滚动，全文不裁剪；短明细按实际高度。高度上限必须在模板 cell 首次 Auto Layout 测量时生效，不能依赖布局后再回写高度。展开后的过程行使用不可编辑但可选择复制的 `UITextView`，自身不滚动，复用已有文本视图而不逐字拆建整棵 stack。
+- 展开后的步骤和调试明细共用一个带高度上限的内部 `UIScrollView`（具体上限见 `AppAgentActivityView`），超出内部滚动，全文不裁剪；短明细按实际高度。高度上限必须在模板 cell 首次 Auto Layout 测量时生效，不能依赖布局后再回写高度。展开后的过程行使用不可编辑但可选择复制的 `UITextView`，自身不滚动，复用已有文本视图而不逐字拆建整棵 stack。
 - 过程明细的**阅读位置同样归列表**（`AppAgentChatMessageListView.activityDetailPositions`，
   按 `ChatRowIdentity` 索引），`AppAgentActivityView` 只负责「应用」和「上报」：存在视图里就等于存在
   「谁碰巧复用了这一格」上，行滚出屏幕再回来会归零或串到别的行。

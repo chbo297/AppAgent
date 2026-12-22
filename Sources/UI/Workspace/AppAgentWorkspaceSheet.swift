@@ -517,6 +517,7 @@ public enum AppAgentWorkspaceSheet {
                     } = stops[index];
                     position = {
                         index, snap: value, height, detent,
+                        allowsFollowing: sheet.getAttribute("data-aa-sheet-follow") !== "false",
                         top: Math.max(0, sheetLayout.height - gap - height),
                         collapsedTop: Math.max(0, sheetLayout.height - gap - stops[0].height)
                     };

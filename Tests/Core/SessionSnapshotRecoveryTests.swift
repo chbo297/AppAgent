@@ -148,12 +148,12 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
 
     func testSavedTurnRoundTripsWorkspaceAndAction() throws {
         var turn = AIAgentTurnRecord(turnID: 1, startedAt: Date(timeIntervalSinceReferenceDate: 1))
-        turn.workspaceSnapshot = SessionWorkspace(isShown: true, title: "Saved answer")
+        turn.workspaceReference = WorkspaceReference(workspaceID: UUID(), revision: 1)
         turn.chatAction = ChatAction(toolName: "open", arguments: [:], content: ChatActionContent(title: "Open again"))
         let decoder = JSONDecoder()
         let saved = try JSONEncoder().encode(turn)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
-        XCTAssertNotNil(object["workspaceSnapshot"])
+        XCTAssertNotNil(object["workspaceReference"])
         let action = try XCTUnwrap(object["chatAction"] as? [String: Any])
         XCTAssertNotNil(action["content"])
         XCTAssertEqual(try decoder.decode(AIAgentTurnRecord.self, from: saved), turn)
@@ -164,18 +164,19 @@ final class SessionSnapshotRecoveryTests: XCTestCase {
         let extra = """
         ,"turnRecords":[{"turnID":1,"startedAt":"2024-01-01T00:00:00Z","stage":"finished",
           "outcome":{"answered":{}},"runID":"\(runID.uuidString)",
-          "workspaceSnapshot":{"isShown":true,"title":"Saved answer",
-          "h5":{"isShown":true,"files":{
-              "index.html":"<p>Saved answer</p>"
-          },"state":{
-              }},
-          "slots":{"broken":{"isShown":false,"state":{
-              "value":42
-          }}}}}]
+          "workspaceReference":{"workspaceID":"\(runID.uuidString)","revision":0}}],
+          "workspaceStore":{"strings":[],"items":["\(runID.uuidString)",{
+            "versions":[{"layout":[],"stateSchema":{},"slots":{
+              "aa_h5":{"type":"aa_h5","files":{"index.html":"<p>Saved answer</p>"}},
+              "broken":{"type":42}
+            }}],
+            "state":{"shared":{},"local":{},"references":{},"visibility":{},"title":"Saved answer","isShown":true},
+            "data":{"entries":[]}
+          }]}
         """
         try await withHistoryFile(messages: "", extra: extra) { _, session, storage, file in
             XCTAssertTrue(session.isHistoryReadOnly)
-            XCTAssertTrue(session.selectWorkspaceSnapshot(turnID: 1, runID: runID))
+            XCTAssertTrue(session.selectWorkspaceVersion(turnID: 1, runID: runID))
             XCTAssertEqual(session.workspace.h5.files["index.html"], "<p>Saved answer</p>")
             XCTAssertTrue(session.workspace.slots.isEmpty)
             try await Self.assertOriginalProtected(storage, session: session, at: file)

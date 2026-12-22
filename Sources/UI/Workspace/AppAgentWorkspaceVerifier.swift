@@ -5,6 +5,8 @@ import WebKit
 /// Replays page-local actions on a disposable copy. No message is forwarded to the session or host.
 @MainActor
 final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private var preview: SessionWorkspace
+    private var cache = WorkspaceDataStore()
     private let handler: AppAgentWorkspaceSchemeHandler
     private let web: WKWebView
     private let arguments: [String: Any]
@@ -28,6 +30,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
     }
 
     private init(workspace: SessionWorkspace, layout: [String: Any], steps: [JSONValue], scripts: [String]) throws {
+        preview = workspace
         let content = try AppAgentWorkspaceH5Content(workspace: workspace, fallbackTitle: "")
         handler = AppAgentWorkspaceSchemeHandler(content: content)
         let configuration = WKWebViewConfiguration()
@@ -39,7 +42,7 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
         }
         configuration.setURLSchemeHandler(images, forURLScheme: AppAgentWorkspaceImageSchemeHandler.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
-            source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state, isolated: true),
+            source: try AppAgentWorkspaceBridgeScript.source(documentID: handler.documentID, state: workspace.h5.state, data: workspace.boundData(for: "aa_h5"), shared: workspace.shared, isolated: true),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         for source in scripts {
             configuration.userContentController.addUserScript(WKUserScript(
@@ -53,6 +56,11 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
                         configuration: configuration)
         arguments = ["steps": try JSONSerialization.jsonObject(with: JSONEncoder().encode(steps)), "layout": layout]
         super.init()
+        for name in workspace.cacheKeys.keys {
+            if let address = workspace.cacheAddress(name) {
+                _ = cache.bind(workspace.data[name], at: address, now: Date())
+            }
+        }
     }
 
     private func replay() async throws -> JSONValue {
@@ -107,6 +115,29 @@ final class AppAgentWorkspaceVerifier: NSObject, WKNavigationDelegate, WKScriptM
             return
         }
         switch type {
+        case "setShared", "setCachedData":
+            guard let id = body["callID"] as? Int else { return }
+            do {
+                var next = preview
+                try AppAgentWorkspaceBridgeScript.applyWrite(type, body: body, to: &next)
+                next.resolveFields()
+                next.resolveData(from: cache, previous: preview)
+                if let reason = SessionWorkspaceLimits.violation(in: next) { throw SessionWorkspaceError(reason) }
+                if type == "setCachedData", let key = body["key"] as? String, let address = next.cacheAddress(key) {
+                    _ = cache.bind(next.data[key], at: address, now: Date())
+                    cache.trim(protected: [])
+                }
+                preview = next
+                web.callAsyncJavaScript("""
+                    window.__appAgentWorkspaceState(window.appAgent.workspace.state, values, undefined, fields);
+                    window.__appAgentInvokeResult(id, {ok:true, result:true});
+                    """, arguments: ["id": id, "values": next.boundData(for: "aa_h5"), "fields": next.shared],
+                    in: nil, in: .page, completionHandler: nil)
+            } catch {
+                web.callAsyncJavaScript("window.__appAgentInvokeResult(id, {ok:false, error:reason})",
+                                        arguments: ["id": id, "reason": error.localizedDescription],
+                                        in: nil, in: .page, completionHandler: nil)
+            }
         case "verificationSteps":
             checkingActions = true
         case "invoke", "send", "requestChanges", "slotCommand", "switchView", "setDisplayState":
