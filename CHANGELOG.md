@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Document minimal app integration and optional host tool customization with copyable prompts and verification steps.
+
 ## [0.2.1] - 2026-12-23
 
 - Include relevant geometry in workspace layout warnings and clarify how to combine custom artwork and actions with button groups.

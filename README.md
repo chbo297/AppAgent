@@ -7,6 +7,24 @@
 
 AppAgent is an iOS/macOS AI agent SDK for embedding conversational agents into an app. It includes a provider abstraction, Anthropic streaming provider, tool loop, memory, skills, session persistence, built-in tools, and an optional UIKit overlay UI. The Core implementation has no third-party dependencies; the UIKit ChatPanel uses `BODragScroll` for panel and nested-list interaction.
 
+## 用 AI 接入 AppAgent
+
+在 AI 编程工具中打开**你的 App 工程**，复制第一段即可。工具需要能读取本仓库并修改你的工程。使用其他仓库时，替换括号里的地址。
+
+**基础接入** · 使用内置界面和工具
+
+```text
+请阅读 AppAgent（https://github.com/chbo297/AppAgent）中的接入指南，以最小改动将其接入当前 App，使用内置能力即可，并验证接入效果。
+```
+
+**深度接入（可选）** · 追加下面这段，也可以改成你关心的功能，例如「只接入收藏搜索和详情查看」。
+
+```text
+在此基础上，请深入分析当前 App 的源码，挖掘可复用的原子化业务能力，将其封装为 AppAgent 可调用的工具，并结合 App 的业务特点进行深度定制。
+```
+
+**给 AI 编程工具**　先读取本仓库的[接入指南](docs/Integration.md)（`docs/Integration.md`）。只收到第一段时，完成基础验收即结束。用户要求业务扩展时，再按[深度接入指南](docs/DeepIntegration.md)分析和实现。以下章节供手动查阅。
+
 ## Package Shape
 
 Use the `AppAgent` product for the core SDK and UIKit overlay.
@@ -73,6 +91,8 @@ Scripts/Dependencies/use-released-bodragscroll.sh
 
 ## Quick Start
 
+For the shortest iOS or Mac Catalyst setup, follow the [integration guide](docs/Integration.md). The built-in UI can configure a model in Settings. The example below is for hosts that supply their own provider and run a Core conversation. Supply `apiKey` from the host's credential store.
+
 ```swift
 import AppAgent
 
@@ -81,7 +101,7 @@ await providerCentral.register(
     name: "anthropic",
     provider: AnthropicProvider(
         baseURL: "https://api.anthropic.com",
-        apiKey: "sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx",
+        apiKey: apiKey,
         models: [
             ModelSpec(id: "claude-sonnet-4-6")
         ]
@@ -130,7 +150,6 @@ let ui = try await AgentUI.start(
 )
 
 // start returns hidden; retain ui and reveal it explicitly.
-try ui.setSession(session) // optional: exact active top-level instance of ui.agent
 ui.show()
 ```
 
@@ -149,6 +168,8 @@ For UI inside a host screen, build against `AISession` directly.
 
 | Guide | Description |
 |---|---|
+| [接入指南](docs/Integration.md) | 最小改动接入、模型设置和验收 |
+| [深度接入](docs/DeepIntegration.md) | 分析宿主源码、注册业务工具、按需定制和验证 |
 | [Getting Started](docs/GettingStarted.md) | Installation, provider registration, first session |
 | [Architecture](docs/Architecture.md) | Default Agent architecture and runtime flow |
 | [Providers](docs/Providers.md) | `ModelProvider`, `ModelSpec`, provider stream events |

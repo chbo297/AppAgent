@@ -1,5 +1,9 @@
 # Getting Started
 
+**接入当前 App** 请先读[接入指南](Integration.md)。默认使用内置能力。仅在用户要求业务扩展时继续[深度接入](DeepIntegration.md)。
+
+On iOS and Mac Catalyst you can go straight from installation to the [built-in UI](UICustomization.md). It prepares the session and lets users configure a model in Settings. The provider and message examples below cover hosts that manage their own model connection or conversation UI.
+
 This guide uses the `AppAgent` product. Add `AppAgentLifeTools` separately if you need calendar and reminder tools.
 
 ## Prerequisites
@@ -48,7 +52,7 @@ await providerCentral.register(
     name: "anthropic",
     provider: AnthropicProvider(
         baseURL: "https://api.anthropic.com",
-        apiKey: "sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx",
+        apiKey: apiKey, // supplied by the host's credential store
         models: [
             ModelSpec(
                 id: "claude-sonnet-4-6",
@@ -86,8 +90,8 @@ let session = await agent.createSession(title: "First chat")
 
 For reusable startup rather than an intentional new conversation, use `try await agent.prepareInitialSession()` in Core.
 It restores and selects the last selected/activated valid top-level session, then the most recent valid one, otherwise prepares the first.
-Ordinary `createSession` does not change that selection. Reading `.default` does not prevent later configuration;
-call `configure` once, before the first session or UI startup. If the SDK defaults are sufficient, omit `configure`.
+Ordinary `createSession` does not change that selection. Reading `.default` alone does not prevent later configuration.
+Call `configure` once before accessing agent resources such as `agent.toolCentral`, creating sessions or starting the UI. If the SDK defaults are sufficient, omit `configure`.
 
 For built-in UIKit UI, `try await AgentUI.start(in:displayState:)` prepares a session and returns hidden.
 Retain it and call `ui.show()` explicitly. See [UI Customization](UICustomization.md) for binding and direct customization APIs.

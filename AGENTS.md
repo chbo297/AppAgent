@@ -1,5 +1,7 @@
 # AppAgent SDK 开发入口
 
+**将 AppAgent 接入其他 App** 时，先读[接入指南](docs/Integration.md)，在宿主工程中实施。默认只做基础接入并验证。用户明确要求业务扩展时，再读[深度接入指南](docs/DeepIntegration.md)。以下规则用于维护 SDK 本身。
+
 AppAgent（app agent）是独立的通用智能体 SDK。先判断需求换到其他宿主后是否仍成立。按任务查下方专题的相关章节，保留最小必要的上下文。
 
 ## 职责与扩展
