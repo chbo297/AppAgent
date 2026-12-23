@@ -193,11 +193,19 @@ private final class SearchTransport: URLProtocol, @unchecked Sendable {
                 : "[" + #"{"type":"web_search_result","url":"\#(link)"}"# + "]"
             let reason = model == "paused" ? "pause_turn" : "end_turn"
             frames = [
-                #"{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"web_search","id":"srv"}}"#,
-                #"{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","content":\#(result)}}"#,
-                #"{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"\#(link)"}}}"#,
-                #"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Verified fact"}}"#,
-                #"{"type":"message_delta","delta":{"stop_reason":"\#(reason)"}}"#
+                #"{"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","name":"web_search","id":"srv","input":{}}}"#,
+                #"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"#,
+                #"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\""}}"#,
+                #"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"query\":\"public question\"}"}}"#,
+                #"{"type":"content_block_stop","index":1}"#,
+                #"{"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv","content":\#(result)}}"#,
+                #"{"type":"content_block_stop","index":2}"#,
+                #"{"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}"#,
+                #"{"type":"content_block_delta","index":3,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"\#(link)"}}}"#,
+                #"{"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"Verified fact"}}"#,
+                #"{"type":"content_block_stop","index":3}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"\#(reason)"}}"#,
+                #"{"type":"message_stop"}"#
             ]
         case "/custom/v1/chat/completions":
             XCTAssertNotNil(body["web_search_options"])

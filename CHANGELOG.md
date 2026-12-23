@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Handle streamed Anthropic server tool inputs in native web search and suggestions without dispatching client tools.
+
 ## [0.2.3] - 2026-12-23
 
 - Share native and WebView visibility checks, reveal web controls in nested native scrollers and include host-rendered text in hierarchy summaries. Hosts can opt in to compact, foreground-only web layout hints.

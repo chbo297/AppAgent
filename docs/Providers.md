@@ -339,7 +339,10 @@ Some gateways return `stop` or `end_turn` with complete calls. In that case the 
 a name and an explicit arguments field. A complete `message` can number calls by position.
 Parallel streaming deltas need indices. `length` and `max_tokens` discard pending calls.
 
-Anthropic emits each tool call at block close. Only `end_turn` after complete tool blocks
+Anthropic emits client `tool_use` calls at block close. For [server tools](https://platform.claude.com/docs/en/build-with-claude/streaming),
+the mapper tracks open `server_tool_use` indices and consumes their input deltas without
+dispatching local calls. Native search still requires a successful result and public citations.
+Only `end_turn` after complete tool blocks
 is treated as `.toolUse`. On `max_tokens` the mapper discards unfinished blocks. Other
 endings with unfinished blocks raise `malformedToolCall`. Neither protocol promotes
 `stop_sequence` to a tool request.

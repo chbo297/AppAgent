@@ -146,6 +146,29 @@ final class ProviderToolArgumentTests: XCTestCase {
         }
     }
 
+    func testAnthropicServerToolOnlyConsumesItsOwnOpenBlock() throws {
+        var state = AnthropicMapper.StreamState()
+        func parse(_ name: String, _ data: String) throws -> [ProviderStreamEvent] {
+            try AnthropicMapper.parseSSEEvent(SSEEvent(event: name, data: data), state: &state)
+        }
+        let server = #"{"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srv","name":"web_search"}}"#
+        let client = #"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"local","name":"read"}}"#
+        func input(_ index: Int) -> String {
+            #"{"type":"content_block_delta","index":\#(index),"delta":{"type":"input_json_delta","partial_json":"{}"}}"#
+        }
+        let end = #"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#
+        XCTAssertTrue(try parse("content_block_start", server).isEmpty)
+        XCTAssertThrowsError(try parse("content_block_start", client))
+        XCTAssertThrowsError(try parse("content_block_delta", input(2)))
+        XCTAssertTrue(try parse("content_block_delta", input(1)).isEmpty)
+        XCTAssertThrowsError(try parse("message_delta", end))
+        XCTAssertTrue(try parse("content_block_stop", #"{"index":1}"#).isEmpty)
+        XCTAssertThrowsError(try parse("content_block_delta", input(1)))
+        guard case .done(.endTurn)? = try parse("message_delta", end).first else {
+            return XCTFail("A server tool must not trigger a client tool turn")
+        }
+    }
+
     func testAnthropicPreservesInlineArgumentsAndRejectsReusedIndex() throws {
         var state = AnthropicMapper.StreamState()
         let start = SSEEvent(

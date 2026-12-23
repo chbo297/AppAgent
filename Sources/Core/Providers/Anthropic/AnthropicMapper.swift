@@ -162,6 +162,8 @@ enum AnthropicMapper {
     struct StreamState {
         var inputTokens: Int?
         var activeToolCalls: [Int: (id: String, name: String, jsonAccumulator: String)] = [:]
+        // Server tools run upstream. Track block boundaries without retaining their inputs.
+        var serverToolIndices: Set<Int> = []
         var completedIDs: [Int: String] = [:]
     }
 
@@ -192,12 +194,18 @@ enum AnthropicMapper {
                 }
                 return []
             }
-            if parsed.contentBlock.type == "tool_use" {
+            let isServerTool = parsed.contentBlock.type == "server_tool_use"
+            if isServerTool || parsed.contentBlock.type == "tool_use" {
                 guard let id = parsed.contentBlock.id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       let name = parsed.contentBlock.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       parsed.index >= 0, state.activeToolCalls[parsed.index] == nil,
-                      state.completedIDs[parsed.index] == nil else {
+                      !state.serverToolIndices.contains(parsed.index), state.completedIDs[parsed.index] == nil else {
                     throw ModelError.malformedToolCall("Anthropic 工具 ID、名称或索引无效")
+                }
+
+                if isServerTool {
+                    state.serverToolIndices.insert(parsed.index)
+                    return []
                 }
 
                 // 网关可能把完整参数直接放在起始块，标准流式响应只给空对象占位。
@@ -224,8 +232,14 @@ enum AnthropicMapper {
                 return [.reasoningDelta(thinking)]
             }
             if parsed.delta.type == "input_json_delta" {
-                guard let json = parsed.delta.partialJson, state.activeToolCalls[parsed.index] != nil else {
-                    throw ModelError.malformedToolCall("Anthropic 工具参数分片缺少参数或对应的工具")
+                guard let json = parsed.delta.partialJson else {
+                    throw ModelError.malformedToolCall("Anthropic 工具参数分片缺少 partial_json")
+                }
+                if state.serverToolIndices.contains(parsed.index) {
+                    return []
+                }
+                guard state.activeToolCalls[parsed.index] != nil else {
+                    throw ModelError.malformedToolCall("Anthropic 工具参数分片缺少对应的工具")
                 }
                 StreamIdleGuard.Activity.current?.receivedArguments(json)
                 state.activeToolCalls[parsed.index]?.jsonAccumulator += json
@@ -237,6 +251,9 @@ enum AnthropicMapper {
             struct BlockStop: Decodable { let index: Int }
             guard let parsed = try? decoder.decode(BlockStop.self, from: data) else { return [] }
 
+            if state.serverToolIndices.remove(parsed.index) != nil {
+                return []
+            }
             if let toolInfo = state.activeToolCalls.removeValue(forKey: parsed.index) {
                 let arguments: [String: JSONValue]
                 // A tool with no parameters may have no input_json_delta at all.
@@ -279,6 +296,9 @@ enum AnthropicMapper {
             if !usageOnly, let stop = parsed.delta.stopReason {
                 var reason = ProviderStreamEvent.StopReason(rawValue: stop) ?? .unknown
                 Logger.debug("AnthropicMapper", "SSE message_delta: stopReason=\(stop), reason=\(reason)")
+                guard state.serverToolIndices.isEmpty || reason == .maxTokens else {
+                    throw ModelError.malformedToolCall("Anthropic 服务端工具块未关闭")
+                }
                 // 还留着的都是参数不完整的调用（见 content_block_stop），一律不执行。
                 if !state.activeToolCalls.isEmpty {
                     let names = state.activeToolCalls.keys.sorted().compactMap {
