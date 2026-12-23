@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
 - Clarify how to match panel boundaries and preserve system materials when recreating a reference design.
 
 - Document minimal app integration and optional host tool customization with copyable prompts and verification steps.
