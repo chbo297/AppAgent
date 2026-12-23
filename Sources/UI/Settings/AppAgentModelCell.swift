@@ -62,10 +62,32 @@ enum AppAgentModelCell {
             cell.detailTextLabel?.attributedText = Self.statusLine(for: row, priority: priority)
         }
 
-        // 测速中状态和耗时会改变可用宽度，避免换行把后面的点击目标推走。
+        // Keep the capability visible even while an in-flight batch freezes the row height.
+        let detail = cell.detailTextLabel
+        let line = NSMutableAttributedString(attributedString: detail?.attributedText ?? NSAttributedString(string: ""))
+        let capability = NSMutableAttributedString(string: "")
+        if row.supportsImages, let icon = UIImage(systemName: "photo") {
+            let attachment = NSTextAttachment()
+            attachment.image = icon.withTintColor(AppAgentModelServicePicker.blue, renderingMode: .alwaysOriginal)
+            attachment.bounds = CGRect(x: 0, y: -2, width: 16, height: 14)
+            capability.append(NSAttributedString(attachment: attachment))
+            capability.append(NSAttributedString(string: " "))
+        }
+        capability.append(NSAttributedString(string: row.imageLabel, attributes: [
+            .foregroundColor: row.supportsImages ? AppAgentModelServicePicker.blue : AppAgentAppearance.secondaryText
+        ]))
+        if compactStatus {
+            capability.append(NSAttributedString(string: " · "))
+            line.insert(capability, at: 0)
+        } else {
+            line.append(NSAttributedString(string: "\n"))
+            line.append(capability)
+        }
+        detail?.attributedText = line
+        detail?.adjustsFontForContentSizeCategory = true
         cell.detailTextLabel?.numberOfLines = compactStatus ? 1 : 0
         cell.detailTextLabel?.lineBreakMode = .byTruncatingTail
-        cell.accessibilityLabel = [row.candidate.modelId, priority, Self.statusText(for: row),
+        cell.accessibilityLabel = [row.candidate.modelId, priority, Self.statusText(for: row), row.imageLabel,
                                    row.enabled ? "已启用" : "未启用"].compactMap {
             $0
         }.joined(separator: "，")

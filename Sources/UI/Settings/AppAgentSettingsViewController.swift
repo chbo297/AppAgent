@@ -406,8 +406,11 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private var connectionSummary: String {
-        editor.applied == editor.settings && !editor.models.selectedRows.isEmpty
-            ? "已生效 · \(editor.models.rows.count) 个模型" : "已加载 \(editor.models.rows.count) 个模型"
+        let settings = editor.settings
+        if editor.applied == settings && !settings.enabledModels.isEmpty {
+            return "已启用 \(settings.enabledModels.count) 个模型"
+        }
+        return "已加载 \(editor.models.rows.count) 个模型"
     }
 
     private var needsConnectionHeader: Bool {
@@ -506,10 +509,22 @@ public final class AppAgentSettingsViewController: UIViewController {
             showAlert("模型配置无效", "上下文和输出 token 上限必须大于零。")
             return
         }
+        let measured = editor.models.selectedRows.compactMap { row -> AppAgentModelAvailability? in
+            guard case .available(let result) = row.probe else {
+                return nil
+            }
+            return result
+        }
         invalidateProbe()
         guard saveConfiguration(settings) else {
             showAlert("保存失败", "无法保存模型配置，请重试。")
             return
+        }
+        if let probes, !measured.isEmpty {
+            _ = probes.restore(settings)
+            for result in measured {
+                probes.record(result, settings: settings)
+            }
         }
         onSave?(settings)
         dismiss(animated: true)
@@ -552,6 +567,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     // MARK: - 模型筛选与优先级
 
     private func configureModelsHeader() {
+        listHeader.imageFilter.addTarget(self, action: #selector(toggleImageFilter), for: .touchUpInside)
         listHeader.testListButton.addTarget(self, action: #selector(didTapRetest), for: .touchUpInside)
         listHeader.testSelectedButton.addTarget(self, action: #selector(didTapTestSelected), for: .touchUpInside)
         configureField(listHeader.search, placeholder: "搜索模型名称或协议", secure: false)
@@ -570,7 +586,13 @@ public final class AppAgentSettingsViewController: UIViewController {
         listHeader.render(editor.models, message: statusMessage, loaded: editor.canUseCatalog, progress: progress)
     }
 
+    @objc private func toggleImageFilter() {
+        listHeader.imageFilter.isSelected.toggle()
+        modelSearchChanged()
+    }
+
     private func resetModelSearch() {
+        listHeader.imageFilter.isSelected = false
         listHeader.search.text = nil
         rebuildMatches()
     }
@@ -609,7 +631,8 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func rebuildMatches() {
-        editor.models.filter(listHeader.search.text ?? "", keepingOrder: appliesChangesImmediately)
+        editor.models.filter(listHeader.search.text ?? "", keepingOrder: appliesChangesImmediately,
+                             imagesOnly: listHeader.imageFilter.isSelected)
     }
 
     private func refreshModels() {
@@ -672,7 +695,7 @@ public final class AppAgentSettingsViewController: UIViewController {
         runProbe(refetchList: false, selectedOnly: true)
     }
 
-    func runProbe(refetchList: Bool, selectedOnly: Bool = false) {
+    func runProbe(refetchList: Bool, selectedOnly: Bool = false, only candidate: AppAgentModelCandidate? = nil) {
         view.endEditing(true)
         commitEndpointEdit()
         let settings = editor.settings
@@ -697,7 +720,9 @@ public final class AppAgentSettingsViewController: UIViewController {
                 return
             }
         }
-        let targets = live ? [] : draftTargets(refetchList: refetchList, selectedOnly: selectedOnly)
+        let targets = live ? [] : candidate.map {
+            [$0]
+        } ?? draftTargets(refetchList: refetchList, selectedOnly: selectedOnly)
         loadingCatalog = live && refetchList
         progress.total = 0
         progress.completed = 0
@@ -809,7 +834,7 @@ public final class AppAgentSettingsViewController: UIViewController {
 
     private func restoreLiveProbes() {
         let settings = editor.draft.normalized
-        guard settings.hasUsableAPIKey, let snapshot = probes?.restore(settings) else {
+        guard settings.hasUsableAPIKey, let snapshot = probes?.restore(settings), !snapshot.catalog.isEmpty else {
             return
         }
         autoLoadPending = false
@@ -849,7 +874,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     }
 
     private func resumeOrStartProbes(_ settings: AppAgentEndpointSettings) {
-        if probes?.restore(settings) == nil {
+        if probes?.restore(settings)?.catalog.isEmpty != false {
             probes?.updateCatalog(editor.models.rows.map(\.candidate), settings: settings, saved: editor.applied == settings)
         }
         observeLiveProbes(settings)
@@ -864,6 +889,7 @@ public final class AppAgentSettingsViewController: UIViewController {
     private func applyLiveCatalog(_ candidates: [AppAgentModelCandidate],
                                   settings: AppAgentEndpointSettings) -> Task<Void, Never>? {
         let firstLoad = editor.loaded == nil
+        let existing = Set(editor.models.rows.map(\.candidate))
         defer {
             if !Task.isCancelled {
                 pageTask = nil
@@ -890,6 +916,10 @@ public final class AppAgentSettingsViewController: UIViewController {
         observeLiveProbes(applied)
         if firstLoad {
             return startLiveProbes(applied, resume: false)
+        }
+        let added = Set(candidates).subtracting(existing)
+        if !added.isEmpty, probes?.restore(applied)?.paused != true {
+            return probes?.start(applied, resume: true, limit: liveProbeLimit, only: added, probe: probeLiveModel)
         }
         if let snapshot = probes?.restore(applied) {
             receive(snapshot)
@@ -941,7 +971,13 @@ public final class AppAgentSettingsViewController: UIViewController {
         }
         if canRankResults {
             sortModelRows(byLatency: true)
+        }
+        if canRankResults || listHeader.imageFilter.isSelected {
             rebuildMatches()
+        }
+        if listHeader.imageFilter.isSelected {
+            refreshModels()
+            return
         }
         let paths = tableView.indexPathsForVisibleRows?.filter {
             $0.section == Section.models.rawValue && $0.row < editor.models.visibleModelCount
@@ -1024,6 +1060,12 @@ public final class AppAgentSettingsViewController: UIViewController {
             refreshModels()
             return
         }
+        if listHeader.imageFilter.isSelected {
+            rebuildMatches()
+            refreshModels()
+            return
+        }
+        updateModelActions()
         let row = editor.models.matches == nil ? index : editor.models.matches?.firstIndex(of: index)
         if let row {
             let path = IndexPath(row: row, section: Section.models.rawValue)
@@ -1104,6 +1146,25 @@ public final class AppAgentSettingsViewController: UIViewController {
         present(alert, animated: true)
     }
 
+    private func testNewSelection(_ candidate: AppAgentModelCandidate) {
+        guard !progress.paused, let row = editor.models.rows.first(where: {
+            $0.candidate == candidate
+        }),
+              case .untested = row.probe, row.imageCheck == .untested else {
+            return
+        }
+        let settings = editor.settings
+        if appliesChangesImmediately {
+            if probes?.restore(settings)?.catalog.isEmpty != false {
+                probes?.updateCatalog(editor.models.rows.map(\.candidate), settings: settings, saved: true)
+            }
+            observeLiveProbes(settings)
+            probes?.start(settings, resume: true, limit: liveProbeLimit, only: [candidate], probe: probeLiveModel)
+        } else if !progress.running && settings.isUsable {
+            runProbe(refetchList: false, only: row.candidate)
+        }
+    }
+
     private func addManualRow(modelId: String, apiProtocol: APIProtocol) {
         guard changeSelection({
             $0.select(.init(modelId: modelId, apiProtocol: apiProtocol))
@@ -1114,6 +1175,7 @@ public final class AppAgentSettingsViewController: UIViewController {
             progress.total = editor.models.rows.count
         }
         resetModelSearch()
+        testNewSelection(.init(modelId: modelId, apiProtocol: apiProtocol))
         sortModelRows(byLatency: appliesChangesImmediately)
         refreshModels()
     }
@@ -1178,7 +1240,7 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
     public func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if appliesChangesImmediately {
             if section == Section.endpoint.rawValue && !connectionExpanded {
-                return "刷新列表会保留已选模型和顺序。"
+                return "刷新只测速新增模型，保留已选顺序。测速使用内置测试图，可能产生费用。"
             }
             return nil
         }
@@ -1262,6 +1324,9 @@ extension AppAgentSettingsViewController: UITableViewDataSource, UITableViewDele
             $0.toggle(index)
         }) else {
             return
+        }
+        if selecting {
+            testNewSelection(editor.models.rows[index].candidate)
         }
         if appliesChangesImmediately {
             sortModelRows(byLatency: true)

@@ -11,6 +11,9 @@ final class AppAgentModelListHeader: UIStackView {
     }
 
     let search = UISearchTextField()
+    let imageFilter = UIButton(type: .system)
+    private let searchBar = UIStackView()
+    private let imageHint = UILabel()
     let testSelectedButton = UIButton(type: .system)
     let testListButton = UIButton(type: .system)
     private let status = UILabel()
@@ -75,7 +78,43 @@ final class AppAgentModelListHeader: UIStackView {
         if live {
             setCustomSpacing(8, after: heading)
         }
-        addArrangedSubview(search)
+        imageHint.font = .preferredFont(forTextStyle: .footnote)
+        imageHint.adjustsFontForContentSizeCategory = true
+        imageHint.textColor = AppAgentAppearance.secondaryText
+        imageHint.numberOfLines = 0
+        imageHint.accessibilityIdentifier = "appagent_image_hint"
+        addArrangedSubview(imageHint)
+        setCustomSpacing(8, after: imageHint)
+
+        imageFilter.accessibilityIdentifier = "appagent_image_filter"
+        imageFilter.accessibilityHint = "只显示支持图片的模型，保留已选和优先级"
+        imageFilter.setContentCompressionResistancePriority(.required, for: .horizontal)
+        imageFilter.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        imageFilter.configurationUpdateHandler = { button in
+            var config = UIButton.Configuration.plain()
+            config.title = "支持图片"
+            config.image = button.isSelected ? UIImage(systemName: "checkmark") : nil
+            config.preferredSymbolConfigurationForImage = .init(pointSize: 12, weight: .medium)
+            config.imagePadding = 4
+            config.baseForegroundColor = button.isSelected ? AppAgentModelServicePicker.blue : AppAgentAppearance.secondaryText
+            config.background.backgroundColor = button.isSelected ? AppAgentModelServicePicker.blue.withAlphaComponent(0.12) : .clear
+            config.background.strokeColor = button.isSelected ? .clear : .separator
+            config.background.strokeWidth = 1
+            config.background.cornerRadius = 9
+            config.background.backgroundInsets = .init(top: 5, leading: 0, bottom: 5, trailing: 0)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+                var updated = attrs
+                updated.font = .preferredFont(forTextStyle: .footnote)
+                return updated
+            }
+            button.configuration = config
+        }
+        imageFilter.configuration = .plain()
+        searchBar.axis = large ? .vertical : .horizontal
+        searchBar.spacing = 8
+        searchBar.addArrangedSubview(search)
+        searchBar.addArrangedSubview(imageFilter)
+        addArrangedSubview(searchBar)
     }
 
     @available(*, unavailable)
@@ -86,7 +125,28 @@ final class AppAgentModelListHeader: UIStackView {
     func render(_ models: AppAgentModelList, message: String?, loaded: Bool, progress: Progress) {
         status.text = message
         status.isHidden = live && message?.isEmpty != false
-        search.isHidden = models.rows.isEmpty
+        searchBar.isHidden = models.rows.isEmpty
+        imageHint.isHidden = models.rows.isEmpty
+        let chosen = models.selectedRows
+        let supported = chosen.filter(\.supportsImages)
+        let checks = chosen.map(\.imageCheck)
+        if !supported.isEmpty && supported.allSatisfy(\.imageOnly) {
+            imageHint.text = "已选模型可识别图片，尚未确认能同时调用工具。"
+        } else if !supported.isEmpty {
+            imageHint.text = (live ? "已启用 " : "已选 ") + "\(supported.count) 个支持图片的模型。"
+        } else if progress.running && checks.contains(.untested) {
+            imageHint.text = "正在检测已选模型的图片能力…"
+        } else if imageFilter.isSelected && !models.rows.contains(where: \.supportsImages) {
+            imageHint.text = "暂未找到支持图片的模型，可取消筛选或重新测速。"
+        } else if !models.rows.isEmpty && models.rows.lazy.map(\.imageCheck).allSatisfy({
+            $0 == .unsupported
+        }) {
+            imageHint.text = "当前列表没有支持图片的模型，可切换接口。"
+        } else if checks.contains(.unconfirmed) || checks.contains(.untested) {
+            imageHint.text = "识别截图需启用至少一个支持图片的模型，可测速确认。"
+        } else {
+            imageHint.text = "识别图片和截图需至少启用一个支持图片的模型。"
+        }
         testListButton.isHidden = !progress.running && models.rows.isEmpty
         testListButton.isEnabled = progress.running || (live ? loaded : models.visibleModelCount > 0)
         let count = models.rows.lazy.filter(\.enabled).count
@@ -129,7 +189,7 @@ final class AppAgentModelListHeader: UIStackView {
         } else if progress.paused {
             testListButton.accessibilityHint = "只测速未完成的模型"
         } else {
-            testListButton.accessibilityHint = live ? "对完整模型列表测速，保留已选和顺序" : nil
+            testListButton.accessibilityHint = live ? "检测文字响应速度、工具和图片能力，保留已选和顺序" : nil
         }
     }
 }

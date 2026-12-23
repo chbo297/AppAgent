@@ -27,6 +27,7 @@ final class AppAgentModelProbeManager: NSObject {
         var snapshot: ModelProbeSnapshot
         var persisted: Bool
         var priority: [AppAgentModelCandidate] = []
+        var targets: Set<AppAgentModelCandidate>?
     }
 
     private let cache: (any ModelProbeStorage)?
@@ -121,7 +122,7 @@ final class AppAgentModelProbeManager: NSObject {
         return snapshot
     }
 
-    /// 目录刷新沿用仍在列表里的结果。新模型保持待测，直到用户开始下一轮。
+    /// 目录刷新沿用仍在列表里的结果。由调用方确定本轮需要补测的候选。
     func updateCatalog(_ candidates: [AppAgentModelCandidate], settings: AppAgentEndpointSettings,
                        saved: Bool, authorizationName: String? = nil) {
         let id = settings.endpointID
@@ -157,8 +158,11 @@ final class AppAgentModelProbeManager: NSObject {
                 pendingSetup = nil
             }
         }
-        let selected = settings.enabledModels.map {
-            AppAgentModelCandidate(modelId: $0.modelId, apiProtocol: $0.apiProtocol)
+        let selected = settings.enabledModels.map { ref in
+            let key = AppAgentModelCandidate(modelId: ref.modelId, apiProtocol: ref.apiProtocol)
+            return entry.snapshot.catalog.first {
+                $0 == key
+            } ?? key
         }
         let pinned = Set(selected)
         let versions = entry.snapshot.catalog.filter {
@@ -175,6 +179,23 @@ final class AppAgentModelProbeManager: NSObject {
         entries[id] = entry
         if saved {
             persist(entry, id: id)
+        }
+    }
+
+    /// Runtime feedback updates the same snapshot observed by the settings page.
+    func record(_ result: AppAgentModelAvailability, settings: AppAgentEndpointSettings) {
+        let id = settings.endpointID
+        // 旧配置可能还没有目录。仅在内存复用本次检测，不能把单个候选当成完整目录。
+        if entries[id] == nil {
+            entries[id] = Entry(signature: settings.probeSignature, snapshot: .init(), persisted: false)
+        }
+        guard let entry = entries[id], entry.signature == settings.probeSignature,
+              entry.snapshot.catalog.isEmpty || entry.snapshot.catalog.contains(result.candidate) else {
+            return
+        }
+        entries[id]?.snapshot.results[result.candidate] = result
+        if !entry.snapshot.running && !entry.snapshot.catalog.isEmpty {
+            publish(id)
         }
     }
 
@@ -215,7 +236,7 @@ final class AppAgentModelProbeManager: NSObject {
 
     @discardableResult
     func start(_ settings: AppAgentEndpointSettings, resume: Bool,
-               limit: Int? = nil, probe: Probe? = nil) -> Task<Void, Never>? {
+               limit: Int? = nil, only targets: Set<AppAgentModelCandidate>? = nil, probe: Probe? = nil) -> Task<Void, Never>? {
         let id = settings.endpointID
         let probe = probe ?? Self.defaultProbe
         let capacity = max(1, limit ?? 8)
@@ -225,13 +246,19 @@ final class AppAgentModelProbeManager: NSObject {
             return nil
         }
         if activeEndpoint == id {
+            if let targets {
+                entries[id]?.targets?.formUnion(targets)
+            }
             return task
         }
         if let previous = activeEndpoint {
             stop(previous)
         }
+        entry.targets = targets
         if !resume {
-            entry.snapshot.results.removeAll()
+            entry.snapshot.results = entry.snapshot.results.filter {
+                !(targets?.contains($0.key) ?? true)
+            }
         }
         entry.snapshot.paused = false
         entry.snapshot.running = true
@@ -262,7 +289,7 @@ final class AppAgentModelProbeManager: NSObject {
                     }
                     active -= 1
                     self?.entries[id]?.snapshot.testing.remove(result.candidate)
-                    self?.entries[id]?.snapshot.results[result.candidate] = result
+                    self?.record(result, settings: settings)
                 }
             }
         }
@@ -273,7 +300,7 @@ final class AppAgentModelProbeManager: NSObject {
 
     private func next(_ id: String) -> AppAgentModelCandidate? {
         guard let entry = entries[id], let candidate = entry.priority.first(where: {
-            entry.snapshot.results[$0] == nil && !entry.snapshot.testing.contains($0)
+            (entry.targets?.contains($0) ?? true) && entry.snapshot.results[$0] == nil && !entry.snapshot.testing.contains($0)
         }) else {
             return nil
         }

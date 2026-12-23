@@ -2,7 +2,7 @@
 //  AppAgentModelDiscovery.swift
 //  AppAgent
 //
-//  获取接口模型目录；对指定候选分别验证文本回复与工具调用。
+//  获取接口模型目录；对指定候选验证文字、图片输入与工具调用。
 //  OpenAI 兼容：GET {base}/models   + POST {base}/chat/completions
 //  Anthropic ：GET {base}/v1/models + POST {base}/v1/messages
 //  base 已以 /v1 结尾时不再重复追加 /v1。
@@ -14,6 +14,18 @@ import Foundation
 public struct AppAgentModelCandidate: Sendable, Hashable {
     public var modelId: String
     public var apiProtocol: APIProtocol
+
+    // Catalog metadata can change without changing membership, priority or dictionary identity.
+    var declaredImageInput: Bool?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.modelId == rhs.modelId && lhs.apiProtocol == rhs.apiProtocol
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(modelId)
+        hasher.combine(apiProtocol)
+    }
 
     public init(modelId: String, apiProtocol: APIProtocol) {
         self.modelId = modelId
@@ -32,7 +44,27 @@ public struct AppAgentModelAvailability: Sendable {
         case verified
         case unconfirmed(String)
     }
+
+    public enum ImageCheck: String, Codable, Sendable {
+        case untested, verified, unsupported, unconfirmed
+    }
+
     public var toolCheck: ToolCheck
+    public var imageCheck: ImageCheck
+    var checkedAt = Date()
+
+    // Separate probes can establish image input without proving it works with a tool schema.
+    var imageOnly = false
+
+    var recentlyUnavailable: Bool {
+        !isAvailable && Date().timeIntervalSince(checkedAt) < 3600
+    }
+
+    var currentImageCheck: ImageCheck {
+        let lifetime: TimeInterval = imageCheck == .verified ? 86400 : 3600
+        return Date().timeIntervalSince(checkedAt) < lifetime ? imageCheck : .untested
+    }
+
     /// 不可用原因（面向用户的短文案）。
     public var failureReason: String?
 
@@ -41,13 +73,15 @@ public struct AppAgentModelAvailability: Sendable {
         isAvailable: Bool,
         firstTokenLatency: TimeInterval? = nil,
         failureReason: String? = nil,
-        toolCheck: ToolCheck = .untested
+        toolCheck: ToolCheck = .untested,
+        imageCheck: ImageCheck = .untested
     ) {
         self.candidate = candidate
         self.isAvailable = isAvailable
         self.firstTokenLatency = firstTokenLatency
         self.failureReason = failureReason
         self.toolCheck = toolCheck
+        self.imageCheck = imageCheck
     }
 }
 
@@ -94,6 +128,15 @@ public enum AppAgentModelDiscovery {
         candidateProtocols: [APIProtocol] = defaultCandidateProtocols,
         customHeaders: [String: String]
     ) async throws -> [(apiProtocol: APIProtocol, modelIDs: [String])] {
+        try await catalog(baseURL: baseURL, apiKey: apiKey, candidateProtocols: candidateProtocols,
+                          customHeaders: customHeaders).map {
+            ($0.0, $0.1.map(\.modelId))
+        }
+    }
+
+    private static func catalog(
+        baseURL: String, apiKey: String, candidateProtocols: [APIProtocol], customHeaders: [String: String]
+    ) async throws -> [(APIProtocol, [AppAgentModelCandidate])] {
         guard !candidateProtocols.isEmpty else { throw DiscoveryError.noProtocols }
 
         // Responses 与 Chat Completions 共用 /models 和认证方式，目录只读取一次。
@@ -101,12 +144,12 @@ public enum AppAgentModelDiscovery {
             proto == .openaiResponses ? .openaiCompletions : proto
         }
 
-        var outcomes: [APIProtocol: Result<[String], Error>] = [:]
-        await withTaskGroup(of: (APIProtocol, Result<[String], Error>).self) { group in
+        var outcomes: [APIProtocol: Result<[AppAgentModelCandidate], Error>] = [:]
+        await withTaskGroup(of: (APIProtocol, Result<[AppAgentModelCandidate], Error>).self) { group in
             for proto in Set(candidateProtocols.map(catalogProtocol)) {
                 group.addTask {
                     do {
-                        let ids = try await fetchModelIDs(
+                        let ids = try await fetchCatalog(
                             baseURL: baseURL, apiKey: apiKey, apiProtocol: proto, customHeaders: customHeaders
                         )
                         return (proto, .success(ids))
@@ -118,7 +161,7 @@ public enum AppAgentModelDiscovery {
             for await (proto, result) in group { outcomes[proto] = result }
         }
 
-        var results: [(apiProtocol: APIProtocol, modelIDs: [String])] = []
+        var results: [(APIProtocol, [AppAgentModelCandidate])] = []
         var lastError: Error?
         for proto in candidateProtocols {
             switch outcomes[catalogProtocol(proto)] {
@@ -152,17 +195,21 @@ public enum AppAgentModelDiscovery {
         candidateProtocols: [APIProtocol] = defaultCandidateProtocols,
         customHeaders: [String: String]
     ) async throws -> [AppAgentModelCandidate] {
-        let groups = try await probeProtocols(
+        let groups = try await catalog(
             baseURL: baseURL, apiKey: apiKey, candidateProtocols: candidateProtocols, customHeaders: customHeaders
         )
         return groups.flatMap { group in
-            group.modelIDs.map { AppAgentModelCandidate(modelId: $0, apiProtocol: group.apiProtocol) }
+            group.1.map { item in
+                var candidate = item
+                candidate.apiProtocol = group.0
+                return candidate
+            }
         }
     }
 
     // MARK: - 真实可用性 + 首 token 时延
 
-    /// 验证文本请求完整结束，另用独立请求检查工具调用。
+    /// 仅用文本请求测速。另用不含用户数据的测试图联合检查工具调用和图片输入。
     public static func probeAvailability(
         candidate: AppAgentModelCandidate,
         baseURL: String,
@@ -209,7 +256,11 @@ public enum AppAgentModelDiscovery {
     private struct ProbeTool: ToolProtocol {
         let name = "confirm_connection"
         let description = "Confirm that a tool call can be returned."
-        let parameters = Tool.Schema()
+        var asksForCode = false
+        var parameters: Tool.Schema {
+            asksForCode ? .init(properties: ["code": .string(description: "Four digits shown in the image.")],
+                                 required: ["code"]) : .init()
+        }
         let safetyLevel = Tool.SafetyLevel.safe
 
         func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output {
@@ -218,28 +269,74 @@ public enum AppAgentModelDiscovery {
     }
 
     static func measure(candidate: AppAgentModelCandidate, provider: any ModelProvider,
-                        timeout: TimeInterval) async -> AppAgentModelAvailability {
-        var latency: TimeInterval?
+                        timeout: TimeInterval, challengeCode: String? = nil) async -> AppAgentModelAvailability {
+        let latency: TimeInterval
         do {
-            let firstText = try await measureText(candidate, provider: provider, timeout: timeout)
-            latency = firstText
-            try Task.checkCancellation()
-            try await verifyToolCall(candidate, provider: provider, timeout: timeout)
-            return AppAgentModelAvailability(candidate: candidate, isAvailable: true, firstTokenLatency: firstText,
-                                             toolCheck: .verified)
+            latency = try await measureText(candidate, provider: provider, timeout: timeout)
         } catch {
             let secrets = [provider.apiKey] + Array(provider.customHeaders.values)
             let safeError = ModelNetworkError(error, baseURL: provider.baseURL, secrets: secrets)
             let reason = safeError?.localizedDescription ?? Logger.redactDiagnostic(error.localizedDescription, secrets: secrets)
-            let stage = latency == nil ? "文本" : "工具"
             if !Task.isCancelled {
-                AppAgentDebugLog.shared.record(.info, message: "\(stage)探测未通过：\(reason)",
+                AppAgentDebugLog.shared.record(.info, message: "文本探测未通过：\(reason)",
                                                apiProtocol: candidate.apiProtocol.rawValue, modelId: candidate.modelId)
             }
-            return AppAgentModelAvailability(candidate: candidate, isAvailable: latency != nil, firstTokenLatency: latency,
-                                             failureReason: latency == nil ? reason : nil,
-                                             toolCheck: latency == nil ? .untested : .unconfirmed(reason))
+            return .init(candidate: candidate, isAvailable: false, failureReason: reason)
         }
+
+        var result = AppAgentModelAvailability(candidate: candidate, isAvailable: true, firstTokenLatency: latency)
+        guard !Task.isCancelled else {
+            return result
+        }
+        let challenge = candidate.declaredImageInput == false ? nil :
+            ModelImageChallenge(code: challengeCode ?? String(Int.random(in: 1000...9999)))
+        if let challenge {
+            result.imageCheck = .unconfirmed
+            do {
+                let call = try await toolCall(candidate, provider: provider, timeout: timeout, challenge: challenge)
+                if case .string(let value) = call.arguments["code"], call.arguments.count == 1 {
+                    result.toolCheck = .verified
+                    result.imageCheck = value == challenge.code ? .verified : .unconfirmed
+                    return result
+                }
+            } catch {
+                if ModelImageSupport.isImageRejection(ErrorClassifier.classify(error)) {
+                    result.imageCheck = .unsupported
+                } else if shouldStopProbing(error) {
+                    result.toolCheck = .unconfirmed("联合检测未完成")
+                    return result
+                }
+            }
+        } else if candidate.declaredImageInput == false {
+            result.imageCheck = .unsupported
+        }
+
+        // 混合请求未通过时，分别确认仍未判定的能力。明确拒图后只复测工具。
+        guard !Task.isCancelled else {
+            return result
+        }
+        do {
+            try await verifyToolCall(candidate, provider: provider, timeout: timeout)
+            result.toolCheck = .verified
+        } catch {
+            result.toolCheck = .unconfirmed("未通过工具检测")
+            if shouldStopProbing(error) {
+                return result
+            }
+        }
+        if let challenge, result.imageCheck == .unconfirmed, !Task.isCancelled {
+            result.imageCheck = await checkImage(candidate, provider: provider, challenge: challenge, timeout: timeout)
+            result.imageOnly = result.imageCheck == .verified
+        }
+        return result
+    }
+
+    private static func shouldStopProbing(_ error: Error) -> Bool {
+        if case DiscoveryError.noToolCall = error {
+            return false
+        }
+        let classified = ErrorClassifier.classify(error)
+        return Task.isCancelled || classified.retryable || classified.statusCode != 400
     }
 
     private static func measureText(
@@ -270,13 +367,54 @@ public enum AppAgentModelDiscovery {
         }
     }
 
+    private static func checkImage(
+        _ candidate: AppAgentModelCandidate, provider: any ModelProvider,
+        challenge: ModelImageChallenge, timeout: TimeInterval
+    ) async -> AppAgentModelAvailability.ImageCheck {
+        do {
+            return try await withTimeout(timeout) {
+                let message = AIAgentMessage.user("Return only the four digits in the image.", attachments: [challenge.attachment])
+                let stream = ModelRequestLogContext.$origin.withValue("image_probe") {
+                    provider.streamCompletion(messages: [message], system: [], tools: [], modelId: candidate.modelId)
+                }
+                var text = ""
+                var completed = false
+                for try await event in stream {
+                    if case .textDelta(let delta) = event {
+                        text += delta
+                    } else if case .done(let reason) = event {
+                        completed = reason == .endTurn || reason == .stopSequence
+                    }
+                }
+                return completed && text.trimmingCharacters(in: .whitespacesAndNewlines) == challenge.code
+                    ? .verified : .unconfirmed
+            }
+        } catch {
+            return ModelImageSupport.isImageRejection(ErrorClassifier.classify(error)) ? .unsupported : .unconfirmed
+        }
+    }
+
     private static func verifyToolCall(
         _ candidate: AppAgentModelCandidate, provider: any ModelProvider, timeout: TimeInterval
     ) async throws {
+        let call = try await toolCall(candidate, provider: provider, timeout: timeout, challenge: nil)
+        guard call.arguments.isEmpty else {
+            throw DiscoveryError.noToolCall
+        }
+    }
+
+    private static func toolCall(
+        _ candidate: AppAgentModelCandidate, provider: any ModelProvider, timeout: TimeInterval,
+        challenge: ModelImageChallenge?
+    ) async throws -> AIAgentMessage.ToolCall {
         try await withTimeout(timeout) {
-            let tool = ProbeTool()
-            let stream = ModelRequestLogContext.$origin.withValue("tool_probe") {
-                provider.streamCompletion(messages: [.user("Call confirm_connection once with no arguments.")],
+            let tool = ProbeTool(asksForCode: challenge != nil)
+            let message = challenge.map {
+                AIAgentMessage.user("Call confirm_connection once with the four digits shown in the image as code.",
+                                    attachments: [$0.attachment])
+            } ?? .user("Call confirm_connection once with no arguments.")
+            let stream = ModelRequestLogContext.$origin.withValue(challenge == nil ? "tool_probe" : "image_tool_probe") {
+                provider.streamCompletion(messages: [message],
                                           system: [], tools: [.content(tool)], modelId: candidate.modelId)
             }
             var calls: [AIAgentMessage.ToolCall] = []
@@ -291,9 +429,10 @@ public enum AppAgentModelDiscovery {
                     continue
                 }
             }
-            guard stop == .toolUse, calls.count == 1, calls[0].name == tool.name, calls[0].arguments.isEmpty else {
+            guard stop == .toolUse, calls.count == 1, calls[0].name == tool.name else {
                 throw DiscoveryError.noToolCall
             }
+            return calls[0]
         }
     }
 
@@ -452,12 +591,12 @@ public enum AppAgentModelDiscovery {
     /// 给最小文本回复和完整工具调用留出生成空间。
     private static let probeMaxTokens = 256
 
-    private static func fetchModelIDs(
+    private static func fetchCatalog(
         baseURL: String,
         apiKey: String,
         apiProtocol: APIProtocol,
         customHeaders: [String: String]
-    ) async throws -> [String] {
+    ) async throws -> [AppAgentModelCandidate] {
         guard let url = modelsURL(baseURL: baseURL, apiProtocol: apiProtocol) else {
             throw DiscoveryError.invalidURL
         }
@@ -493,7 +632,7 @@ public enum AppAgentModelDiscovery {
             let body = String(data: data, encoding: .utf8) ?? ""
             throw DiscoveryError.http(status: http.statusCode, body: String(body.prefix(500)))
         }
-        return try parseModelIDs(from: data)
+        return try parseCatalog(from: data, api: apiProtocol)
     }
 
     /// models 列表 URL：OpenAI 系 `{base}/models`；Anthropic `{base}/v1/models`，
@@ -518,6 +657,10 @@ public enum AppAgentModelDiscovery {
 
     /// 兼容顶层数组和常见的模型列表字段。按原顺序保留有效项，单个异常条目不影响其他模型。
     static func parseModelIDs(from data: Data) throws -> [String] {
+        try parseCatalog(from: data, api: .openaiCompletions).map(\.modelId)
+    }
+
+    static func parseCatalog(from data: Data, api: APIProtocol) throws -> [AppAgentModelCandidate] {
         guard let root = try? JSONSerialization.jsonObject(with: data) else {
             throw DiscoveryError.invalidCatalog
         }
@@ -528,7 +671,19 @@ public enum AppAgentModelDiscovery {
             value as? [Any]
         }
         for list in lists {
-            let ids = list.compactMap(modelID)
+            let ids = list.compactMap { item -> AppAgentModelCandidate? in
+                guard let id = modelID(item) else {
+                    return nil
+                }
+                var candidate = AppAgentModelCandidate(modelId: id, apiProtocol: api)
+                let fields = item as? [String: Any]
+                let architecture = fields?["architecture"] as? [String: Any]
+                if let inputs = (fields?["input_modalities"] ?? architecture?["input_modalities"]) as? [String],
+                   !inputs.isEmpty {
+                    candidate.declaredImageInput = inputs.contains("image")
+                }
+                return candidate
+            }
             if !ids.isEmpty {
                 return ids
             }

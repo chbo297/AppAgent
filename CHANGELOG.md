@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Show and filter image input support in model settings. Verify image and tool use during speed tests and route image requests through enabled models without changing the text default.
+
 ## [0.2.2] - 2026-12-23
 
 - Clarify how to match panel boundaries and preserve system materials when recreating a reference design.

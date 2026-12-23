@@ -117,6 +117,29 @@ Discovery and retesting put selected models first without changing their primary
 After all results arrive, unselected models sort by measured first-token latency, fastest first;
 ties retain their order and failures or unknown timings follow. The settings page leaves selection to the user.
 
+### Image input in model settings
+
+The built-in editor reads explicit `input_modalities` (also under `architecture`) and reuses cached
+checks. Missing metadata leaves support unknown. The image filter preserves selection and order.
+Text-only configurations are valid.
+
+The first live load and manual speed tests measure text first, then ask for a tool call containing
+the four digits drawn in a generated PNG. A normal success takes two requests per model and protocol.
+An explicit text-only declaration skips the image. A clear image rejection only needs a tool retest.
+An ambiguous mixed response may require separate checks, up to four requests total. These requests
+can incur provider charges. Catalog refresh tests newly listed entries only. Probes never include
+the user's messages, files, screenshots or executable host tools.
+
+Results are scoped by agent, endpoint, key, headers, protocol and model. A verified check lasts
+24 hours. An inconclusive check or explicit rejection lasts one hour. Manual retesting can replace it
+sooner. Only the catalog, capability results and timings are cached.
+
+Current attachments, screenshots and explicit image reads use an enabled compatible model from
+the same connection. A standalone image check does not qualify for a request with tools. If no
+known route exists, up to two unknown candidates can be checked with synthetic input. With no
+eligible route, the turn explains how to enable one. Image routing leaves the text default and
+stored history intact. Host-registered providers retain their own fallback behavior.
+
 Hosts can explicitly call `AppAgentModelDiscovery.fastestToolCapableModel` with a candidate list and
 endpoint settings. Each call queues text probes with up to three running by default. Only complete
 replies qualify. Tool checks run one at a time in order of increasing first-text latency and stop at

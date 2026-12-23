@@ -27,6 +27,10 @@ struct AppAgentModelProbeCache: ModelProbeStorage {
         var available: Bool?
         var latency: Double?
         var verified: Bool?
+        var declaredImageInput: Bool?
+        var imageCheck: String?
+        var imageOnly: Bool?
+        var checkedAt: Date?
     }
 
     private struct Record: Codable {
@@ -84,7 +88,8 @@ struct AppAgentModelProbeCache: ModelProbeStorage {
         }
         var snapshot = ModelProbeSnapshot()
         for item in record.items {
-            let candidate = AppAgentModelCandidate(modelId: item.id, apiProtocol: item.api)
+            var candidate = AppAgentModelCandidate(modelId: item.id, apiProtocol: item.api)
+            candidate.declaredImageInput = item.declaredImageInput
             snapshot.catalog.append(candidate)
             guard let available = item.available else {
                 continue
@@ -96,7 +101,10 @@ struct AppAgentModelProbeCache: ModelProbeStorage {
             case nil: check = .untested
             }
             snapshot.results[candidate] = .init(candidate: candidate, isAvailable: available,
-                firstTokenLatency: item.latency, failureReason: available ? nil : "上次测速未通过", toolCheck: check)
+                firstTokenLatency: item.latency, failureReason: available ? nil : "上次测速未通过", toolCheck: check,
+                imageCheck: item.imageCheck.flatMap(AppAgentModelAvailability.ImageCheck.init(rawValue:)) ?? .untested)
+            snapshot.results[candidate]?.checkedAt = item.checkedAt ?? .distantPast
+            snapshot.results[candidate]?.imageOnly = item.imageOnly ?? false
         }
         snapshot.paused = record.unfinished && snapshot.results.count < snapshot.catalog.count
         return snapshot
@@ -106,7 +114,8 @@ struct AppAgentModelProbeCache: ModelProbeStorage {
         let items = snapshot.catalog.map { candidate in
             let result = snapshot.results[candidate]
             var item = Item(id: candidate.modelId, api: candidate.apiProtocol, available: result?.isAvailable,
-                            latency: result?.firstTokenLatency)
+                            latency: result?.firstTokenLatency, declaredImageInput: candidate.declaredImageInput,
+                            imageCheck: result?.imageCheck.rawValue, imageOnly: result?.imageOnly, checkedAt: result?.checkedAt)
             switch result?.toolCheck {
             case .verified: item.verified = true
             case .unconfirmed: item.verified = false

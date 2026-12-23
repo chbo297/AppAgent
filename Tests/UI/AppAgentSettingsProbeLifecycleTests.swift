@@ -696,8 +696,8 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
     }
 
     private func searchField(_ controller: AppAgentSettingsViewController) throws -> UISearchTextField {
-        let header = controller.tableView(table(controller), viewForHeaderInSection: 1) as? UIStackView
-        return try XCTUnwrap(header?.arrangedSubviews.last as? UISearchTextField)
+        let header = controller.tableView(table(controller), viewForHeaderInSection: 1) as? AppAgentModelListHeader
+        return try XCTUnwrap(header?.search)
     }
 
     private func filter(_ query: String, in controller: AppAgentSettingsViewController) throws {
@@ -1095,8 +1095,8 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
             }
         }
         page.probeLiveModel = { candidate, _ in
-            XCTFail("更换密钥不应重新全量测速")
-            return .init(candidate: candidate, isAvailable: false)
+            XCTAssertNotEqual(candidate.modelId, "fixed", "刷新目录仅自动检测新增项")
+            return .init(candidate: candidate, isAvailable: true, imageCheck: .verified)
         }
         for value in ["invalid", "new"] {
             key.text = value
@@ -1514,12 +1514,16 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
                 .init(modelId: $0, apiProtocol: .openaiResponses)
             }
         }
+        let refreshed = Locked(wrappedValue: [String]())
         last.probeLiveModel = { candidate, _ in
-            XCTFail("Refresh must not probe models")
-            return .init(candidate: candidate, isAvailable: false)
+            refreshed.mutate {
+                $0.append(candidate.modelId)
+            }
+            return .init(candidate: candidate, isAvailable: true, imageCheck: .verified)
         }
         last.runProbe(refetchList: true)
         await last.probeTask?.value
+        XCTAssertEqual(refreshed.wrappedValue, ["new-6.0"])
         XCTAssertEqual(modelNames(last), ["v-1.0", "v-2.0", "v-3.0", "v-4.0", "new-6.0"])
     }
 
@@ -1596,6 +1600,83 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
         await gate.finish("first", 0.3)
         await work.value
         XCTAssertNil(agent.modelProbes.restore(settings))
+    }
+
+    func testChoosingUntestedDraftChecksOnlyThatModelAndSharesItAfterSaving() async throws {
+        let settings = AppAgentEndpointSettings(baseURL: "https://\(UUID().uuidString).invalid", apiKey: "fixture")
+        let agent = AIAgent()
+        let page = AppAgentSettingsViewController(settings: settings)
+        page.useModelProbes(of: agent)
+        page.saveConfiguration = { _ in
+            true
+        }
+        let selected = AppAgentModelCandidate(modelId: "first", apiProtocol: .openaiResponses)
+        page.pageProbe.discover = { _, _ in
+            [selected, .init(modelId: "second", apiProtocol: .openaiResponses)]
+        }
+        page.pageProbe.probe = { candidates, _, report in
+            XCTAssertEqual(candidates, [selected])
+            report(.init(candidate: selected, isAvailable: true, toolCheck: .verified, imageCheck: .verified))
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        await page.probeTask?.value
+        page.tableView(table(page), didSelectRowAt: IndexPath(row: 0, section: 1))
+        await page.probeTask?.value
+        XCTAssertNil(agent.modelProbes.restore(settings))
+        let save = try XCTUnwrap(page.navigationItem.rightBarButtonItem)
+        _ = try XCTUnwrap(save.target as? NSObject).perform(try XCTUnwrap(save.action))
+        XCTAssertEqual(agent.modelProbes.restore(settings)?.results[selected]?.imageCheck, .verified)
+    }
+
+    func testImageFilterCombinesWithSearchWithoutChangingGlobalSelection() async throws {
+        let page = AppAgentSettingsViewController(settings: .init(baseURL: "https://example.test/v1", apiKey: "fixture"))
+        page.appliesChangesImmediately = true
+        var selections = [String]()
+        page.saveConfiguration = {
+            selections = $0.enabledModels.map(\.modelId)
+            return true
+        }
+        page.pageProbe.discover = { _, _ in
+            ["basic", "photo", "other"].map {
+                .init(modelId: $0, apiProtocol: .openaiResponses)
+            }
+        }
+        page.probeLiveModel = { candidate, _ in
+            .init(candidate: candidate, isAvailable: true, toolCheck: .verified,
+                  imageCheck: candidate.modelId == "basic" ? .unsupported : .verified)
+        }
+        page.loadViewIfNeeded()
+        page.runProbe(refetchList: true)
+        await page.probeTask?.value
+        let list = table(page)
+        let header = try XCTUnwrap(page.tableView(list, viewForHeaderInSection: 1) as? AppAgentModelListHeader)
+        func connectionSummary() throws -> String? {
+            let area = try XCTUnwrap(page.tableView(list, viewForHeaderInSection: 0) as? UIStackView)
+            return try XCTUnwrap(area.arrangedSubviews.first as? UIButton).configuration?.subtitle
+        }
+        XCTAssertEqual(try connectionSummary(), "已加载 3 个模型")
+        let first = IndexPath(row: 0, section: 1)
+        page.tableView(list, didSelectRowAt: first)
+        let hint = try XCTUnwrap(header.arrangedSubviews.first {
+            $0.accessibilityIdentifier == "appagent_image_hint"
+        } as? UILabel)
+        XCTAssertEqual(try connectionSummary(), "已启用 1 个模型")
+        XCTAssertTrue(hint.text?.contains("至少") == true)
+        try invokeRegisteredAction(header.imageFilter)
+        XCTAssertEqual(modelNames(page), ["photo", "other"])
+        try filter("photo", in: page)
+        XCTAssertEqual(modelNames(page), ["photo"])
+        let item = page.tableView(list, cellForRowAt: first)
+        XCTAssertTrue(item.accessibilityLabel?.contains("支持图片") == true)
+        page.tableView(list, didSelectRowAt: first)
+        XCTAssertEqual(selections, ["basic", "photo"])
+        XCTAssertEqual(try connectionSummary(), "已启用 2 个模型")
+        XCTAssertTrue(hint.text?.contains("1 个") == true)
+        try filter("", in: page)
+        try invokeRegisteredAction(header.imageFilter)
+        XCTAssertEqual(modelNames(page), ["basic", "photo", "other"])
+        XCTAssertEqual(selections, ["basic", "photo"])
     }
 
     private func modelNames(_ controller: AppAgentSettingsViewController) -> [String] {

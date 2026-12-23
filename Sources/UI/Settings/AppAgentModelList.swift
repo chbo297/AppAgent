@@ -19,7 +19,7 @@ struct AppAgentModelList {
 
     /// 模型行的可编辑工作态：候选（模型 id + 协议）、是否勾选启用、实测状态。
     struct Row {
-        let candidate: AppAgentModelCandidate
+        var candidate: AppAgentModelCandidate
         let version: [Int]
         var selectionOrder: Int?
 
@@ -35,6 +35,48 @@ struct AppAgentModelList {
                 return true
             }
             return false
+        }
+
+        var imageCheck: AppAgentModelAvailability.ImageCheck {
+            let result: AppAgentModelAvailability?
+            if case .available(let measured) = probe {
+                result = measured
+            } else {
+                result = nil
+            }
+            return ModelImageSupport.status(inputModalities: nil,
+                                            catalog: candidate.declaredImageInput, result: result)
+        }
+
+        var supportsImages: Bool {
+            !failed && imageCheck == .verified
+        }
+
+        var imageOnly: Bool {
+            if case .available(let result) = probe, result.currentImageCheck == .verified {
+                return result.imageOnly
+            }
+            return false
+        }
+
+        var imageLabel: String {
+            if failed {
+                return "图片未确认"
+            }
+            switch imageCheck {
+            case .verified:
+                if imageOnly {
+                    return "支持图片 · 联合调用未验证"
+                }
+                return "支持图片"
+            case .unsupported: return "不支持图片"
+            case .unconfirmed: return "图片未确认"
+            case .untested:
+                if case .testing = probe {
+                    return "图片检测中…"
+                }
+                return "图片待测"
+            }
         }
 
         var enabled: Bool {
@@ -184,6 +226,16 @@ struct AppAgentModelList {
 
     /// 合并探查结果：已有条目保留用户勾选，新条目默认未勾选。
     mutating func merge(_ candidates: [AppAgentModelCandidate]) {
+        let metadata = Dictionary(candidates.map {
+            ($0, $0)
+        }, uniquingKeysWith: { first, _ in
+            first
+        })
+        for index in rows.indices {
+            if let refreshed = metadata[rows[index].candidate] {
+                rows[index].candidate = refreshed
+            }
+        }
         var known = Set(rows.map(\.candidate))
         for candidate in candidates where known.insert(candidate).inserted {
             rows.append(Row(candidate: candidate))
@@ -232,15 +284,18 @@ struct AppAgentModelList {
     }
 
     /// 同分沿用列表顺序。允许用空格组合模型名片段与协议，如「gpt mini responses」。
-    mutating func filter(_ input: String, keepingOrder: Bool) {
+    mutating func filter(_ input: String, keepingOrder: Bool, imagesOnly: Bool = false) {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else {
+        guard imagesOnly || !query.isEmpty else {
             matches = nil
             return
         }
         let words = query.split(whereSeparator: \.isWhitespace)
         var buckets = Array(repeating: [Int](), count: 5)
         for (index, row) in rows.enumerated() {
+            if imagesOnly && !row.supportsImages {
+                continue
+            }
             let name = row.candidate.modelId.lowercased()
             let proto = Self.protocolDisplayName(row.candidate.apiProtocol).lowercased()
             let rank: Int

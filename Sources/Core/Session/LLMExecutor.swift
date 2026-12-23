@@ -730,26 +730,54 @@ public final class LLMExecutor: @unchecked Sendable {
     ///    `expectedGeneration` 不匹配说明用户自己换过模型，此后不再尝试发布。
     private func switchToNextModel(
         reason: String,
+        preferredImageModel: ResolvedModel? = nil,
         debugMessage: (_ from: String, _ to: String) -> String,
         state: inout RunLoopState,
         context: ModelSwitchContext
     ) async -> ModelSwitchOutcome {
-        guard state.iteration < context.maxIterations else { return .budgetExhausted }
+        guard preferredImageModel != nil || state.iteration < context.maxIterations else {
+            return .budgetExhausted
+        }
 
-        let fallback = await self.resolveAndProbeNextModel(
-            agent: context.agent,
-            policyRefs: context.agent.modelPolicy.map { policy in
-                [policy.primary] + policy.fallbacks
-            } ?? [],
-            tried: state.triedModelKeys,
-            messages: state.providerMessages,
-            system: context.systemParts,
-            tools: context.toolSegments
-        )
-        guard !Task.isCancelled else { return .cancelled }
-
-        state.triedModelKeys.formUnion(fallback.attemptedKeys)
-        guard let next = fallback.next else { return .noCandidateLeft }
+        let next: ResolvedModel
+        let needsImage = preferredImageModel != nil || (state.model.isSettingsModel && (
+            ModelImageSupport.requiresImage(state.providerMessages, turnID: context.turnID) ||
+            Self.resumedImageID(in: state.currentMessages, session: context.session, turnID: context.turnID) != nil
+        ))
+        if let preferredImageModel {
+            next = preferredImageModel
+        } else if needsImage && state.model.isSettingsModel {
+            guard let route = await ModelImageSupport.choose(
+                current: state.model, agent: context.agent, excluding: state.triedModelKeys,
+                withTools: !context.toolSegments.isEmpty
+            ) else {
+                return Task.isCancelled ? .cancelled : .noCandidateLeft
+            }
+            next = route
+        } else {
+            let fallback = await self.resolveAndProbeNextModel(
+                agent: context.agent,
+                policyRefs: context.agent.modelPolicy.map {
+                    [$0.primary] + $0.fallbacks
+                } ?? [],
+                tried: state.triedModelKeys,
+                messages: state.providerMessages,
+                system: context.systemParts,
+                tools: context.toolSegments
+            )
+            state.triedModelKeys.formUnion(fallback.attemptedKeys)
+            guard let resolved = fallback.next else {
+                return Task.isCancelled ? .cancelled : .noCandidateLeft
+            }
+            next = resolved
+        }
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        state.triedModelKeys.insert(next.reference)
+        if needsImage {
+            state.canPublishFallback = false
+        }
 
         state.forceFullHostStateNextRequest = true
         state.messageContextSnapshot = nil
@@ -957,16 +985,46 @@ public final class LLMExecutor: @unchecked Sendable {
                     isFirstIteration: true
                 )
             }
-            // 显式继续被中断的看图任务时保留最近参考图，其余历史图片按需读取。
-            state.providerMessages = SimpleContextCompressor.retainingRecentImages(
-                state.providerMessages,
-                keep: Self.recentToolImageLimit,
-                currentTurnID: turnID,
-                allowsImages: state.provider.modelSpec(for: state.modelId)?.allowsImageInput ?? true,
-                resumedImageID: Self.resumedImageID(in: state.currentMessages, session: session, turnID: turnID),
-                sourceMessages: state.currentMessages,
-                defersHistoricalScreenshots: session.executionPolicy.defersHistoricalScreenshots
-            )
+            // Project history before matching capabilities. Old images alone must not switch the model.
+            let resumedImageID = Self.resumedImageID(in: state.currentMessages, session: session, turnID: turnID)
+            func projectedImages(_ state: RunLoopState, allowed: Bool) -> [AIAgentMessage] {
+                SimpleContextCompressor.retainingRecentImages(
+                    state.providerMessages, keep: Self.recentToolImageLimit, currentTurnID: turnID,
+                    allowsImages: allowed, resumedImageID: resumedImageID, sourceMessages: state.currentMessages,
+                    defersHistoricalScreenshots: state.model.isSettingsModel || session.executionPolicy.defersHistoricalScreenshots
+                )
+            }
+            state.providerMessages = projectedImages(state, allowed: true)
+            let needsImage = resumedImageID != nil || ModelImageSupport.requiresImage(state.providerMessages, turnID: turnID)
+            var preferred: ResolvedModel?
+            if needsImage && state.model.isSettingsModel {
+                guard let route = await ModelImageSupport.choose(
+                    current: state.model, agent: agent, excluding: state.triedModelKeys.subtracting([state.model.reference]),
+                    withTools: !toolSegments.isEmpty
+                ) else {
+                    let error = ModelError.providerError("暂时无法识别图片。请在模型配置中测速并启用支持图片的模型。")
+                    finishWithError(Task.isCancelled ? AIAgentError.cancelled : error, messages: state.currentMessages)
+                    return
+                }
+                preferred = route
+            }
+            if let preferred, preferred.reference != state.model.reference {
+                let outcome = await switchToNextModel(
+                    reason: "image_input_unsupported", preferredImageModel: preferred,
+                    debugMessage: { from, to in
+                        "图片任务临时切换 \(from) → \(to)"
+                    },
+                    state: &state, context: switchContext
+                )
+                if case .cancelled = outcome {
+                    finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
+                    return
+                }
+                state.providerMessages = projectedImages(state, allowed: true)
+            }
+            if state.provider.modelSpec(for: state.modelId)?.allowsImageInput == false {
+                state.providerMessages = projectedImages(state, allowed: false)
+            }
             if state.iteration == 1 {
                 Self.restoreToolGuides(in: state.providerMessages, session: session)
             }
@@ -1241,6 +1299,17 @@ public final class LLMExecutor: @unchecked Sendable {
                     statusCode: classified.statusCode,
                     durationMs: Int(Date().timeIntervalSince(streamStart) * 1000)
                 )
+
+                // Retry the model request only. Tool effects and original images stay in history.
+                if state.model.isSettingsModel, ModelImageSupport.isImageRejection(classified),
+                   ModelImageSupport.requiresImage(messagesForProvider, turnID: turnID) || resumedImageID != nil {
+                    await agent.modelProbes.rejectImages(for: state.model)
+                    if state.iteration < maxIterations, assistantText.isEmpty, toolCalls.isEmpty {
+                        journal.attemptDiscarded()
+                        journal.notice("当前模型拒绝图片输入，原图已保留。")
+                        continue
+                    }
+                }
 
                 // 上下文超长：原样重发必然再失败。压缩一次再试；本轮已经压过还超，就不再重试。
                 if classified.shouldCompress {

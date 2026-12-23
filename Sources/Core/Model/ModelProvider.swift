@@ -60,7 +60,7 @@ public struct ModelSpec: Sendable, Codable {
         }
     }
 
-    private var declaredInputModalities: [String]?
+    private(set) var declaredInputModalities: [String]?
 
     var allowsImageInput: Bool {
         declaredInputModalities?.contains("image") ?? true
