@@ -108,6 +108,17 @@ final class CoreConcurrencyAuditTests: XCTestCase {
         XCTAssertEqual(session.currentTurnID, 200)
     }
 
+    func testRepeatedReadEvidenceResetsAfterChangeOrMutation() {
+        var detector = ToolLoopDetector()
+        for count in 1...5 {
+            XCTAssertEqual(detector.repeatedRead(name: "read", text: "same"), count == 3)
+        }
+        XCTAssertFalse(detector.repeatedRead(name: "read", text: "new"))
+        XCTAssertFalse(detector.repeatedRead(name: "read", text: "new"))
+        XCTAssertFalse(detector.repeatedRead(name: "write", text: nil))
+        XCTAssertFalse(detector.repeatedRead(name: "read", text: "new"))
+    }
+
     func testLoopDetectionTreatsNestedObjectKeyOrderAsEqual() {
         var detector = ToolLoopDetector()
         let fields = (0..<20).map { ("key-\($0)", JSONValue.number(Double($0))) }

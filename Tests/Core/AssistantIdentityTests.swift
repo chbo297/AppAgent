@@ -260,6 +260,8 @@ final class AssistantIdentityTests: XCTestCase {
             XCTAssertTrue(text.contains("follow-ups"))
             XCTAssertTrue(text.contains("Batch independent reads in parallel"))
             XCTAssertTrue(text.contains("current host context"))
+            XCTAssertTrue(text.contains("Verify the requested outcome"))
+            XCTAssertTrue(text.contains("check before retrying"))
             XCTAssertTrue(text.contains("no safe default"))
         }
     }

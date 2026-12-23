@@ -22,7 +22,16 @@ public extension WebInspectProvider {
     }
 }
 
+/// A single interaction with a previously observed DOM element.
+public enum WebElementAction: String, Sendable {
+    case click
+    case scrollIntoView = "scroll_into_view"
+}
+
 public protocol WebInspectProvider: Sendable {
+    func interact(_ action: WebElementAction, webviewId: String?, path: String, ref: String,
+                  context: HostInspectionContext) async -> String
+
 
     /// 当前 scene / scope 内可发现的 web 容器清单；id 为 WKWebView 实例生命周期内稳定的 UUID。
     func targets(context: HostInspectionContext) async -> String
@@ -68,6 +77,11 @@ public protocol WebInspectProvider: Sendable {
 }
 
 public extension WebInspectProvider {
+
+    func interact(_ action: WebElementAction, webviewId: String?, path: String, ref: String,
+                  context: HostInspectionContext) async -> String {
+        "Inspection denied: this provider does not support web interactions."
+    }
 
     func highlight(webviewId: String?, selector: String?, path: String?, context: HostInspectionContext) async -> String {
         "Inspection denied: highlight is not supported by this web provider."

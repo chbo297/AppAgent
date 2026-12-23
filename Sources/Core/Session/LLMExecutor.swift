@@ -449,7 +449,10 @@ public final class LLMExecutor: @unchecked Sendable {
         let tools: [any ToolProtocol]
         let sourcesPrompt: String?
 
-        init(tools: [any ToolProtocol], sourcesPrompt: String? = nil) {
+        let screenContext: (any MessageContextProvider)?
+
+        init(tools: [any ToolProtocol], sourcesPrompt: String? = nil, screenContext: (any MessageContextProvider)? = nil) {
+            self.screenContext = screenContext
             self.tools = tools
             self.sourcesPrompt = sourcesPrompt
         }
@@ -530,7 +533,12 @@ public final class LLMExecutor: @unchecked Sendable {
             tools: StableSort.byName(offered) {
                 $0.name
             },
-            sourcesPrompt: sources?.prompt
+            sourcesPrompt: sources?.prompt,
+            screenContext: eligible.compactMap {
+                $0 as? WebInspectTool
+            }.first.flatMap { web in
+                (canOfferLoader || loadedGroups.contains(ToolGroups.webPage)) ? web.screenContext(for: session) : nil
+            }
         )
     }
 
@@ -544,6 +552,7 @@ public final class LLMExecutor: @unchecked Sendable {
         agent: AIAgent,
         policyRefs: [String],
         tried: Set<String>,
+        requiresImages: Bool,
         messages: [AIAgentMessage],
         system: [ContentOrCacheControl<SystemPrompt>],
         tools: [ContentOrCacheControl<any ToolProtocol>]
@@ -561,6 +570,9 @@ public final class LLMExecutor: @unchecked Sendable {
             }
             let key = resolved.reference
             guard !tried.contains(key), !attemptedKeys.contains(key) else {
+                continue
+            }
+            if requiresImages && !ModelImageSupport.allowsImages(resolved) {
                 continue
             }
             attemptedKeys.insert(key)
@@ -599,7 +611,7 @@ public final class LLMExecutor: @unchecked Sendable {
         guard !Task.isCancelled else { return false }
         let provider = model.provider
         let timeout = min(max(provider.requestTimeout, 1), 20)
-        let probeMessages = provider.modelSpec(for: model.modelId)?.allowsImageInput == false
+        let probeMessages = !ModelImageSupport.allowsImages(model)
             ? SimpleContextCompressor.retainingRecentImages(messages, keep: 0, allowsImages: false)
             : messages
         do {
@@ -629,6 +641,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 return false
             }
             let classified = ErrorClassifier.classify(error)
+            ModelImageSupport.recordRejection(classified, model: model, messages: probeMessages)
             Logger.warning(
                 "LLMExecutor",
                 "fallback probe failed: model=\(model.reference), reason=\(classified.reason)"
@@ -730,6 +743,7 @@ public final class LLMExecutor: @unchecked Sendable {
     ///    `expectedGeneration` 不匹配说明用户自己换过模型，此后不再尝试发布。
     private func switchToNextModel(
         reason: String,
+        requiresImages: Bool = false,
         preferredImageModel: ResolvedModel? = nil,
         debugMessage: (_ from: String, _ to: String) -> String,
         state: inout RunLoopState,
@@ -739,8 +753,11 @@ public final class LLMExecutor: @unchecked Sendable {
             return .budgetExhausted
         }
 
+        #if canImport(UIKit) && canImport(WebKit)
+        await WebInspectHighlight.clear(runID: context.runID)
+        #endif
         let next: ResolvedModel
-        let needsImage = preferredImageModel != nil || (state.model.isSettingsModel && (
+        let needsImage = requiresImages || (state.model.isSettingsModel && (
             ModelImageSupport.requiresImage(state.providerMessages, turnID: context.turnID) ||
             Self.resumedImageID(in: state.currentMessages, session: context.session, turnID: context.turnID) != nil
         ))
@@ -761,6 +778,7 @@ public final class LLMExecutor: @unchecked Sendable {
                     [$0.primary] + $0.fallbacks
                 } ?? [],
                 tried: state.triedModelKeys,
+                requiresImages: needsImage,
                 messages: state.providerMessages,
                 system: context.systemParts,
                 tools: context.toolSegments
@@ -883,6 +901,11 @@ public final class LLMExecutor: @unchecked Sendable {
         }
 
         defer {
+            #if canImport(UIKit) && canImport(WebKit)
+            Task { @MainActor in
+                WebInspectHighlight.clear(runID: runID)
+            }
+            #endif
             if self.isActiveRun(runID) {
                 session.uiState.setStreaming(false)
             }
@@ -1008,9 +1031,12 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
                 preferred = route
             }
-            if let preferred, preferred.reference != state.model.reference {
+            let needsSwitch = preferred.map {
+                $0.reference != state.model.reference
+            } ?? (!ModelImageSupport.allowsImages(state.model) && agent.modelPolicy?.fallbacks.isEmpty == false)
+            if needsImage && needsSwitch {
                 let outcome = await switchToNextModel(
-                    reason: "image_input_unsupported", preferredImageModel: preferred,
+                    reason: "image_input_unsupported", requiresImages: true, preferredImageModel: preferred,
                     debugMessage: { from, to in
                         "图片任务临时切换 \(from) → \(to)"
                     },
@@ -1022,7 +1048,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 }
                 state.providerMessages = projectedImages(state, allowed: true)
             }
-            if state.provider.modelSpec(for: state.modelId)?.allowsImageInput == false {
+            if !ModelImageSupport.allowsImages(state.model) {
                 state.providerMessages = projectedImages(state, allowed: false)
             }
             if state.iteration == 1 {
@@ -1049,7 +1075,7 @@ public final class LLMExecutor: @unchecked Sendable {
                 messagesForProvider.insert(skillContext, at: requestIndex)
             }
             let contextSnapshot = await messageContextSnapshot(
-                session: session, previous: state.messageContextSnapshot
+                session: session, previous: state.messageContextSnapshot, screenContext: offer.screenContext
             )
             guard self.isActiveRun(runID), !Task.isCancelled else {
                 finishWithError(AIAgentError.cancelled, messages: state.currentMessages)
@@ -1301,9 +1327,10 @@ public final class LLMExecutor: @unchecked Sendable {
                 )
 
                 // Retry the model request only. Tool effects and original images stay in history.
-                if state.model.isSettingsModel, ModelImageSupport.isImageRejection(classified),
-                   ModelImageSupport.requiresImage(messagesForProvider, turnID: turnID) || resumedImageID != nil {
-                    await agent.modelProbes.rejectImages(for: state.model)
+                if ModelImageSupport.recordRejection(classified, model: state.model, messages: messagesForProvider) {
+                    if state.model.isSettingsModel {
+                        await agent.modelProbes.rejectImages(for: state.model)
+                    }
                     if state.iteration < maxIterations, assistantText.isEmpty, toolCalls.isEmpty {
                         journal.attemptDiscarded()
                         journal.notice("当前模型拒绝图片输入，原图已保留。")
@@ -1537,6 +1564,8 @@ public final class LLMExecutor: @unchecked Sendable {
                     role: .assistant, content: assistantParts, turnID: turnID
                 )
                 assistantMessage.providerTemplate = renderer.changed ? template : nil
+                assistantMessage.originatingModelRef = state.model.reference
+                assistantMessage.originatingRequestID = requestID
                 state.currentMessages.append(assistantMessage)
                 state.providerMessages.append(assistantMessage.forModel)
             }
@@ -1657,6 +1686,19 @@ public final class LLMExecutor: @unchecked Sendable {
                     ? SimpleContextCompressor.reusingSkillLoads(toolResultMessage, in: state.providerMessages)
                     : toolResultMessage
                 state.providerMessages.append(providerResult)
+                var read: String?
+                if toolCalls.count == 1, let call = toolCalls.first,
+                   session.tool(named: call.name)?.safetyLevel(for: Self.executableArguments(call.arguments)) == .safe,
+                   case .toolResult(let result)? = toolResultParts.first, result.images.isEmpty, result.file == nil,
+                   result.truncated != true {
+                    read = result.content
+                }
+                if state.loopDetector.repeatedRead(name: toolCalls.first?.name, text: read) {
+                    state.providerMessages.append(.agentNote(
+                        "Repeated reads returned the same result. Use the evidence or change how you check the remaining gap.",
+                        turnID: turnID
+                    ))
+                }
                 // Only persist tool calls together with their adjacent results.
                 journal.commitMessages(state.currentMessages)
                 continue
@@ -2615,7 +2657,7 @@ public final class LLMExecutor: @unchecked Sendable {
             messages, currentTurnID: turnID, deferReferences: session.executionPolicy.defersHistoricalSkillReferences
         )
         for index in projected.indices {
-            if projected[index].providerTemplate != nil {
+            if projected[index].providerTemplate != nil || projected[index].originatingModelRef != nil {
                 projected[index] = projected[index].forModel
             } else if projected[index].resultReference != nil {
                 projected[index] = projected[index].projectingResultReference(for: turnID)
@@ -2674,7 +2716,7 @@ public final class LLMExecutor: @unchecked Sendable {
     }
 
     func messageContextSnapshot(
-        session: AISession, previous: MessageContextSnapshot?
+        session: AISession, previous: MessageContextSnapshot?, screenContext: (any MessageContextProvider)? = nil
     ) async -> MessageContextSnapshot {
         var scopes: [String: [MessageContextEntry]] = [:]
 
@@ -2688,6 +2730,9 @@ public final class LLMExecutor: @unchecked Sendable {
         var sessionEntries: [MessageContextEntry] = []
         for provider in session.context.messageContextProviders {
             sessionEntries.append(contentsOf: await provider.messageContext())
+        }
+        if let screenContext {
+            sessionEntries.append(contentsOf: await screenContext.messageContext())
         }
         scopes["session"] = sessionEntries
         return MessageContextSnapshot(scopes: scopes)

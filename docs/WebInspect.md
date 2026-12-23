@@ -14,6 +14,8 @@
 2. **桥问题**：「刚调了宿主的 JS 桥，为何没反应」。agent 需要 web 侧输出（console / JS 异常）、
    桥的入出消息，以及**失败原因**，再结合宿主源码推断结论。
 
+3. **网页操作**。按用户目标读取控件、滚动或点击，最后核对页面状态或业务回执。
+
 ## 2. 放置原则
 
 能力优先放在 SDK 侧，让第一版**不依赖宿主发版**：
@@ -24,6 +26,15 @@
   进程内环形缓冲，`console_stop` 摘除。
 - 默认实现发现当前前台 scene 的 UIKit 树内 WKWebView，不承诺遍历外部 SDK 的脱树预加载池。
   业务容器归属、document-start 级采集仍由宿主补充；SDK 不依赖任何宿主类。
+
+### 原生界面与内嵌网页
+
+宿主注册 `WebInspectTool(provider: DefaultWebInspectProvider.shared, includeScreenContext: true)` 可启用 `screen.web`。默认关闭。SDK 使用本次请求有权加载或已加载的网页工具，在有效的前台会话和绑定场景内按 `targets` 读取规则检查宿主窗口。沿用会话上下文的变化更新机制，旧记录只用于回放。
+
+- 自动摘要只查原生几何。每次最多检查 3000 个视图，最多列出 4 个候选，超出时标记 partial。没有合适候选、权限不足或场景不明时省略。缺省不能证明没有网页。
+- 每项包含窗口、位置、裁剪后占窗口面积的比例，或屏外可能的滚动方向。full 和 partial 分别表示容器完整或部分进入视口。遮挡、交互状态和目标身份仍需独立核实。摘要不执行网页脚本，不携带地址、标题或正文。
+- `app_ui.ui_hierarchy` 统计挂载的网页容器，遇到 WebView 停止展开内部 UIKit 节点。宿主的自绘文字继续从 `DefaultRuntimeInspectProvider.renderedText` 读取。页面文字查询仍限定在宿主提供的页面根视图。
+- 明确查询 `targets` 可查看容器位置、裁剪范围及可用的原生路径。已挂载且被可滚动祖先裁剪的容器，先按实例 ID 读取目标。只读操作不会自动滚动。网页动作先核对节点引用，再按需展示外层容器、滚动网页内容并复核位置。屏外提示不保证滚动能成功，视图复用、页面切换或定位失效时应重新读取。
 
 ## 3. `app_web_inspect` 的 op 清单
 
@@ -37,16 +48,20 @@
   - 每项指定 selector 或 path，可组合。fields 支持 text、tag、path、ref、rect、html、attr.NAME 和 style.NAME。只读取指定字段。明确请求属性或源码可能包含敏感内容。
   - 每项默认 10 条，最多 50 条。nextOffset 接 offset，nextRequest 表示尚未执行的请求下标。ref 与路径或选择器共同使用，验证单个命中对象身份。节点替换或导航后重新定位。
   - 长字段单独读取。续读时沿用定位条件与字段，传返回的 offset、ref 和 start=nextStart，内容变化会报告 stale content。整页可用 path=html 配合 fields=["html"]。默认预算 8192 UTF-8 字节，含 JSON 包装。
+- `scroll_into_view` 和 `click` 使用同一次 `read` 返回的同一行 `path` 和 `ref`。多页面时沿用 `webviewId`。先根据文字、属性和所属条目匹配对象，重名时缩小读取范围。
+  - `scroll_into_view` 滚动至目标可见，成功返回 `{"visible":true}`。可见范围可能被其他视图遮挡。
+  - `click` 自动滚动，复核页面、节点、关键属性、禁用状态、几何位置、原生及 DOM 命中。派发前消耗引用。返回 `{"dispatched":true,"outcome":"unverified"}` 后需核对业务结果。若回执丢失，先查状态，避免重复操作。
+  - DOM click 无法提供受信任的物理手势。跨源 iframe、封闭的 Shadow DOM、需要真实触摸的控件应使用宿主能力或说明限制。节点变更后重新读取。
 - `dom_query`：按 `path` 或 `selector` 定位，返回 attributes、坐标空间说明、盒模型（content/padding/border/margin）、computed 子集、
   `scrollWidth/clientWidth`、祖先链宽度与首个**约束宽度的祖先**——「没铺满」的答案在这里。
 - `why_hidden`：一次判完 display / visibility / opacity / 零尺寸 / 祖先裁切 / 视口外 /
   被别的元素盖住（`elementFromPoint` 反查），直接给归因结论。
 - `probe`：按屏幕点（view 坐标，自动换算 CSS px）反查节点，把用户说的「这个按钮」对上 path。
 - `highlight` / `clear_highlight`：按 `selector` / `path` 在 WKWebView 上方显示或清除原生红框。
-  红框完全触摸透传，不插 DOM，不借 `eval` 执行标注。每个 WKWebView 同时只有一个选中节点。
+  红框完全触摸透传，不插 DOM，不借 `eval` 执行标注。仅用于用户要求的位置指示。每个 WKWebView 同时只有一个选中节点。默认实现 5 秒后移除，执行器切换模型或本轮结束时也会清理本轮标注。
 - `page_source`：`document.documentElement.outerHTML`（截断）或 `resources`
   （`performance.getEntriesByType('resource')` + 失败项）。
-- `eval`：任意 JS，返回 JSON 可序列化结果。
+- `eval` 用于授权诊断。单个表达式直接返回值，语句块需显式 `return`。仅执行一次。无返回值标记为 undefined，Promise 标记为结果未知。
 - `console_start` / `console_read` / `console_stop`：`console.log/info/warn/error` + `error` +
   `unhandledrejection`，进程内环形缓冲（默认 500 条），`console_read` 支持 `sinceSeq` / `limit`。
 
@@ -83,8 +98,8 @@
 - 摘要在长卡片中优先保留主图及替代文字、标题、地址和时间标记。识别依据包括标准语义元素、结构化属性、常见类名和明确时刻。线索只影响裁剪顺序，不推断业务含义。
 - **输出预算**　`dom_summary` 默认 `maxNodes=120`，实际字节数随路径、标签和文字长度变化。需要细节时按 path 钻取。
   `page_source` 的 HTML 默认限制 65536 UTF-8 字节。
-- **op 级安全**：只读 op 为 `.safe`；标注/清除、console 开关为 `.moderate`；
-  `eval`、未知/缺失 op 为 `.sensitive`（见 §6）。
+- **op 级安全**：只读 op 为 `.safe`；滚动、标注/清除、console 开关为 `.moderate`；
+  `click`、`eval`、未知/缺失 op 为 `.sensitive`（见 §6）。
 
 ### 跨组件 identity 与 Provider 签名
 
@@ -97,12 +112,15 @@ value 为 `NSUUID().uuidString` 的 NSString。读取到已有值直接复用。
 ```swift
 @MainActor public static func identity(for webView: WKWebView) -> String
 
+func interact(_ action: WebElementAction, webviewId: String?, path: String, ref: String,
+              context: HostInspectionContext) async -> String
 func highlight(webviewId: String?, selector: String?, path: String?,
                context: HostInspectionContext) async -> String
 func clearHighlight(webviewId: String?, context: HostInspectionContext) async -> String
 ```
 
 `WebInspectProvider` **所有方法均新增末尾 `context: HostInspectionContext`**（`targets(context:)`）。
+现有自定义 provider 未实现 `interact` 时默认拒绝网页操作。宿主使用 op 白名单时需分别配置滚动与点击权限。
 自定义 provider 必须迁移签名并落实上下文边界；不提供丢弃 context 的旧协议兜底。
 默认 provider 的 context 参数默认 `.init()`，直接无 session 调用仍由宿主承担执行授权责任。
 
@@ -154,13 +172,11 @@ UUID 复用/弱引用、DOM attributes/坐标、iframe/shadow 边界、红框尺
 释放断言与未登记的 WKWebView 对照，允许有限 run-loop 清理时间；另验选中页面移除后的 controller/overlay 释放。
 完整 UIKit 构建与测试由主流程统一执行；编译通过不等于运行通过。
 
-当前验证状态：Core 18 项与 identity 释放对照已实测通过；最新根节点注入、world 持有与延迟回调用例
-尚待同一落盘版本的 UIKit 定向测试。旧 runner 的跳过或旧源码的测试结果不能作为新版红框验收。
+操作回归覆盖屏外元素、同源 iframe、开放的 Shadow DOM、遮挡、节点变化与重复使用点击引用。
 
 ## 8. AppAgent 侧文件索引
 
 `Sources/Core/HostCapability/WebInspectProvider.swift`、`DefaultWebInspectProvider.swift`、
 `Sources/Core/Tools/WebInspectTool.swift`、`Sources/Core/HostCapability/HostToolset.swift`（装配）、
 `WebInspectHighlight.swift`（原生标注与生命周期）、`Tests/Core/WebInspectTests.swift`、
-`Tests/UI/WebInspectViewTests.swift`。显式工程需把新增 `WebInspectHighlight.swift` 纳入编译，
-测试工程另纳入 `WebInspectViewTests.swift`。
+`Tests/UI/WebInspectViewTests.swift`。显式工程还需编译 `HostViewGeometry.swift`、`WebInspectHighlight.swift`、`WebElementInteraction.swift`、`WebScript.swift`，测试工程纳入 `WebInspectViewTests.swift`。

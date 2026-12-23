@@ -423,7 +423,7 @@ private struct VisiblePageText {
         }
         remainingViews -= 1
         let alpha = opacity * view.alpha
-        guard !view.isHidden, alpha > 0.01, !(view is UITextField), !(view is UITextView),
+        guard !view.isHidden, alpha > 0.01, !HostViewGeometry.isInactive(view), !(view is UITextField), !(view is UITextView),
               !HostInspectionUIKit.isAppAgentOwned(view) else {
             return
         }

@@ -160,9 +160,13 @@ final class AppAgentModelProbeManager: NSObject {
         }
         let selected = settings.enabledModels.map { ref in
             let key = AppAgentModelCandidate(modelId: ref.modelId, apiProtocol: ref.apiProtocol)
-            return entry.snapshot.catalog.first {
+            var candidate = entry.snapshot.catalog.first {
                 $0 == key
             } ?? key
+            if let declared = ref.inputModalities {
+                candidate.declaredImageInput = declared.contains("image")
+            }
+            return candidate
         }
         let pinned = Set(selected)
         let versions = entry.snapshot.catalog.filter {

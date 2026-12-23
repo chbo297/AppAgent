@@ -11,6 +11,9 @@
 #if canImport(UIKit)
 import Foundation
 import UIKit
+#if canImport(WebKit)
+import WebKit
+#endif
 import ObjectiveC.runtime
 #if canImport(AppAgentObjCSupport)
 import AppAgentObjCSupport
@@ -1619,9 +1622,19 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
         return !name.hasPrefix("UI") && !name.hasPrefix("NS") && !name.hasPrefix("CA")
     }
 
+    /// WebKit exposes content through the DOM. Its private UIKit children are not host controls.
+    @MainActor
+    private static func isWebContainer(_ view: UIView) -> Bool {
+        #if canImport(WebKit)
+        return view is WKWebView
+        #else
+        return false
+        #endif
+    }
+
     /// 子树规模画像，用于决定「展开还是折叠」以及折叠后显示什么。
     struct SubtreeStats {
-        var views = 0, labels = 0, controls = 0, scrolls = 0, images = 0, anchors = 0
+        var views = 0, labels = 0, controls = 0, scrolls = 0, images = 0, anchors = 0, webViews = 0
         var depth = 0
     }
 
@@ -1639,9 +1652,14 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
             if let label = view as? UILabel, label.text?.isEmpty == false { s.labels += 1 }
             if isAnchor(view, context: context) { s.anchors += 1 }
         }
+        if isWebContainer(view) {
+            s.webViews = included ? 1 : 0
+            return s
+        }
         for sub in view.subviews {
             let c = stats(of: sub, context: context)
             s.views += c.views; s.labels += c.labels; s.controls += c.controls
+            s.webViews += c.webViews
             s.scrolls += c.scrolls; s.images += c.images; s.anchors += c.anchors
             if c.views > 0 { s.depth = max(s.depth, c.depth + (included ? 1 : 0)) }
         }
@@ -1667,6 +1685,14 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
         }
         if let button = view as? UIButton, let t = button.currentTitle, !t.isEmpty {
             bits.append("\"\(clip(t))\"")
+        }
+        if bits.isEmpty, !(view is UITextField || view is UITextView),
+           let text = renderedText?(view), !text.isEmpty {
+            bits.append("\"\(clip(text))\"")
+        }
+        if isWebContainer(view), let window = view.window {
+            let geometry = HostViewGeometry(view, in: window, scope: context.scope)
+            bits.append("web=\(geometry.state)")
         }
         if let id = view.accessibilityIdentifier, !id.isEmpty { bits.append("id=\(id)") }
         else if let a11y = view.accessibilityLabel, !a11y.isEmpty { bits.append("a11y=\"\(clip(a11y))\"") }
@@ -1760,6 +1786,9 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
     static func emitAnchors(of view: UIView, path: String, anchorDepth: Int,
                             indent: Int, context: HostInspectionContext = .init(), into out: inout String) {
         guard HostInspectionUIKit.canTraverse(view, context: context) else { return }
+        guard !isWebContainer(view) else {
+            return
+        }
         let pad = String(repeating: "  ", count: indent)
         var shown = 0
         var collapsedViews = 0
@@ -1830,6 +1859,9 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
                 out += "\n[\(path)] \(HostUINaming.view(root, context: context))\(inlineLabel(of: root, context: context))"
                 out += " · 共 \(total.views) 视图 / depth \(total.depth)\n"
                 out += "  视图锚点：\n"
+                if total.webViews > 0 {
+                    out += "    WebView × \(total.webViews) (including offscreen)\n"
+                }
                 emitAnchors(of: root, path: path, anchorDepth: 0, indent: 2, context: context, into: &out)
             }
             if let root = window.rootViewController {
@@ -1932,7 +1964,7 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
         if found.count > findLimit {
             out += "另有 \(found.count - findLimit) 个未列出，换更具体的文字缩小范围。\n"
         }
-        out += "下一步：view_info(path) 看单个视图；屏外的先 page_scroll(path) 再查。\n"
+        out += "用 view_info(path) 查看单个视图。屏外目标先用 page_scroll(direction, path) 滚动再查，direction 取 up/down/left/right。\n"
         return out
     }
 
@@ -2008,31 +2040,18 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
     /// 没挂到窗口时以最外层祖先为参照。
     @MainActor
     private static func visibility(of view: UIView) -> (rank: Int, label: String) {
-        var opacity: CGFloat = 1
-        var node: UIView? = view
-        var outermost = view
-        while let current = node {
-            opacity *= current.alpha
-            if current.isHidden || opacity <= 0.01 {
-                return (2, "已隐藏或透明")
-            }
-            outermost = current
-            node = current.superview
+        var root = view
+        while let parent = root.superview {
+            root = parent
         }
-        let reference: UIView = view.window ?? outermost
-        var rect = view.convert(view.bounds, to: reference)
-        var ancestor = view.superview
-        while let current = ancestor, current !== reference {
-            if current.clipsToBounds {
-                rect = rect.intersection(current.convert(current.bounds, to: reference))
-            }
-            ancestor = current.superview
+        let geometry = HostViewGeometry(view, in: root, scope: .all)
+        if geometry.hidden {
+            return (2, "已隐藏或透明")
         }
-        rect = rect.intersection(reference.bounds)
-        if rect.isNull || rect.width < 1 || rect.height < 1 {
-            return (1, "屏外，需滚动或展开")
+        if let step = geometry.reveal.first {
+            return (1, "屏外，可滚动 \(step.direction)")
         }
-        return (0, "屏内")
+        return geometry.inViewport ? (0, "屏内") : (1, "屏外或被裁剪")
     }
 }
 #endif

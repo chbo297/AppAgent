@@ -21,7 +21,7 @@ Add the package and depend on the `AppAgent` product:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.2.2")
+    .package(url: "https://github.com/chbo297/AppAgent.git", from: "0.2.3")
 ],
 targets: [
     .target(

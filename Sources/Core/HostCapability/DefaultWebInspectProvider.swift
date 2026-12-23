@@ -57,31 +57,65 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
     private static let handlerName = "appagentWebLog"
     static let consoleBufferLimit = 500
 
+    /// Both the automatic hint and explicit queries stop at WebKit's public view boundary.
     @MainActor
-    private func collect(_ view: UIView, context: HostInspectionContext, into found: inout [WKWebView]) {
+    private func discover(_ context: HostInspectionContext, limit: Int = .max) throws -> (views: [WKWebView], partial: Bool) {
         let ownership = HostInspectionContext(scope: context.scope)
-        guard HostInspectionUIKit.canTraverse(view, context: ownership) else {
-            return
+        var remaining = limit
+        var found: [WKWebView] = []
+        var stack = try Array(environment.roots(context).reversed())
+        while let view = stack.popLast() {
+            guard remaining > 0 else {
+                return (found, true)
+            }
+            remaining -= 1
+            guard HostInspectionUIKit.canTraverse(view, context: ownership) else {
+                continue
+            }
+            if let web = view as? WKWebView {
+                if HostInspectionUIKit.includes(web, context: ownership) {
+                    found.append(web)
+                }
+            } else {
+                stack.append(contentsOf: view.subviews.reversed())
+            }
         }
-        if let web = view as? WKWebView, environment.includes(web, context: context) {
-            found.append(web)
-            return
-        }
-        for sub in view.subviews {
-            collect(sub, context: context, into: &found)
-        }
+        return (found, false)
     }
 
+    /// Bounded, geometry only. No DOM access, addresses, titles or permanent view identifiers.
     @MainActor
-    private func allWebViews(context: HostInspectionContext) throws -> [WKWebView] {
-        Self.registry = Self.registry.filter { entry in
-            entry.value.view != nil
+    func screenSummary(context: HostInspectionContext, limit: Int = 3000) throws -> String? {
+        guard context.scope == .host else {
+            return nil
         }
-        var found: [WKWebView] = []
-        for window in try environment.roots(context) {
-            collect(window, context: context, into: &found)
+        let snapshot = try discover(context, limit: limit)
+        var rows: [String] = []
+        var partial = snapshot.partial
+        for web in snapshot.views {
+            guard let root = environment.root(for: web, context: context) else {
+                continue
+            }
+            let geometry = HostViewGeometry(web, in: root)
+            guard geometry.inViewport || !geometry.reveal.isEmpty else {
+                continue
+            }
+            if rows.count == 4 {
+                partial = true
+                break
+            }
+            let window = (root as? UIWindow).map {
+                "W\(HostInspectionUIKit.handle(for: $0)) "
+            } ?? ""
+            rows.append(window + geometry.summary(in: root.bounds) + (web.isLoading ? " loading" : ""))
         }
-        return found
+        guard !rows.isEmpty else {
+            return nil
+        }
+        if partial {
+            rows.append("partial")
+        }
+        return rows.joined(separator: ", ")
     }
 
     @MainActor
@@ -143,7 +177,7 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
             _ = identifier(for: view)
             return view
         }
-        let candidates = try allWebViews(context: context)
+        let candidates = try discover(context).views
         for view in candidates {
             _ = identifier(for: view)
         }
@@ -246,7 +280,7 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
     public func targets(context: HostInspectionContext = .init()) async -> String {
         let views: [WKWebView]
         do {
-            views = try allWebViews(context: context)
+            views = try discover(context).views
         } catch {
             return error.localizedDescription
         }
@@ -263,6 +297,20 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
             parts.append(id)
             parts.append(target.isVisible ? "onscreen" : "offscreen")
             parts.append("rect=\(Int(frame.origin.x)),\(Int(frame.origin.y)),\(Int(frame.width)),\(Int(frame.height))")
+            if let root = environment.root(for: view, context: context) {
+                let geometry = HostViewGeometry(view, in: root, scope: context.scope)
+                parts.append(geometry.summary(in: root.bounds))
+                if geometry.inViewport {
+                    parts.append("clipped=\(NSCoder.string(for: geometry.visible.integral))")
+                }
+                if let path = DefaultRuntimeInspectProvider.addressablePath(of: view, context: context) {
+                    parts.append("viewPath=\(path)")
+                }
+                if let scroll = geometry.reveal.first,
+                   let path = DefaultRuntimeInspectProvider.addressablePath(of: scroll.view, context: context) {
+                    parts.append("scrollPath=\(path)")
+                }
+            }
             parts.append("class=\(target.containerType)")
             let hostName = host.map { controller in
                 String(describing: type(of: controller))
@@ -374,7 +422,7 @@ public final class DefaultWebInspectProvider: WebInspectProvider, @unchecked Sen
 
     public func eval(webviewId: String?, script: String, inPageWorld: Bool, context: HostInspectionContext = .init()) async -> String {
         // 任意 JS 的授权在工具执行边界；直接调用 provider 的宿主自行负责授权。
-        let wrapped = "(function(){\nvar __r = (function(){\n\(script)\n})();\ntry {\nreturn typeof __r === 'string' ? __r : JSON.stringify(__r);\n} catch (e) {\nreturn String(__r);\n}\n})()"
+        let wrapped = WebScript.wrap(script)
         return await perform(webviewId: webviewId, context: context, pageWorld: inPageWorld) { _ in
             wrapped
         }
@@ -572,7 +620,7 @@ A.read = function (requests, budget) {
         case 'text': return el.innerText ?? el.textContent;
         case 'tag': return el.localName;
         case 'path': return A.path(el);
-        case 'ref': return A.ref(el);
+        case 'ref': return A.observedRef(el);
         case 'rect': return A.rectOf(el);
         case 'html': return el.outerHTML;
         }
@@ -682,6 +730,23 @@ A.ref = function (el) {
     const ids = globalThis.__agentNodeIds ??= new WeakMap();
     if (!ids.has(el)) ids.set(el, Math.random().toString(36).slice(2));
     return ids.get(el);
+};
+// Bind an actionable reference to the observed control, including recycled list rows.
+A.actionState = function (el) {
+    const parents = [];
+    for (let p = el; p; p = A.parent(p)) {
+        const keys = Array.from(p.attributes ?? []).filter(a =>
+            /^(id|href|role|name|type|formaction|aria-(label|disabled|checked|pressed|expanded|selected)|data-.*id)$/.test(a.name));
+        parents.push(keys.map(a => [a.name, a.value]));
+    }
+    return JSON.stringify([el.ownerDocument.URL, parents, el.textContent?.slice(0, 512), el.checked, el.disabled]);
+};
+A.observedRef = function (el) {
+    const states = globalThis.__agentActionStates ??= new WeakMap();
+    const state = A.actionState(el);
+    if (states.has(el) && states.get(el) !== state) globalThis.__agentNodeIds.delete(el);
+    states.set(el, state);
+    return A.ref(el);
 };
 A.path = function (el) {
     var doc = el.ownerDocument;

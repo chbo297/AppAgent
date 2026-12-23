@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+- Share native and WebView visibility checks, reveal web controls in nested native scrollers and include host-rendered text in hierarchy summaries. Hosts can opt in to compact, foreground-only web layout hints.
+
 - Show and filter image input support in model settings. Verify image and tool use during speed tests and route image requests through enabled models without changing the text default.
+- Add authorized WKWebView scrolling and single-use DOM clicks with target checks. Distinguish dispatch from completion, expire temporary highlights and preserve JavaScript expression results.
+- Keep model input capabilities and per-reply request attribution. Recover from explicit image rejection without replaying tools, and flag repeated reads that return identical evidence.
 
 ## [0.2.2] - 2026-12-23
 

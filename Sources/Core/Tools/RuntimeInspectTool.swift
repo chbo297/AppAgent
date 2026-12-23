@@ -519,7 +519,7 @@ extension RuntimeInspectTool {
         otherwise accessibilityActivate(). No touches are synthesized; it fails if neither exists.
         - page_scroll (direction, amount?, path?): scrolls the nearest UIScrollView by screens, \
         otherwise accessibilityScroll.
-        - Every action reports whether the visible page actually changed, so a no-op shows up at once.
+        - A page change confirms navigation. Check the requested state for other actions.
         """
 
     static let objectsGuide = """

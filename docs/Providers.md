@@ -159,6 +159,8 @@ before network access.
 
 ## ModelSpec
 
+Endpoint settings preserve explicit input modalities. When a gateway rejects image input with a recognized HTTP 400 on a request containing images, the executor remembers the rejection for one hour per connection, API protocol and model ID. For host-registered providers it can omit incidental screenshots on retry without altering stored history or replaying tools. For current user images or explicit image reads it first looks for an eligible configured fallback. Other format errors follow the normal error path.
+
 ```swift
 public struct ModelSpec: Sendable, Codable {
     public var id: String

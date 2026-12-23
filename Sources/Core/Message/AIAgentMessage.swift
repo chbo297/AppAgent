@@ -56,9 +56,16 @@ public struct AIAgentMessage: Sendable, Codable {
     // Persist the compact wording alongside the rendered chat text, including after reload.
     var providerTemplate: String?
 
+    /// Local diagnostics. A single turn can contain tool calls from several models.
+    public internal(set) var originatingModelRef: String?
+    public internal(set) var originatingRequestID: String?
+
     var forModel: AIAgentMessage {
         guard let providerTemplate, role == .assistant, case .text? = content.first else {
-            return self
+            var message = self
+            message.originatingModelRef = nil
+            message.originatingRequestID = nil
+            return message
         }
         var parts = content
         parts[0] = .text(providerTemplate)

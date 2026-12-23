@@ -48,7 +48,7 @@ public enum ToolGroups {
         environment: "Device, OS, screen and host app build information.",
         feedback: "Speak text or play haptic feedback.",
         research: "Read a known public URL or delegate a bounded task.",
-        webPage: "Inspect H5 / WebView DOM, layout, console and scripts."
+        webPage: "Read, scroll and click in H5 / WebView pages, or diagnose layout and scripts."
     ]
 
     /// The host-introspection groups — everything that lets the agent read or

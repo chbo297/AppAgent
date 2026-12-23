@@ -1,6 +1,29 @@
 import Foundation
 
+/// Negative capability cache for gateways without a reliable model catalog.
+/// Never infer model capabilities from filenames, malformed image data or unrelated 400s.
 enum ModelImageSupport {
+    private struct Route: Hashable, Sendable {
+        let signature: Data
+        let api: APIProtocol
+        let modelID: String
+
+        init(_ model: ResolvedModel) {
+            signature = model.probeSettings.probeSignature
+            api = model.provider.apiProtocol
+            modelID = model.modelId
+        }
+    }
+
+    private static let rejected = Locked(wrappedValue: [Route: Date]())
+
+    static func allowsImages(_ model: ResolvedModel) -> Bool {
+        guard model.provider.modelSpec(for: model.modelId)?.allowsImageInput != false else {
+            return false
+        }
+        return model.isSettingsModel || (rejected.wrappedValue[Route(model)] ?? .distantPast) <= Date()
+    }
+
     /// 配置页和执行器使用同样的优先级。宿主禁止图片时，实测不能放宽限制。
     static func status(inputModalities: [String]?, catalog: Bool?, result: AppAgentModelAvailability?)
         -> AppAgentModelAvailability.ImageCheck {
@@ -18,30 +41,51 @@ enum ModelImageSupport {
     }
 
     static func requiresImage(_ messages: [AIAgentMessage], turnID: Int) -> Bool {
-        messages.filter {
-            $0.turnID == turnID
-        }.flatMap(\.content).contains { part in
-            switch part {
-            case .attachment(let item):
-                return item.image != nil
-            case .toolResult(let result):
-                return !result.images.isEmpty
-            default:
-                return false
+        messages.contains { message in
+            message.turnID == turnID && message.content.contains { part in
+                switch part {
+                case .attachment(let attachment): return attachment.image != nil
+                case .toolResult(let result): return !result.images.isEmpty || result.sourceAttachmentID != nil || result.sourceScreenshotID != nil
+                default: return false
+                }
             }
         }
     }
 
     static func isImageRejection(_ error: ClassifiedError) -> Bool {
-        guard error.statusCode == 400 && error.reason == .formatError else {
+        guard error.reason == .formatError, error.statusCode == 400 else {
             return false
         }
-        return [
-            "model does not support image input", "model does not support images",
-            "image input is not supported by this model", "image_url is only supported by certain models"
-        ].contains {
-            error.message.localizedCaseInsensitiveContains($0)
+        let detail = error.message.lowercased()
+        let phrases = ["image_url is only supported by certain models", "model does not support image input",
+                       "model does not support images", "image input is not supported by this model"]
+        return phrases.contains(where: detail.contains)
+    }
+
+    @discardableResult
+    static func recordRejection(_ error: ClassifiedError, model: ResolvedModel, messages: [AIAgentMessage]) -> Bool {
+        guard isImageRejection(error), messages.contains(where: { message in
+            message.content.contains { part in
+                switch part {
+                case .toolResult(let result): return !result.images.isEmpty
+                case .attachment(let attachment): return attachment.image != nil
+                default: return false
+                }
+            }
+        }) else {
+            return false
         }
+        // Settings routes keep feedback in the owning Agent's probe cache.
+        if model.isSettingsModel {
+            return true
+        }
+        rejected.mutate { entries in
+            entries = entries.filter {
+                $0.value > Date()
+            }
+            entries[Route(model)] = Date().addingTimeInterval(3600)
+        }
+        return true
     }
 }
 

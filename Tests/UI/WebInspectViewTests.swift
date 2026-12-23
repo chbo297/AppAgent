@@ -129,6 +129,220 @@ final class WebInspectViewTests: XCTestCase {
         XCTAssertNil(message)
     }
 
+    private func control(_ p: Page, path: String? = nil) async throws -> (String, String) {
+        var query: [String: JSONValue] = ["fields": .array([.string("path"), .string("ref")])]
+        if let path {
+            query["path"] = .string(path)
+        } else {
+            query["selector"] = .string("#control")
+        }
+        let result = await p.provider.read(webviewId: p.id, requests: [
+            .object(query)
+        ], maxBytes: 1024, context: p.context)
+        let json = try JSONDecoder().decode(JSONValue.self, from: Data(result.utf8))
+        let row = try XCTUnwrap(json["results"]?.arrayValue?.first?["rows"]?.arrayValue?.first)
+        return (try XCTUnwrap(row["path"]?.stringValue), try XCTUnwrap(row["ref"]?.stringValue))
+    }
+
+    func testNativeAndDOMScrollTogetherOnlyAfterMatchingAControl() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        let outer = UIScrollView(frame: CGRect(x: 0, y: 40, width: 390, height: 360))
+        outer.contentInsetAdjustmentBehavior = .never
+        outer.contentSize = CGSize(width: 390, height: 1900)
+        p.window.addSubview(outer)
+        outer.addSubview(p.web)
+        p.web.frame.origin.y = 900
+        try await js("""
+            document.body.innerHTML = '<div style="height:2800px"></div><button id="control">Choose</button>';
+            window.count = 0;
+            document.querySelector('#control').onclick = () => window.count++;
+            void 0;
+            """, in: p.web)
+        let (path, ref) = try await control(p)
+        let before = try XCTUnwrap(p.provider.screenSummary(context: p.context))
+        XCTAssertTrue(before.contains("scrollable down"), before)
+        let listing = await p.provider.targets(context: p.context)
+        XCTAssertTrue(listing.contains("offscreen"), listing)
+        XCTAssertEqual(outer.contentOffset, .zero)
+        let stale = await p.provider.interact(.click, webviewId: p.id, path: path, ref: "stale", context: p.context)
+        XCTAssertNotNil(WebInspectError.providerFailure(stale))
+        XCTAssertEqual(outer.contentOffset, .zero)
+        let result = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+        XCTAssertTrue(result.contains("dispatched"), result)
+        XCTAssertGreaterThan(outer.contentOffset.y, 0)
+        let once = try await p.web.evaluateJavaScript("[window.count, scrollY, document.getElementById('control').getBoundingClientRect().top, innerHeight]")
+        let values = try XCTUnwrap(once as? [Double])
+        XCTAssertEqual(values.first, 1, String(describing: values))
+        XCTAssertGreaterThan(values[1], 0, String(describing: values))
+        let after = try XCTUnwrap(p.provider.screenSummary(context: p.context))
+        XCTAssertTrue(after.contains("partial"), after)
+        let replay = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+        XCTAssertNotNil(WebInspectError.providerFailure(replay))
+    }
+
+    func testScreenHintUsesOnlyHostGeometryAndClearsHiddenAndUnreachableViews() async throws {
+        let p = try await page(url: "https://private.invalid/sensitive")
+        defer {
+            p.close()
+        }
+        try await js("document.title = 'private title'; void 0", in: p.web)
+        let panel = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 350))
+        panel.clipsToBounds = true
+        p.window.addSubview(panel)
+        panel.addSubview(p.web)
+        let hint = try XCTUnwrap(p.provider.screenSummary(context: p.context))
+        XCTAssertTrue(hint.contains("partial top 50%"), hint)
+        XCTAssertFalse(hint.contains("private") || hint.contains(p.id))
+        XCTAssertThrowsError(try p.provider.screenSummary(context: .init(sceneIdentifier: "wrong")))
+        panel.isHidden = true
+        XCTAssertNil(try p.provider.screenSummary(context: p.context))
+        panel.isHidden = false
+        panel.alpha = 0
+        XCTAssertNil(try p.provider.screenSummary(context: p.context))
+        panel.alpha = 1
+        p.web.frame.origin.y = 500
+        XCTAssertNil(try p.provider.screenSummary(context: p.context))
+        p.web.frame.origin.y = 0
+        HostInspectionUIKit.markAppAgentOwned(panel)
+        XCTAssertNil(try p.provider.screenSummary(context: p.context))
+    }
+
+    func testMultipleWebViewsAndOffscreenTextStaySeparate() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        let web = WKWebView(frame: CGRect(x: 0, y: 600, width: 390, height: 100))
+        p.window.addSubview(web)
+        p.web.frame.size.height = 300
+        let hint = try XCTUnwrap(p.provider.screenSummary(context: p.context))
+        XCTAssertTrue(hint.contains("top 43%") && hint.contains("bottom 14%"), hint)
+        let limited = try XCTUnwrap(p.provider.screenSummary(context: p.context, limit: 2))
+        XCTAssertTrue(limited.contains("partial"), limited)
+        let totals = DefaultRuntimeInspectProvider.stats(of: p.window)
+        XCTAssertEqual(totals.webViews, 2)
+        XCTAssertEqual(totals.scrolls, 0)
+        web.removeFromSuperview()
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
+        let label = UIView(frame: CGRect(x: 0, y: 280, width: 230, height: 28))
+        root.clipsToBounds = true
+        p.window.addSubview(root)
+        root.addSubview(label)
+        let previous = DefaultRuntimeInspectProvider.renderedText
+        defer {
+            DefaultRuntimeInspectProvider.renderedText = previous
+        }
+        DefaultRuntimeInspectProvider.renderedText = { view in
+            view === label ? "Custom rendered text" : nil
+        }
+        XCTAssertTrue(DefaultRuntimeInspectProvider.inlineLabel(of: label).contains("Custom rendered text"))
+        let output = try await HostVisiblePage(root: root, kind: "list").read(context: p.context, web: p.provider)
+        XCTAssertTrue(output.stringValue.contains("Custom rendered text"))
+        XCTAssertTrue(output.stringValue.contains("false"))
+    }
+
+    func testClickScrollAndSingleUseReceipt() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        try await js("""
+            document.body.innerHTML = '<div style="height:3000px"></div><button id="control">Choose</button>';
+            window.count = 0;
+            document.querySelector('#control').onclick = () => window.count++;
+            void 0;
+            """, in: p.web)
+        let (path, ref) = try await control(p)
+        let scroll = await p.provider.interact(.scrollIntoView, webviewId: p.id, path: path, ref: ref, context: p.context)
+        XCTAssertEqual(scroll, #"{"visible":true}"#)
+        let first = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+        XCTAssertTrue(first.contains("unverified"), first)
+        let replay = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+        XCTAssertTrue(replay.contains("stale"), replay)
+        let count = await p.provider.eval(webviewId: p.id, script: "(() => window.count)()", inPageWorld: true, context: p.context)
+        XCTAssertEqual(count, "1")
+    }
+
+    func testClickRevealsOffscreenControlAndChecksFrameAndShadowHits() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        try await js("""
+            window.count = 0;
+            document.querySelector('iframe').contentDocument.querySelector('button').onclick = () => count++;
+            document.querySelector('#open').shadowRoot.querySelector('button').onclick = () => count++;
+            document.body.insertAdjacentHTML('beforeend', '<button style="position:absolute;top:1450px" id="control">Go</button>');
+            document.querySelector('#control').onclick = () => count++;
+            void 0;
+            """, in: p.web)
+        for target in ["1/frame/0", "2/shadow/0", nil] {
+            let (path, ref) = try await control(p, path: target)
+            let result = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+            XCTAssertTrue(result.contains("unverified"), path + " " + result)
+        }
+        let count = await p.provider.eval(webviewId: p.id, script: "count", inPageWorld: true, context: p.context)
+        XCTAssertEqual(count, "3")
+    }
+
+    func testChangedDisabledCoveredAndHiddenControlsCannotBeClicked() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        for mutation in [
+            "el.textContent = 'Cancel'", "el.outerHTML = el.outerHTML", "el.disabled = true",
+            "el.parentElement.dataset.itemId = 'another'",
+            "el.style.display = 'none'", "el.style.pointerEvents = 'none'",
+            "document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0;z-index:999\"></div>')",
+            "void 0"
+        ] {
+            try await js("""
+                document.body.innerHTML = '<div><button id="control">Go</button></div>';
+                window.count = 0;
+                window.el = document.querySelector('#control');
+                document.onclick = () => window.count++;
+                void 0;
+                """, in: p.web)
+            let (path, ref) = try await control(p)
+            try await js(mutation, in: p.web)
+            let cover = UIView(frame: p.web.frame)
+            if mutation == "void 0" {
+                p.window.addSubview(cover)
+            }
+            let result = await p.provider.interact(.click, webviewId: p.id, path: path, ref: ref, context: p.context)
+            cover.removeFromSuperview()
+            XCTAssertNotNil(WebInspectError.providerFailure(result), mutation + result)
+            let count = await p.provider.eval(webviewId: p.id, script: "return count", inPageWorld: true, context: p.context)
+            XCTAssertEqual(count, "0", mutation)
+        }
+    }
+
+    func testHighlightExpiryAndRunOwnership() async throws {
+        let p = try await page()
+        defer {
+            p.close()
+        }
+        let controller = WebInspectHighlight.controller(for: p.web)
+        let owner = UUID()
+        _ = await AIAgentTurnRecord.$executingRunID.withValue(owner) {
+            await p.highlight()
+        }
+        WebInspectHighlight.clear(runID: UUID())
+        XCTAssertNotNil(controller.overlay)
+        WebInspectHighlight.clear(runID: owner)
+        XCTAssertNil(controller.overlay)
+        controller.lifetimeNanoseconds = 300_000_000
+        _ = await p.highlight()
+        XCTAssertNotNil(controller.overlay)
+        try await eventually {
+            controller.overlay == nil
+        }
+    }
+
     func testVisibleContentSeparatesClippedWebTextAndExcludesInputs() async throws {
         let p = try await page()
         defer {

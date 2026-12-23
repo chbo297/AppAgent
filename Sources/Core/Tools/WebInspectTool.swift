@@ -12,26 +12,23 @@ import Foundation
 public struct WebInspectTool: ToolProtocol {
     public let name = "app_web_inspect"
     public let description = """
-        Look inside H5 pages shown in the app's WKWebView containers; the native view tree stops at \
-        the WKWebView. Use it when the question is about web content: what an H5 page shows, why an \
-        element is missing, hidden, clipped or the wrong size, which node is at a screen point, what \
-        the page logged or failed to load, or a JS-bridge problem (console capture). Reads run in an \
-        isolated JS world and do not affect the page; 'eval' runs arbitrary JS and asks the user first. \
-        Default host scope excludes AppAgent Workspace. For generated pages first use workspace \
-        read without a path for live diagnostics and verify for interaction checks.
-        The first call returns the full usage guide.
+        Read and interact with H5 content inside an app's WKWebView. Prefer a dedicated app action when available. \
+        For a web control, read its text, path and ref, then click the matched control. A click reports dispatch only. \
+        Use highlight only when asked to point something out. Use layout, console and script operations for diagnostics. \
+        Host scope excludes AppAgent Workspace. For generated pages use workspace read and verify.
         """
     public let usageGuide: String? = Self.guide
     public let parameters = Tool.Schema(
         properties: [
             "op": .string(description: "Operation; see the usage guide for what each one needs.",
                           enumValues: ["targets", "dom_summary", "read", "dom_query", "why_hidden", "probe",
-                                       "highlight", "clear_highlight", "page_source", "eval",
+                                       "click", "scroll_into_view", "highlight", "clear_highlight", "page_source", "eval",
                                        "console_start", "console_read", "console_stop"]),
             "scope": HostInspectionScope.parameter,
             "webviewId": .string(description: "Container id from 'targets'. Omit to use the largest visible container."),
             "selector": .string(description: "CSS selector for dom_query / why_hidden / highlight, searched inside 'path' when both are given."),
             "path": .string(description: "Element child indexes from document.body, e.g. \"0/2/1\". \"frame\" enters a same-origin iframe, \"shadow\" an open shadow root: \"0/frame/1/shadow/0\"."),
+            "ref": .string(description: "click / scroll_into_view require path and ref from the same read row."),
             "requests": .array(description: "read: one or more projections in this container.", items: .object(properties: [
                 "selector": .string(), "path": .string(),
                 "fields": .array(description: "text, tag, path, ref, rect, html, attr.NAME or style.NAME",
@@ -48,7 +45,7 @@ public struct WebInspectTool: ToolProtocol {
                             enumValues: ["html", "resources"],
                             defaultValue: .string("html")),
             "maxBytes": .integer(description: "UTF-8 budget for read (default 8192) or page_source HTML (65536).", minimum: 1024, maximum: 524288),
-            "script": .string(description: "eval only: JavaScript whose result must be JSON-serializable."),
+            "script": .string(description: "eval only: a JavaScript expression or a function body with an explicit return."),
             "pageWorld": .boolean(description: "eval only: run in the page's own JS world to reach its globals (default false)."),
             "limit": .integer(description: "console_read only: max records (default 100).", minimum: 1, maximum: 1000),
             "sinceSeq": .integer(description: "console_read only: return records with a larger seq.", minimum: 0)
@@ -65,7 +62,7 @@ public struct WebInspectTool: ToolProtocol {
         switch arguments["op"]?.stringValue {
         case "targets", "dom_summary", "read", "dom_query", "why_hidden", "probe", "page_source", "console_read":
             return .safe
-        case "highlight", "clear_highlight", "console_start", "console_stop":
+        case "scroll_into_view", "highlight", "clear_highlight", "console_start", "console_stop":
             return .moderate
         default:
             return .sensitive
@@ -74,9 +71,55 @@ public struct WebInspectTool: ToolProtocol {
 
     private let provider: WebInspectProvider
 
-    public init(provider: WebInspectProvider) {
+    private let includeScreenContext: Bool
+
+    /// Opt in to a brief native geometry hint before the web tools are loaded.
+    public init(provider: WebInspectProvider, includeScreenContext: Bool = false) {
         self.provider = provider
+        self.includeScreenContext = includeScreenContext
     }
+
+    func screenContext(for session: AISession) -> (any MessageContextProvider)? {
+        #if canImport(UIKit) && canImport(WebKit)
+        guard includeScreenContext, let web = provider as? DefaultWebInspectProvider else {
+            return nil
+        }
+        return ClosureMessageContextProvider { [weak session] in
+            guard let session else {
+                return []
+            }
+            return await screenEntries(for: session, web: web)
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(UIKit) && canImport(WebKit)
+    @MainActor
+    private func screenEntries(for session: AISession, web: DefaultWebInspectProvider) async -> [MessageContextEntry] {
+        guard let binding = SessionUIOperationBinding.capture(session), binding.isCurrent else {
+            return []
+        }
+        let args: [String: JSONValue] = ["op": .string("targets")]
+        do {
+            try await ToolExecutionAccess.authorizePreparation(self, arguments: args, session: session)
+            let context = try await HostInspectionAccess.context(arguments: args, session: session, tool: name)
+            guard binding.isCurrent, binding.sceneIdentifier == nil || context.sceneIdentifier == nil ||
+                    binding.sceneIdentifier == context.sceneIdentifier else {
+                return []
+            }
+            try ToolExecutionAccess.checkUICommit(self, arguments: args, session: session)
+            let scope = HostInspectionContext(sceneIdentifier: binding.sceneIdentifier ?? context.sceneIdentifier)
+            guard let summary = try web.screenSummary(context: scope) else {
+                return []
+            }
+            return [MessageContextEntry(label: "screen.web", value: summary)]
+        } catch {
+            return []
+        }
+    }
+    #endif
 
     public func preflightRejection(for arguments: [String: JSONValue], session: AISession) async -> String? {
         validationError(arguments)
@@ -93,7 +136,7 @@ public struct WebInspectTool: ToolProtocol {
     }
 
     private func validationError(_ arguments: [String: JSONValue]) -> String? {
-        for key in ["op", "webviewId", "selector", "path", "kind", "script", "scope"] {
+        for key in ["op", "webviewId", "selector", "path", "kind", "script", "scope", "ref"] {
             guard let raw = arguments[key] else {
                 continue
             }
@@ -133,6 +176,13 @@ public struct WebInspectTool: ToolProtocol {
             }
         }
         switch arguments["op"]?.stringValue {
+        case "click", "scroll_into_view":
+            guard let path = arguments["path"]?.stringValue, !path.isEmpty,
+                  let ref = arguments["ref"]?.stringValue, !ref.contains(":"),
+                  arguments["selector"] == nil, arguments["script"] == nil,
+                  arguments["pageWorld"] == nil, arguments["requests"] == nil else {
+                return "Expected path and ref from a single read row."
+            }
         case "read":
             guard let requests = arguments["requests"]?.arrayValue, (1...16).contains(requests.count) else {
                 return "read requires 1–16 requests."
@@ -202,6 +252,9 @@ public struct WebInspectTool: ToolProtocol {
         let webviewId = arguments["webviewId"]?.stringValue
         let selector = arguments["selector"]?.stringValue
         let path = arguments["path"]?.stringValue
+        if let action = WebElementAction(rawValue: op), let path, let ref = arguments["ref"]?.stringValue {
+            return output(await provider.interact(action, webviewId: webviewId, path: path, ref: ref, context: context))
+        }
         switch op {
         case "targets":
             return output(await provider.targets(context: context))
@@ -280,10 +333,19 @@ extension WebInspectTool {
 
     static let guide = """
         FIND THE PAGE
-        - targets: live web containers (id, url, title, frame, visibility). Start here when unsure \
-        which container the user means; other ops default to the largest visible one.
+        - targets lists web containers and their positions. If the page is unclear or there are several, \
+        match the intended container and reuse its webviewId for reads and actions. Recheck after navigation.
+        - A scrollable container is outside the native viewport. Read with its id before acting. \
+        A hidden or clipped view may be unavailable.
 
-        SEE WHAT IT RENDERS
+        ACT ON A CONTROL
+        - read requests example: [{"selector":"button,[role=button],[aria-label]","fields":["text","attr.aria-label","path","ref"]}].
+        - Match the intended item and action. For duplicate labels, narrow the search to the item with path and selector.
+        - click (path, ref) scrolls if needed and dispatches one DOM click. Check the resulting state. \
+        If the target changed, read it again before deciding what to do. Leave confirmation dialogs to the user.
+        - scroll_into_view (path, ref) reveals an item without clicking.
+
+        READ THE PAGE
         - dom_summary (path?, maxNodes?): container and outline, including a sample of prominent \
         repeated content when detected. Expand specific subtrees by path.
         - read (requests): selected fields for one or more targets in one snapshot. Example \
@@ -295,17 +357,14 @@ extension WebInspectTool {
         - why_hidden (selector | path): display / visibility / opacity / zero size / clipped by an \
         ancestor / outside the viewport / covered by another element. Use it before guessing.
         - probe (x, y): the node at a point, in points in web view coordinates.
-        - highlight (selector | path) / clear_highlight: native red outline that ignores touches and \
-        does not touch the DOM; cleared on navigation or when the container hides. Use it instead of \
-        eval to mark nodes.
+        - highlight (selector | path) briefly marks a node for the user. clear_highlight removes the outline.
         - page_source (kind?, maxBytes?): 'html' is the live DOM (what actually renders), 'resources' \
         lists loaded resources and failures.
         - Cross-origin iframes and closed shadow roots cannot be entered.
 
         RUN JS
-        - eval (script, pageWorld?): returns the JSON-serializable result. Runs in the isolated world \
-        unless pageWorld=true (needed for the page's own globals). Always asks the user; approval for \
-        DOM reads does not cover JS or DOM writes.
+        - eval (script, pageWorld?) requires separate script permission. Use pageWorld=true only for page globals.
+        - Return a JSON-serializable value. An undefined result leaves the outcome unknown.
 
         CONSOLE AND BRIDGE PROBLEMS
         - console_start / console_read (limit?, sinceSeq?) / console_stop: captures console.log / \

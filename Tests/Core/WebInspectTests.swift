@@ -6,6 +6,7 @@
 //  真实 HTML / 原生 overlay 由 UIKit runner 的 WebInspectViewTests 定向验证。
 //
 
+import JavaScriptCore
 import XCTest
 @testable import AppAgent
 
@@ -14,6 +15,12 @@ private final class StubWebInspectProvider: WebInspectProvider, @unchecked Senda
     var calls: [String] = []
     var nextResult = "ok"
     var contexts: [HostInspectionContext] = []
+
+    func interact(_ action: WebElementAction, webviewId: String?, path: String, ref: String,
+                  context: HostInspectionContext) async -> String {
+        calls.append("\(action.rawValue):\(path):\(ref)")
+        return nextResult
+    }
 
     func targets(context: HostInspectionContext) async -> String {
         contexts.append(context)
@@ -86,6 +93,49 @@ final class WebInspectTests: XCTestCase {
     }
 
     // MARK: - op 路由与参数校验
+
+    func testExpressionAndBodyRunOnceAndReportMissingValues() throws {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript("var count = 0")
+        for (source, expected) in [
+            ("(() => { count++; return 'clicked' })();", "clicked"),
+            ("return {count};", #"{"count":1}"#),
+            ("(() => 'not found')()", "not found"),
+            ("count++; void 0;", "JS result: undefined (no return value)"),
+            ("count", "2"), ("null", "null"), ("false", "false")
+        ] {
+            XCTAssertEqual(js.evaluateScript(WebScript.wrap(source))?.toString(), expected)
+        }
+        js.evaluateScript(WebScript.wrap("(() => { count++; throw Error('late') })()"))
+        XCTAssertNotNil(js.exception)
+        XCTAssertEqual(js.evaluateScript("count")?.toInt32(), 3)
+    }
+
+    func testInteractionsRequireAnObservedRowAndRespectMutationPolicy() async throws {
+        let stub = StubWebInspectProvider()
+        let tool = WebInspectTool(provider: stub)
+        var profile = AIAgentProfile()
+        profile.toolMutationPolicy = .readOnly
+        let locked = AISession(id: "locked", agentMask: AIAgentMask(profile: profile, toolCentral: ToolCentral()))
+        for action in ["click", "scroll_into_view"] {
+            let args: [String: JSONValue] = ["op": .string(action), "path": .string("1"), "ref": .string("a")]
+            XCTAssertEqual(tool.safetyLevel(for: args), action == "click" ? .sensitive : .moderate)
+            for key in ["path", "ref", "selector", "script"] {
+                var invalid = args
+                invalid[key] = args[key] == nil ? .string("x") : nil
+                let output = try await tool.execute(arguments: invalid, session: makeSession())
+                XCTAssertNotNil(error(output))
+            }
+            do {
+                _ = try await tool.execute(arguments: args, session: locked)
+                XCTFail("readOnly")
+            } catch {
+                XCTAssertEqual(error as? HostInspectionError, .readOnly)
+            }
+            _ = try await tool.execute(arguments: args, session: makeSession())
+        }
+        XCTAssertEqual(stub.calls, ["click:1:a", "scroll_into_view:1:a"])
+    }
 
     func testDomSummaryRoutesWithClampedBudget() async throws {
         let provider = StubWebInspectProvider()
@@ -410,8 +460,18 @@ final class WebInspectTests: XCTestCase {
                 XCTAssertTrue(error.localizedDescription.contains("Web test gate denied"))
             }
         }
+        for op in ["click", "scroll_into_view"] {
+            do {
+                _ = try await tool.execute(arguments: [
+                    "op": .string(op), "path": .string("0"), "ref": .string("node")
+                ], session: session)
+                XCTFail("The host gate must reject the interaction")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("Web test gate denied"))
+            }
+        }
         let arguments = await gate.arguments
-        XCTAssertEqual(arguments.count, 3)
+        XCTAssertEqual(arguments.count, 5)
         XCTAssertEqual(arguments.first?["path"], .string("0/frame"))
         XCTAssertEqual(arguments.first?["webviewId"], .string("explicit-id"))
         XCTAssertTrue(provider.calls.isEmpty)

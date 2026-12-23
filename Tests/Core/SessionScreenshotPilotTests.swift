@@ -2,6 +2,74 @@ import XCTest
 @testable import AppAgent
 
 final class SessionScreenshotPilotTests: XCTestCase {
+    func testRejectedImageRetriesTextOnlyWithoutRepeatingToolAndPreservesAttribution() async throws {
+        let provider = ScreenshotPilotProvider(rejectImages: true)
+        let (agent, session) = await makeScreenshotPilotSession(provider: provider)
+        defer {
+            withExtendedLifetime(agent) {
+            }
+        }
+        try await complete(session.sendMessage("capture"))
+        try await complete(session.sendMessage("capture"))
+        let counts = provider.requests.map {
+            wireImages($0).count
+        }
+        XCTAssertEqual(counts, [0, 1, 0, 0, 0])
+        let history = try JSONDecoder().decode([AIAgentMessage].self, from: JSONEncoder().encode(session.messages))
+        let calls = history.filter {
+            !$0.toolCalls.isEmpty
+        }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(wireImages(history).count, 2)
+        XCTAssertTrue(calls.allSatisfy {
+            $0.originatingModelRef == "screenshot-pilot/fixture"
+        })
+        XCTAssertEqual(Set(calls.compactMap(\.originatingRequestID)).count, 2)
+        XCTAssertTrue(provider.requests.joined().allSatisfy {
+            $0.originatingModelRef == nil && $0.originatingRequestID == nil
+        })
+        let other = ScreenshotPilotProvider()
+        XCTAssertTrue(ModelImageSupport.allowsImages(ResolvedModel(modelId: "fixture", provider: other)))
+        XCTAssertTrue(ModelImageSupport.allowsImages(ResolvedModel(modelId: "other", provider: provider)))
+    }
+
+    func testExplicitImageKeepsVisionFallbackAfterRejection() async throws {
+        let primary = ScreenshotPilotProvider(rejectImages: true)
+        let backup = ScreenshotPilotProvider()
+        let providers = ModelProviderCentral()
+        await providers.register(name: "primary", provider: primary)
+        await providers.register(name: "backup", provider: backup)
+        let agent = AIAgent(
+            id: "image-fallback", profile: .init(autoPersist: false, registerBuiltInTools: false),
+            providerCentral: providers, modelPolicy: .init(primary: "primary/fixture", fallbacks: ["backup/fixture"]),
+            memoryStorage: InMemoryMemoryStorage(), sessionStorage: InMemorySessionStorage()
+        )
+        let session = await agent.createSession(title: "Explicit image")
+        let previous = AIAgentMessage.Attachment.image(jpegData: Data([4, 5]), id: "old")
+        session.updateMessages([.user("Earlier", attachments: [previous], turnID: 1), .assistant("ok", turnID: 1)])
+        let attachment = AIAgentMessage.Attachment.image(jpegData: Data([1, 2, 3]), id: "image")
+        try await complete(session.sendMessage("Describe this", attachments: [attachment]))
+        XCTAssertEqual(primary.requests.count, 1)
+        XCTAssertFalse(backup.requests.isEmpty)
+        for request in backup.requests {
+            XCTAssertEqual(wireImages(request), [try XCTUnwrap(attachment.image)])
+        }
+        XCTAssertEqual(session.messages.last?.originatingModelRef, "backup/fixture")
+        withExtendedLifetime(agent) {
+        }
+    }
+
+    func testExplicitInputSupportAndMalformedImageAreDistinct() throws {
+        let settings = AppAgentEndpointSettings(baseURL: "https://example.invalid", apiKey: "fixture",
+            enabledModels: [.init(modelId: "text", apiProtocol: .openaiCompletions, inputModalities: ["text"])])
+        let restored = try JSONDecoder().decode(AppAgentEndpointSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertFalse(try XCTUnwrap(restored.makeProviders().first?.provider.models.first).allowsImageInput)
+        let route = ResolvedModel(modelId: "fixture", provider: ScreenshotPilotProvider())
+        let error = ErrorClassifier.classify(ModelError.httpError(statusCode: 400, body: "invalid image_url data"))
+        XCTAssertFalse(ModelImageSupport.recordRejection(error, model: route, messages: screenshotHistory(ScreenshotPilotTool.image)))
+        XCTAssertTrue(ModelImageSupport.allowsImages(route))
+    }
+
     func testRestoredScreenshotsAreReferencedAndReadWithoutCopyingBytes() async throws {
         let provider = ScreenshotPilotProvider()
         let history = screenshotHistory(
@@ -138,14 +206,16 @@ private struct ScreenshotDenyGate: ToolExecutionGate {
 private final class ScreenshotPilotProvider: ModelProvider, @unchecked Sendable {
     let name = "screenshot-fixture"
     let apiKey = ""
-    let baseURL = ""
+    let baseURL = "https://\(UUID().uuidString).invalid"
+    let rejectImages: Bool
     let customHeaders: [String: String] = [:]
     let apiProtocol: APIProtocol = .openaiResponses
     let requestTimeout: TimeInterval = 5
     let models: [ModelSpec]
     @Locked private(set) var requests: [[AIAgentMessage]] = []
 
-    init(vision: Bool = true) {
+    init(vision: Bool = true, rejectImages: Bool = false) {
+        self.rejectImages = rejectImages
         models = [.init(id: "fixture", inputModalities: vision ? ["text", "image"] : ["text"])]
     }
 
@@ -157,6 +227,11 @@ private final class ScreenshotPilotProvider: ModelProvider, @unchecked Sendable 
             $0.append(messages)
         }
         return AsyncThrowingStream { continuation in
+            if rejectImages && !wireImages(messages).isEmpty {
+                continuation.finish(throwing: ModelError.httpError(
+                    statusCode: 400, body: "Invalid content type. image_url is only supported by certain models"))
+                return
+            }
             let request = messages.last(where: \.isGenuineUserInput)
             var nextCall: AIAgentMessage.ToolCall?
             if messages.last(where: {

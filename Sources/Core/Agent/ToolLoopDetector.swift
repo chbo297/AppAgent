@@ -55,6 +55,21 @@ public struct ToolLoopDetector: Sendable {
 
     private var history: [Record] = []
     private let config: Config
+    private var lastRead: (name: String, text: String)?
+    private var sameReadCount = 0
+
+    /// Different queries may return the same evidence. Nudge once, without blocking
+    /// new arguments or preventing a caller from polling a pending operation.
+    mutating func repeatedRead(name: String?, text: String?) -> Bool {
+        guard let name, let text, !text.isEmpty else {
+            lastRead = nil
+            sameReadCount = 0
+            return false
+        }
+        sameReadCount = lastRead?.name == name && lastRead?.text == text ? sameReadCount + 1 : 1
+        lastRead = (name, text)
+        return sameReadCount == config.repeatThreshold
+    }
 
     public init(config: Config = Config()) {
         self.config = config
@@ -92,6 +107,8 @@ public struct ToolLoopDetector: Sendable {
     /// Reset the detector (e.g., between sessions or after a warning injection).
     public mutating func reset() {
         history.removeAll()
+        lastRead = nil
+        sameReadCount = 0
     }
 
     // MARK: - Detectors

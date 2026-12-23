@@ -38,6 +38,7 @@ public extension AppAgentEndpointSettings {
                 ModelSpec(
                     id: ref.modelId,
                     reasoning: false,
+                    inputModalities: ref.inputModalities,
                     contextWindow: contextWindow,
                     maxTokens: maxTokens,
                     supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching

@@ -435,7 +435,8 @@ final class AppAgentSettingsProbeLifecycleTests: XCTestCase {
 
     func testSavedModelsKeepFirstConfigurationPerProtocolWhenOpenedAndSaved() throws {
         let primary = AppAgentModelRef(
-            modelId: "shared", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true
+            modelId: "shared", apiProtocol: .openaiResponses, supportsExplicitPromptCaching: true,
+            inputModalities: ["text"]
         )
         let fallback = AppAgentModelRef(modelId: "other", apiProtocol: .anthropicMessages)
         let chat = AppAgentModelRef(modelId: "shared", apiProtocol: .openaiCompletions)

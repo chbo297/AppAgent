@@ -35,6 +35,7 @@ final class ModelFallbackTests: XCTestCase {
 
         XCTAssertEqual(streamed, "hello from B")
         XCTAssertEqual(session.messages.last?.text, "hello from B")
+        XCTAssertEqual(session.messages.last?.originatingModelRef, "pb/B")
         XCTAssertEqual(session.modelId, "B")
         XCTAssertEqual(session.uiState.get(SessionUIState.activeModelKey), "pb/B")
 

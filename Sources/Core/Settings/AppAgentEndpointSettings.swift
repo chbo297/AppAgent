@@ -17,26 +17,34 @@ public struct AppAgentModelRef: Codable, Sendable, Equatable {
     /// 仅显式声明为 true 时，Responses 请求才使用显式 prompt cache 字段。
     public var supportsExplicitPromptCaching: Bool
 
+    /// nil preserves discovery behavior when the endpoint does not declare input support.
+    public var inputModalities: [String]?
+
     public init(
         modelId: String,
         apiProtocol: APIProtocol,
-        supportsExplicitPromptCaching: Bool = false
+        supportsExplicitPromptCaching: Bool = false,
+        inputModalities: [String]? = nil
     ) {
         self.modelId = modelId
         self.apiProtocol = apiProtocol
         self.supportsExplicitPromptCaching = supportsExplicitPromptCaching
+        self.inputModalities = inputModalities
     }
 
     enum CodingKeys: String, CodingKey {
         case modelId
         case apiProtocol
         case supportsExplicitPromptCaching
+        case inputModalities
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         modelId = try container.decode(String.self, forKey: .modelId)
         apiProtocol = try container.decode(APIProtocol.self, forKey: .apiProtocol)
+
+        inputModalities = try container.decodeIfPresent([String].self, forKey: .inputModalities)
 
         // 缺省表示未声明能力，不从模型名或协议推断。
         supportsExplicitPromptCaching = try container.decodeIfPresent(

@@ -54,27 +54,8 @@ enum WebInspectVisibility {
               environment.includes(view, context: context) else {
             return nil
         }
-        var rect = view.convert(view.bounds, to: window).intersection(window.bounds)
-        var opacity: CGFloat = 1
-        var current: UIView? = view
-        let ownership = HostInspectionContext(scope: context.scope)
-        while let node = current {
-            guard HostInspectionUIKit.canTraverse(node, context: ownership) else {
-                return nil
-            }
-            opacity *= node.alpha
-            if node.isHidden || opacity <= 0.01 {
-                return nil
-            }
-            if node.clipsToBounds {
-                rect = rect.intersection(node.convert(node.bounds, to: window))
-            }
-            current = node.superview
-        }
-        guard !rect.isNull && rect.width > 1 && rect.height > 1 else {
-            return nil
-        }
-        return window.convert(rect, to: view)
+        let geometry = HostViewGeometry(view, in: window, scope: context.scope)
+        return geometry.inViewport ? window.convert(geometry.visible, to: view) : nil
     }
 }
 
@@ -137,6 +118,17 @@ final class WebInspectHighlight: NSObject, AppAgentRuntimeOwned {
     private var context = HostInspectionContext()
     private var environment = WebInspectEnvironment.live
     private var token: String?
+    private var expiry: Task<Void, Never>?
+    private var runID: UUID?
+    private static let active = NSHashTable<WebInspectHighlight>.weakObjects()
+    var lifetimeNanoseconds: UInt64 = 5_000_000_000
+
+    static func clear(runID: UUID) {
+        for controller in active.allObjects where controller.runID == runID {
+            controller.stop()
+        }
+    }
+
     private var displayLink: CADisplayLink?
     private var observations: [NSKeyValueObservation] = []
     private var inFlight = false
@@ -232,6 +224,15 @@ final class WebInspectHighlight: NSObject, AppAgentRuntimeOwned {
         }
         self.context = context
         self.token = token
+        runID = AIAgentTurnRecord.executingRunID
+        Self.active.add(self)
+        expiry = Task { @MainActor [weak self, lifetimeNanoseconds] in
+            try? await Task.sleep(nanoseconds: lifetimeNanoseconds)
+            guard !Task.isCancelled, self?.token == token else {
+                return
+            }
+            self?.stop()
+        }
         selectedRoot = environment.root(for: view, context: context)
         observations = [
             view.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
@@ -421,6 +422,10 @@ final class WebInspectHighlight: NSObject, AppAgentRuntimeOwned {
               clearPageSelection: Bool = true) {
         let oldToken = token
         token = nil
+        expiry?.cancel()
+        expiry = nil
+        runID = nil
+        Self.active.remove(self)
         revision &+= 1
         inFlight = false
         displayLink?.invalidate()

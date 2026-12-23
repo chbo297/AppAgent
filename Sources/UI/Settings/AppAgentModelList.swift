@@ -23,11 +23,13 @@ struct AppAgentModelList {
         let version: [Int]
         var selectionOrder: Int?
 
-        init(candidate: AppAgentModelCandidate, selectionOrder: Int? = nil, supportsExplicitPromptCaching: Bool = false) {
+        init(candidate: AppAgentModelCandidate, selectionOrder: Int? = nil,
+             supportsExplicitPromptCaching: Bool = false, inputModalities: [String]? = nil) {
             self.candidate = candidate
             self.version = candidate.version
             self.selectionOrder = selectionOrder
             self.supportsExplicitPromptCaching = supportsExplicitPromptCaching
+            self.inputModalities = inputModalities
         }
 
         var failed: Bool {
@@ -37,6 +39,14 @@ struct AppAgentModelList {
             return false
         }
 
+        var probeCandidate: AppAgentModelCandidate {
+            var target = candidate
+            if let inputModalities {
+                target.declaredImageInput = inputModalities.contains("image")
+            }
+            return target
+        }
+
         var imageCheck: AppAgentModelAvailability.ImageCheck {
             let result: AppAgentModelAvailability?
             if case .available(let measured) = probe {
@@ -44,7 +54,7 @@ struct AppAgentModelList {
             } else {
                 result = nil
             }
-            return ModelImageSupport.status(inputModalities: nil,
+            return ModelImageSupport.status(inputModalities: inputModalities,
                                             catalog: candidate.declaredImageInput, result: result)
         }
 
@@ -84,6 +94,7 @@ struct AppAgentModelList {
         }
 
         let supportsExplicitPromptCaching: Bool
+        let inputModalities: [String]?
         var probe: ProbeState = .untested
     }
 
@@ -94,7 +105,8 @@ struct AppAgentModelList {
     init(_ settings: AppAgentEndpointSettings) {
         rows = settings.normalized.enabledModels.enumerated().map { index, ref in
             Row(candidate: .init(modelId: ref.modelId, apiProtocol: ref.apiProtocol),
-                selectionOrder: index, supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching)
+                selectionOrder: index, supportsExplicitPromptCaching: ref.supportsExplicitPromptCaching,
+                inputModalities: ref.inputModalities)
         }
     }
 
@@ -124,7 +136,8 @@ struct AppAgentModelList {
     var enabledModels: [AppAgentModelRef] {
         selectedRows.map {
             AppAgentModelRef(modelId: $0.candidate.modelId, apiProtocol: $0.candidate.apiProtocol,
-                             supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching)
+                             supportsExplicitPromptCaching: $0.supportsExplicitPromptCaching,
+                             inputModalities: $0.inputModalities)
         }
     }
 
@@ -174,14 +187,14 @@ struct AppAgentModelList {
 
     func testCandidates(selectedOnly: Bool) -> [AppAgentModelCandidate] {
         if selectedOnly {
-            return selectedRows.map(\.candidate)
+            return selectedRows.map(\.probeCandidate)
         }
         if let matches {
             return matches.map {
-                rows[$0].candidate
+                rows[$0].probeCandidate
             }
         }
-        return rows.map(\.candidate)
+        return rows.map(\.probeCandidate)
     }
 
     mutating func startTesting(_ candidates: [AppAgentModelCandidate]) {
