@@ -58,7 +58,8 @@ public actor SkillsManager {
             initial panel position and collapsed content. Use workspace guide=h5 components and
             matching artwork. Build functional controls. Never use a screenshot as the UI.
 
-            Compare rendered screenshots in the same viewport state when available.
+            Compare rendered screenshots with the reference in the same viewport
+            state when available, including containment, overlap and materials.
             Verify key interactions with steps on write/edit or workspace verify. For sheets,
             test dragging and retained controls. Fix failures and rerun affected checks.
             Flag unverified native behavior. Leave the host unchanged for previews.

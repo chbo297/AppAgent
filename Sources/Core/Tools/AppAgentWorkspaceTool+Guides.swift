@@ -18,9 +18,12 @@ extension AppAgentWorkspaceTool {
                 Drag with continuous scrolling. Keep page tabs outside.
                   <details data-appagent-sheet><summary>…</summary><div>…</div></details>
                 """, detail: """
-                <details data-appagent-sheet><summary><div data-aa-field><button>Find</button></div></summary><div>…</div></details>
-                Summary remains visible when collapsed. Field or glass header → fade (overlap, regular glass).
-                Choose "rounded" to enclose it or "floating" for an inset glass panel.
+                Summary remains visible when collapsed.
+                Match the visible panel boundary:
+                - data-appagent-sheet="fade": header straddles the panel edge.
+                - data-appagent-sheet="rounded": full-width panel encloses the header.
+                - data-appagent-sheet="floating": inset, four-corner rounded panel encloses the header.
+                A field or glass header defaults to fade unless enclosed.
                 Optional --aa-sheet-inset, --aa-sheet-bottom, --aa-header-inset, --aa-header-gap,
                 border-radius, --aa-fade (length), --aa-sheet-color (fade fill).
                 Second child scrolls (may be empty). Optional third child pins sheet-local actions.
@@ -63,10 +66,13 @@ extension AppAgentWorkspaceTool {
                 For data-aa-button use h5.button material options.
                 """),
             Topic("field", "Search / Input Bar", """
-                <div data-aa-field>…</div> for input or search. In sheet summary it fades the top.
+                <div data-aa-field>…</div> for input or search. For sheet header placement, see h5.sheet.
                 """, detail: """
                 Place input or search button and trailing actions side by side on one surface.
                 Auto: regular over content, clear on glass, inset on solid sheets.
+                System materials provide their own background, border and shadow.
+                Keep the default header fade length to preserve glass transparency
+                unless the reference requires otherwise.
                 Optional data-aa-material="glass|clear|blur|inset|outline|solid|plain", --aa-height, --aa-radius, --aa-gap, --aa-icon-size.
                 Standalone number inputs enforce min/max on change.
                 """),
