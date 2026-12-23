@@ -37,8 +37,9 @@ public struct WebInspectTool: ToolProtocol {
                 "fields": .array(description: "text, tag, path, ref, rect, html, attr.NAME or style.NAME",
                                  items: .string(), maxItems: 16),
                 "ref": .string(description: "Optional expected node identity at this path or match."),
-                "offset": .integer(minimum: 0), "limit": .integer(minimum: 1, maximum: 50),
-                "start": .integer(description: "UTF-16 offset for one long field. For nextStart, copy ref and offset from the same result.", minimum: 0)
+                "offset": .integer(description: "Match index. For more rows set offset=nextOffset and omit start and ref.", minimum: 0),
+                "limit": .integer(minimum: 1, maximum: 50),
+                "start": .integer(description: "One truncated field only. Set start=nextStart (UTF-16) and reuse that result’s ref and offset.", minimum: 0)
             ], required: ["fields"]), maxItems: 16),
             "maxNodes": .integer(description: "dom_summary node budget (default 120).", minimum: 10, maximum: 1000),
             "x": .number(description: "probe only: x in points, web view coordinates."),
@@ -156,7 +157,7 @@ public struct WebInspectTool: ToolProtocol {
                     }
                 }
                 if (item["start"]?.numberValue ?? 0) > 0 && (fields.count != 1 || item["ref"] == nil) {
-                    return "For more matches use offset. To resume one field use nextStart as start with that result’s ref and offset."
+                    return Self.readContinuationGuide
                 }
             }
         case "dom_query", "why_hidden", "highlight":
@@ -272,6 +273,11 @@ public struct WebInspectTool: ToolProtocol {
 }
 
 extension WebInspectTool {
+    private static let readContinuationGuide = """
+        For more rows use offset=nextOffset and omit start and ref. For a truncated field request only that field \
+        with start=nextStart and the same result’s ref and offset.
+        """
+
     static let guide = """
         FIND THE PAGE
         - targets: live web containers (id, url, title, frame, visibility). Start here when unsure \
@@ -282,7 +288,7 @@ extension WebInspectTool {
         repeated content when detected. Expand specific subtrees by path.
         - read (requests): selected fields for one or more targets in one snapshot. Example \
         [{"selector":"article","fields":["path","ref","text"]},{"path":"0/2","fields":["html"]}]. \
-        Resume with nextOffset or nextStart and ref. A stale ref requires a fresh selection.
+        \(readContinuationGuide) A stale ref requires a fresh selection.
         - dom_query (selector | path): one node: nested text preview, box model, styles, scrollWidth \
         vs clientWidth, ancestor chain and the ancestor that limits the width ("why is it not full \
         width").

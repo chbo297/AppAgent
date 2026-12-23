@@ -121,6 +121,33 @@ final class WebInspectTests: XCTestCase {
         XCTAssertEqual(provider.calls.count, 1)
     }
 
+    func testReadDistinguishesMatchPagingFromFieldContinuation() async throws {
+        let provider = StubWebInspectProvider()
+        let tool = WebInspectTool(provider: provider)
+        let session = makeSession()
+        var row: [String: JSONValue] = ["selector": .string("article"), "fields": .array([.string("text"), .string("tag")])]
+        func read() async throws -> Tool.Output {
+            try await tool.execute(arguments: ["op": .string("read"), "requests": .array([.object(row)])], session: session)
+        }
+        row["start"] = .number(10)
+        let invalid = try await read()
+        let advice = try XCTUnwrap(error(invalid))
+        XCTAssertTrue(advice.contains("nextOffset"))
+        XCTAssertTrue(advice.contains("nextStart"))
+        row["start"] = nil
+        row["offset"] = .number(10)
+        let nextPage = try await read()
+        XCTAssertNil(error(nextPage))
+        row["fields"] = .array([.string("text")])
+        row["start"] = .number(80)
+        let missingRef = try await read()
+        XCTAssertNotNil(error(missingRef))
+        row["ref"] = .string("node:text:200:125")
+        let continued = try await read()
+        XCTAssertNil(error(continued))
+        XCTAssertEqual(provider.calls.count, 2)
+    }
+
     func testDomQueryRequiresSelectorOrPath() async throws {
         let provider = StubWebInspectProvider()
         let tool = WebInspectTool(provider: provider)

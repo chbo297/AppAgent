@@ -219,7 +219,7 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             "data": .object(description: "write/set_data: business strings, null removes. Read via workspace.data and appagent:data."),
             "guide": .string(description: "read instead of path.", enumValues: guides.keys.sorted()),
             "guides": .array(description: "read 1–8 guide names together.", items: .string()),
-            "steps": .array(description: "DOM checks or live verify/measure. See h5.verify.",
+            "steps": .array(description: "DOM checks. Run live measure steps in a separate verify call with only action and target. See h5.verify.",
                             items: .object(), maxItems: 8),
             "path": .string(description: "Read or edit. Edit defaults to index.html."),
             "offset": .integer(description: "Resume read at nextOffset.", minimum: 0),
@@ -377,10 +377,14 @@ public struct AppAgentWorkspaceTool: WorkspaceContentTool, SessionUIBoundTool {
             $0["action"]?.stringValue == "measure"
         }) {
             guard op == "verify", steps.allSatisfy({ step in
-                step["action"]?.stringValue == "measure" && step.objectValue?.count == 2 &&
-                    step["target"]?.stringValue?.isEmpty == false
+                step["action"]?.stringValue == "measure"
             }) else {
-                return .error("Use measure with target only in a separate verify call.")
+                return .error("Run live measure steps in a separate verify call from DOM checks.")
+            }
+            guard steps.allSatisfy({ step in
+                step.objectValue?.count == 2 && step["target"]?.stringValue?.isEmpty == false
+            }) else {
+                return .error(#"Each measure step takes only action and target, e.g. {"action":"measure","target":".row"}."#)
             }
         }
         if op == "verify", let steps = arguments["steps"]?.arrayValue {

@@ -972,6 +972,13 @@ final class SessionWorkspaceTests: XCTestCase {
             "op": .string("verify"), "steps": .array([read, .object(["action": .string("tap")])])
         ], session: session)
         XCTAssertTrue(mixed.stringValue.contains("separate verify"))
+        let extraField = try await tool.execute(arguments: [
+            "op": .string("verify"), "steps": .array([.object([
+                "action": .string("measure"), "target": .string(".row"), "property": .string("height")
+            ])])
+        ], session: session)
+        XCTAssertTrue(extraField.stringValue.contains("only action and target"))
+        XCTAssertNotEqual(mixed.stringValue, extraField.stringValue)
     }
 
     @MainActor

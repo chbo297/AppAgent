@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Document minimal app integration and optional host tool customization with copyable prompts and verification steps.
 
+- Clarify how to page through web results and resume a truncated field. Explain when a workspace measurement needs a separate call or fewer parameters.
+
 ## [0.2.1] - 2026-12-23
 
 - Include relevant geometry in workspace layout warnings and clarify how to combine custom artwork and actions with button groups.
