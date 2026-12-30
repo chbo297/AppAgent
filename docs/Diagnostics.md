@@ -128,7 +128,7 @@ SKIP_BUILD=1 Scripts/simulator-selfcheck.sh    # 复用上次构建
 
 放**只能靠手点确认、单测和自检脚本都覆盖不到**的验收项：视觉外观、系统级行为（后台挂起、麦克风、popover 关闭）、以及需要构造特殊运行态才能触发的交互。每条写清「怎么造条件 / 期望看到什么」，**验过就从这里删掉**，否则这份清单会变成没人信的许愿池。
 
-- **撞并行上限的弹窗真的会弹**。把 `RunGovernor(limit: 9)`（`Sources/Core/Session/AISessionManager.swift:28`）临时改成 1，demo 里在会话 A 发一条**不等回复**，切到会话 B 再发。期望：B 这条被拦下，弹出「暂时无法执行更多 / 已经有 1 个会话在运行」，**输入栏里的草稿不丢**，对话里不出现用户气泡。验完把 limit 改回 9。
+- **撞并行上限的弹窗真的会弹**。把 `RunGovernor(limit: 9)`（`Sources/Core/Session/AISessionManager.swift:49`）临时改成 1，demo 里在会话 A 发一条**不等回复**，切到会话 B 再发。期望：B 这条被拦下，弹出「暂时无法执行更多 / 已经有 1 个会话在运行」，**输入栏里的草稿不丢**，对话里不出现用户气泡。验完把 limit 改回 9。
   用例只锁了弹窗文案（`AppAgentUITests.testConcurrencyLimitAlertNamesRunningCount`）与准入口径（`SessionManageTests.testConcurrencyAdmissionAtLimitNine`），**「撞线 → 真的 present」这条接线没有用例覆盖**，只能手点。
 - **发送 / 停止按钮按下不变暗**。图标改成了按钮的 image view 子视图（不再用 Catalyst 15 已废弃的 `adjustsImageWhenHighlighted`）。输入草稿并按下发送键时，蓝色实心圆和白色箭头保持原亮度，图标居中，点按范围为整格 40pt。松开后草稿发送一次。
 - **demo 首页两个胶囊按钮的外观**（Haptic / 能力自检）。已从 `contentEdgeInsets` / `imageEdgeInsets` 迁到 `UIButton.Configuration`，算出来的差异只有「宽度 +4pt、左内距 12→16」。期望：背景色、圆角、描边、图标字号与标题间距肉眼无变化。

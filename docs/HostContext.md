@@ -548,9 +548,11 @@ eventId
 causedByToolCallId
 ```
 
-当前 `AIAgentMessage` 只有 `.user` 和 `.assistant` 两种 role，位置为：
+当前 `AIAgentMessage` 的 `role` 只有 `.user` 和 `.assistant` 两种 wire 角色，位置为：
 
-`AppAgent/Sources/Core/Message/AIAgentMessage.swift:10`
+`AppAgent/Sources/Core/Message/AIAgentMessage.swift:43`
+
+语义来源由 `messageType`/`source`/`displayPolicy` 区分（见 §14.4）。
 
 因为部分模型协议只接受 user/assistant/tool 角色，Provider 映射时可以将 Host Context Message 编码成 fenced 的 user-context 内容，但内部必须保留 `messageType=hostStateDelta`，不能让 UI 仅根据 wire role 判断消息来源。
 
@@ -923,7 +925,7 @@ user message 发送；这不改变内部 tool result 的消息类型。
 
 当前 AppAgent 的 system prompt 组装位置：
 
-`AppAgent/Sources/Core/Session/LLMExecutor.swift:321`
+`AppAgent/Sources/Core/Session/LLMExecutor.swift:376`
 
 当前只有 Anthropic mapper 对 cache marker 有实际编码，OpenAI Chat Completions 和 Responses mapper 当前没有编码该 marker。因此不能假设所有 Provider 都有相同的缓存效果，需要分别适配和验证。
 
@@ -1121,7 +1123,7 @@ AppAgent 负责：
 
 宿主自己的页面控制器实现位置。
 
-它需要扩展为 `HostWorkspaceController`。
+（设计提议，当前尚未实现 `HostWorkspaceController`；已实现的工作区插槽协议见 `docs/Workspace.md`。）
 
 ### 12.2 页面工作区状态
 
@@ -1322,11 +1324,11 @@ await session.removeHostStateProvider()
 
 ### 14.3 模型请求前注入
 
-当前易变上下文只在首次模型请求注入，位置为：
-
-`AppAgent/Sources/Core/Session/LLMExecutor.swift:1410`
-
-需要改为：
+已实现：每次 provider 请求前，执行器在 `AppAgent/Sources/Core/Session/LLMExecutor.swift:1088`
+调用 `session.hostStateReporter.prepare(...)`，把返回的 Host State 消息插入本次请求的消息列表；
+流完整成功后在提交点调用 `commit`（`LLMExecutor.swift:1527`），失败、取消或解析异常时
+`discard` 并保留未确认状态。`HostStateReporter` 的入口见
+`AppAgent/Sources/Core/HostContext/HostStateReporter.swift:314`（prepare）、`:372`（commit）、`:401`（discard）。
 
 ```text
 每次 provider 请求前：
@@ -1336,7 +1338,7 @@ await session.removeHostStateProvider()
   4. 再发送本轮用户消息、App 事件或工具续行。
 ```
 
-请求上下文的生命周期必须有明确的 prepare/commit 两步：
+请求上下文的生命周期保持 prepare/commit 两步：
 
 - prepare 只生成待发送上下文，不改变 session；
 - provider 完整成功后 commit `modelSeenCursor`；
@@ -1345,11 +1347,9 @@ await session.removeHostStateProvider()
 
 ### 14.4 消息模型
 
-当前消息模型只有 user/assistant，位置为：
-
-`AppAgent/Sources/Core/Message/AIAgentMessage.swift:10`
-
-需要增加：
+已实现，定义在 `AppAgent/Sources/Core/Message/AIAgentMessage.swift:43`。`role` 仍只有
+`user`/`assistant` 两种 wire 角色，`messageType` 区分真实用户消息、`toolCall`、`toolResult`、
+`hostState`、`hostStateChange`、`hostEvent`、`context`。消息包含：
 
 - messageType；
 - source；
@@ -1358,12 +1358,12 @@ await session.removeHostStateProvider()
 - eventId；
 - causedByToolCallId。
 
-消息模型必须继续 Codable 和 Sendable，并为旧有 user/assistant/tool 内容提供单一
+消息模型保持 Codable 和 Sendable，并为旧有 user/assistant/tool 内容提供单一
 明确的构造入口。新代码不得通过“role 是 user 且 content 是 text”推断真实用户输入。
 
 ### 14.5 UI
 
-`ChatMessageAssembler` 需要支持：
+`ChatMessageAssembler` 已支持：
 
 - 用户消息；
 - Agent 回复；
@@ -1371,7 +1371,7 @@ await session.removeHostStateProvider()
 - 工具过程；
 - 隐藏 Host Context Message 不生成气泡。
 
-App 自动事件不应依赖 `.user` role 判断。
+App 自动事件不依赖 `.user` role 判断。
 
 ---
 

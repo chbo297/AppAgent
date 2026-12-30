@@ -208,7 +208,10 @@ Supported schema cases include string, number, integer, boolean, array, and obje
 public enum Tool.Output: Sendable {
     case text(String)
     case json(JSONValue)
+    /// Explicit failure. The executor does not infer failure from empty text or JSON.
     case error(String)
+    case image(ImageOutput)
+    case file(ChatFile)
 }
 ```
 

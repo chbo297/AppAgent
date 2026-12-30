@@ -118,24 +118,6 @@ try agent.configure(
 
 `sendMessage(_:)` returns `AsyncStream<AIAgentEvent>` and starts the executor.
 
-## Execution Flow
-
-```text
-User text
-  -> AISession.sendMessage
-  -> LLMExecutor.run
-  -> assemble system prompt
-  -> resolve tools
-  -> provider.streamCompletion
-  -> stream text/tool events
-  -> execute requested tools
-  -> append tool results
-  -> loop until end turn or max iterations
-  -> update AISession.messages
-```
-
-`LLMExecutor` handles provider retries, tool safety authorization, tool loop detection, context compression, cancellation, and `SessionUIState` updates.
-
 ## Provider Layer
 
 Providers conform to `ModelProvider`:
@@ -165,7 +147,10 @@ mappers inside one provider, not separate provider classes.
 
 ## Tool Layer
 
-Tools conform to `ToolProtocol`:
+Tools conform to `ToolProtocol` (abbreviated below; the full protocol in
+`Sources/Core/Tool/ToolTypes.swift:275` also declares `usageGuide`, `operationGuides`,
+`deferredGroup`, `safetyLevel(for:)`, `outputMaxBytes`, `preflightRejection(for:session:)`,
+`waitsForUser`, `chatAction(for:)` and other optional/defaulted members):
 
 ```swift
 public protocol ToolProtocol: Sendable {
@@ -174,7 +159,9 @@ public protocol ToolProtocol: Sendable {
     var parameters: Tool.Schema { get }
     var enabled: Bool { get }
     var group: String { get }
+    var deferredGroup: String? { get }
     var safetyLevel: Tool.SafetyLevel { get }
+    func safetyLevel(for arguments: [String: JSONValue]) -> Tool.SafetyLevel
 
     func execute(arguments: [String: JSONValue], session: AISession) async throws -> Tool.Output
 }
@@ -206,3 +193,62 @@ The UI layer is optional at runtime. Apps can ignore it and build directly again
 - `FileSessionStorage`
 
 Memory storage is separate and uses `MemoryStorage`, with in-memory and file-backed implementations.
+
+## Data Flows
+
+### A turn, from input to UI
+
+```text
+AISession.sendMessage / sendAppRequest
+  -> AISessionManager.startRunIfAdmitted (RunGovernor concurrency limit)
+  -> LLMExecutor.run
+       -> assembleSystemPrompt + tool offer
+       -> HostStateReporter.prepare (read host, diff against modelSeenFields)
+       -> insert Host State message + context observation into request
+       -> ModelProvider.streamCompletion (protocol mapper)
+       -> Tool calls: preflight -> permission decision -> ToolExecutionGate
+                       -> execute -> Tool.Output -> next request
+       -> completion: commit PreparedHostContext, append assistant message
+  -> AsyncStream<AIAgentEvent> (text deltas, tool status, turn end, errors)
+  -> AgentUI / ChatMessageAssembler renders from AIAgentMessage metadata
+```
+
+- Host Context is prepared before every provider request and only committed after a fully
+  successful stream; failure or cancellation discards the pending state.
+- Tool permissions combine static `safetyLevel`/`MutationPolicy`, host
+  `ToolPermissionPolicy`, and session/device grants; delegated sessions can only inherit,
+  not request new grants.
+- `LLMExecutor` also owns provider retries, tool loop detection, context compression,
+  cancellation, and `SessionUIState` updates.
+
+### Workspace and native slots
+
+```text
+Session workspace (durable, per session)
+  ├─ H5 files + state (written by file tools / workspace tool)
+  └─ Native slot content + state (written by host tools, e.g. map slot)
+        │
+        ▼
+AgentWorkspaceUI (reads SessionWorkspace)
+  ├─ pure H5 canvas
+  └─ host slot views created by AppAgentWorkspaceHost
+        ▲
+        │ page actions / slot commands (permission checked)
+        └─ host business implementation
+
+UI visibility is independent from Session data: reads and writes work without a window;
+only operations touching visible UI check the foreground binding.
+```
+
+### Host capability boundary
+
+- Fixed host definition: `HostAppProfile` + `AIAgentProfile` (identity, tool prompts,
+  file resources, permission store).
+- Dynamic host state: `hostStateProvider` -> `HostStateReporter` -> Host State messages.
+- Host tools: `HostToolSet` registered through `ToolCentral.registerHost`; SDK built-ins
+  and host wrappers share `ToolProtocol`, and only `ToolProtocol` is model-visible.
+- Inspection/hotfix: `HostToolset` composes runtime inspect, web inspect, hotfix and
+  host inspection scope according to `HostDeploymentProfile`.
+
+For host-specific extension points, see [HostContext](HostContext.md),
+[Workspace](Workspace.md), [ToolSafety](ToolSafety.md) and [Providers](Providers.md).
