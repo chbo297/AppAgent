@@ -442,23 +442,23 @@ final class RuntimeInspectViewTests: XCTestCase {
         XCTAssertTrue(wrongArity?.contains("argument") == true, "got \(wrongArity ?? "nil")")
     }
 
-    func testInvocationChecksKVCKeysBeforeDispatch() {
+    func testInvocationChecksKVCKeysBeforeDispatch() throws {
         let target = UILabel()
         target.text = "Example"
         let context = HostInspectionContext(scope: .all)
         for (selector, key) in [("valueForKey:", "retainCount"), ("valueForKeyPath:", "self.retainCount")] {
-            let result = DefaultRuntimeInspectProvider.performSelector(
+            let result = try DefaultRuntimeInspectProvider.performSelector(
                 NSSelectorFromString(selector), on: target, args: [key], context: context
             )
             XCTAssertTrue((result as? String)?.hasPrefix("(selector key retainCount") == true)
         }
-        let result = DefaultRuntimeInspectProvider.performSelector(
+        let result = try DefaultRuntimeInspectProvider.performSelector(
             NSSelectorFromString("valueForKey:"), on: target, args: ["text"], context: context
         )
         XCTAssertEqual(result as? String, "Example")
     }
 
-    func testSelectorInvocationRejectsMemoryMethodsAndReleasesNewObjects() {
+    func testSelectorInvocationRejectsMemoryMethodsAndReleasesNewObjects() throws {
         let view = UIView()
         let all = HostInspectionContext(scope: .all)
         for name in ["autorelease", "retain", "release", "dealloc", "init", "initWithFrame:"] {
@@ -469,8 +469,8 @@ final class RuntimeInspectViewTests: XCTestCase {
         }
 
         let probe = OwnershipReturnProbe()
-        autoreleasepool {
-            let token = DefaultRuntimeInspectProvider.performSelector(
+        try autoreleasepool {
+            let token = try DefaultRuntimeInspectProvider.performSelector(
                 NSSelectorFromString("newToken"), on: probe, args: [], context: all
             )
             XCTAssertTrue(token is NSObject, "got \(String(describing: token))")

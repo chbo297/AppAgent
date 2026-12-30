@@ -152,15 +152,15 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
                 return "(selector \(selector) not found on \(className) instance/class)"
             }
             guard let obj = target else { return "(no target)" }
-            let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8))) as? [Any] ?? []
+            guard let args = Self.invocationArguments(argumentsJSON) else {
+                return "Invoke failed: arguments must be a JSON array."
+            }
             if let rejection = Self.selectorRejection(sel, on: obj, argCount: args.count,
                                                        firstArgument: args.first, context: context) {
                 return rejection
             }
             do {
-                let result = try ObjCExceptionCatcher.performReturning {
-                    Self.performSelector(sel, on: obj, args: args, context: context)
-                }
+                let result = try Self.performSelector(sel, on: obj, args: args, context: context)
                 guard let result else { return "(void/nil)" }
                 return try Self.inspectedDescription(of: result, context: context)
             } catch let error as UIKitInspectionError {
@@ -265,15 +265,15 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
             guard view.responds(to: sel) else {
                 return "(selector \(selector) not found on \(type(of: view)))"
             }
-            let args = (try? JSONSerialization.jsonObject(with: Data(argumentsJSON.utf8))) as? [Any] ?? []
+            guard let args = Self.invocationArguments(argumentsJSON) else {
+                return "Invoke failed: arguments must be a JSON array."
+            }
             if let rejection = Self.selectorRejection(sel, on: view, argCount: args.count,
                                                        firstArgument: args.first, context: context) {
                 return rejection
             }
             do {
-                let result = try ObjCExceptionCatcher.performReturning {
-                    Self.performSelector(sel, on: view, args: args, context: context)
-                }
+                let result = try Self.performSelector(sel, on: view, args: args, context: context)
                 guard let result else { return "(void/nil)" }
                 return try Self.inspectedDescription(of: result, context: context)
             } catch let error as UIKitInspectionError {
@@ -1425,14 +1425,14 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
         return out.sorted()
     }
 
-    /// `perform(_:with:)` 只会**按对象指针**传参、**按对象指针**读返回值。碰上原始
-    /// 类型就是一次 ABI 不匹配的调用：`setTag:` 收的是 NSInteger，传进去的 NSNumber
-    /// 指针会被当成整数写进 tag（实测写进去的是个天文数字，而不是模型要的 7）；
-    /// `isHidden` 返回 BOOL，把 1 当对象指针 `takeUnretainedValue()` 直接崩；返回结构体
-    /// （`frame`）的 ABI 走 sret，更是必崩。所以先按 ObjC 类型编码筛一遍：只放行
-    /// 「参数全是对象、返回 void 或对象」的选择器，原始类型的属性让模型改走
-    /// `set_view_property` / `set_object_property`（KVC 会正确装箱）。
-    ///
+    static func invocationArguments(_ json: String) -> [Any]? {
+        if json.isEmpty {
+            return []
+        }
+        return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [Any]
+    }
+
+    /// 内省只开放对象参数与对象或 void 返回值。先检查范围和签名，实际调用共用热修复的类型校验。
     /// 返回 nil = 可以调；返回字符串 = 拒绝理由（以 `(selector ` 起头，工具层按前缀判失败）。
     @MainActor
     static func selectorRejection(
@@ -1490,40 +1490,19 @@ public final class DefaultRuntimeInspectProvider: ViewPropertyReceiptProvider, S
         return nil
     }
 
-    /// `@`（id）、`@?`（block）、`@"NSString"`（带类名）、`#`（Class）都算对象。
     private static func isObjectEncoding(_ type: String) -> Bool {
-        type.hasPrefix("@") || type == "#"
+        type == "@" || type.hasPrefix("@\"") || type == "#"
     }
 
     @MainActor
     static func performSelector(
         _ sel: Selector, on obj: NSObject, args: [Any], context: HostInspectionContext = .init()
-    ) -> Any? {
+    ) throws -> Any? {
         if let rejection = selectorRejection(sel, on: obj, argCount: args.count, firstArgument: args.first, context: context) {
             return rejection
         }
-        // The caller still needs ObjCExceptionCatcher for an exception thrown by host code.
-        // A void-returning IMP has no object result: never dereference its return register.
-        guard let cls = object_getClass(obj), let method = class_getInstanceMethod(cls, sel) else {
-            return "(selector has no inspectable signature)"
-        }
-        let returnType = method_copyReturnType(method)
-        let returnsVoid = String(cString: returnType) == "v"
-        free(returnType)
-        let result: Unmanaged<AnyObject>?
-        switch args.count {
-        case 0:
-            result = obj.perform(sel)
-        case 1:
-            result = obj.perform(sel, with: args[0])
-        default:
-            result = obj.perform(sel, with: args[0], with: args[1])
-        }
-        guard !returnsVoid else {
-            return nil
-        }
-        return AppAgentMethodHook.returnsRetained(selector: NSStringFromSelector(sel))
-            ? result?.takeRetainedValue() : result?.takeUnretainedValue()
+        let result = try AppAgentMethodHook.invoke(target: obj, selector: NSStringFromSelector(sel), arguments: args)
+        return result is NSNull ? nil : result
     }
 
     @MainActor

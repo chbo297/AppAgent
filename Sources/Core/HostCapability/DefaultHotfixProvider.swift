@@ -327,7 +327,9 @@ public actor DefaultHotfixProvider: HotfixProvider {
             guard view.responds(to: sel) else {
                 return reject("(selector \(selector) not found on \(type(of: view)))")
             }
-            let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8))) as? [Any] ?? []
+            guard let args = DefaultRuntimeInspectProvider.invocationArguments(argsJSON) else {
+                return reject("Invoke failed: arguments must be a JSON array.")
+            }
             // JS 桥和 invoke_view_method 共用同一条反射路径，也得过同一道类型闸门
             // （见 DefaultRuntimeInspectProvider.selectorRejection：原始类型的参数会被
             // 当指针写进去、原始类型的返回值按对象解引用会崩）。
@@ -337,9 +339,7 @@ public actor DefaultHotfixProvider: HotfixProvider {
                 return reject(rejection)
             }
             do {
-                let result = try ObjCExceptionCatcher.performReturning {
-                    DefaultRuntimeInspectProvider.performSelector(sel, on: view, args: args, context: inspection)
-                }
+                let result = try DefaultRuntimeInspectProvider.performSelector(sel, on: view, args: args, context: inspection)
                 return try DefaultRuntimeInspectProvider.inspectedDescription(of: result, context: inspection)
             } catch {
                 return reject("Invoke failed: result unavailable in this scope or selector raised an exception.")
@@ -452,9 +452,13 @@ public actor DefaultHotfixProvider: HotfixProvider {
             install(true, className, selector, mode, fn)
         }
         let call: @convention(block) (JSValue, String, JSValue) -> JSValue? = { target, selector, args in
+            guard let arguments = objcArguments(args) else {
+                fail("\(selector) arguments must be an array")
+                return nil
+            }
             do {
                 let result = try AppAgentMethodHook.invoke(
-                    target: objcValue(target), selector: selector, arguments: objcArguments(args)
+                    target: objcValue(target), selector: selector, arguments: arguments
                 )
                 return jsValue(result, in: target.context)
             } catch {
@@ -467,9 +471,13 @@ public actor DefaultHotfixProvider: HotfixProvider {
                 fail("class \(className) not found")
                 return nil
             }
+            guard let arguments = objcArguments(args) else {
+                fail("\(selector) arguments must be an array")
+                return nil
+            }
             do {
                 let result = try AppAgentMethodHook.invoke(
-                    target: cls, selector: selector, arguments: objcArguments(args)
+                    target: cls, selector: selector, arguments: arguments
                 )
                 return jsValue(result, in: args.context)
             } catch {
@@ -576,11 +584,11 @@ public actor DefaultHotfixProvider: HotfixProvider {
         return value.toObject() ?? NSNull()
     }
 
-    private static func objcArguments(_ value: JSValue) -> [Any] {
-        guard value.isArray else {
+    private static func objcArguments(_ value: JSValue) -> [Any]? {
+        if value.isUndefined || value.isNull {
             return []
         }
-        return value.toArray() ?? []
+        return value.isArray ? value.toArray() : nil
     }
 
     private static func jsValue(_ value: Any, in context: JSContext) -> JSValue? {

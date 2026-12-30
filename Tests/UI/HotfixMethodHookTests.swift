@@ -105,6 +105,15 @@ final class HotfixMethodHookTests: XCTestCase {
     }
 
     @MainActor
+    func testCallClassOnSwiftRootClass() {
+        let name = NSStringFromClass(SwiftReflectionProbe.self)
+        let output = DefaultHotfixProvider.evaluate("""
+            appagent.callClass('\(name)', 'buildTag', []);
+            """, hooks: HotfixHookSet())
+        XCTAssertEqual(output, "swift")
+    }
+
+    @MainActor
     func testHookClassAndReflectionCalls() {
         let hooks = HotfixHookSet()
         let output = DefaultHotfixProvider.evaluate("""
@@ -152,7 +161,13 @@ final class HotfixMethodHookTests: XCTestCase {
                 return false;
             });
             """
+        let swiftClass = NSStringFromClass(SwiftReflectionProbe.self)
         let cases: [(call: String, reason: String)] = [
+            ("appagent.callClass('\(swiftClass)', 'increment:', [1]);", "does not respond"),
+            ("appagent.callClass('\(swiftClass)', 'buildTag', [1]);", "takes 0 arguments"),
+            ("appagent.callClass('\(swiftClass)', 'buildTag', {});", "array"),
+            ("appagent.call(appagent.newObject('AppAgentHookProbe'), 'canShow', 'oops');", "array"),
+            ("appagent.hookClass('\(swiftClass)', 'buildTag', 'after', function () {});", "cannot forward"),
             ("appagent.hook('AppAgentHookProbe', 'initWithName:', 'after', function () {});", "init family"),
             ("appagent.hook('AppAgentHookProbe', 'add:to:', 'around', function () {});", "unknown hook mode"),
             ("appagent.hook('AppAgentMissingHookClass', 'add:to:', 'before', function () {});", "not found"),

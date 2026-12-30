@@ -1,6 +1,9 @@
 #if canImport(UIKit) && canImport(JavaScriptCore)
 import XCTest
 import UIKit
+#if canImport(AppAgentObjCSupport)
+import AppAgentObjCSupport
+#endif
 @testable import AppAgent
 
 final class HotfixScopeUITests: XCTestCase {
@@ -176,6 +179,8 @@ final class HotfixScopeUITests: XCTestCase {
             ("appagent.uiInvoke('1', 'absentHotfixSelector', '[]')", .all, "not found"),
             ("appagent.uiInvoke('1', 'setTag:', '[7]')", .all, "not an object"),
             ("appagent.uiInvoke('1', 'setNeedsLayout', '[7]')", .all, "takes 0"),
+            ("appagent.uiInvoke('1', 'setNeedsLayout', '{}')", .all, "JSON array"),
+            ("appagent.uiInvoke('1', 'setBackgroundColor:', '[42]')", .all, "Invoke failed"),
             ("appagent.uiSet('1', 'alpha', 'invalid')", .host, "Invalid alpha"),
             ("appagent.uiInvoke('1', 'setValue:forKey:', '[1,\"absentHotfixKey\"]')", .all, "Invoke failed")
         ]
@@ -192,6 +197,22 @@ final class HotfixScopeUITests: XCTestCase {
         XCTAssertEqual(secret.alpha, 1)
         XCTAssertEqual(hostView.alpha, 1)
         XCTAssertEqual(hostView.tag, 0)
+        XCTAssertNil(hostView.backgroundColor)
+    }
+
+    @MainActor
+    func testRejectsInvalidColorBeforeEnteringUIKit() throws {
+        let hostView = UIView()
+        XCTAssertThrowsError(try AppAgentMethodHook.invoke(target: hostView, selector: "setBackgroundColor:", arguments: [42])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("expects UIColor"), error.localizedDescription)
+        }
+        XCTAssertThrowsError(try AppAgentMethodHook.invoke(target: hostView, selector: "setValue:forKey:",
+                                                          arguments: [42, "backgroundColor"])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("expects UIColor"), error.localizedDescription)
+        }
+        XCTAssertNil(hostView.backgroundColor)
+        _ = try AppAgentMethodHook.invoke(target: hostView, selector: "setBackgroundColor:", arguments: [UIColor.red])
+        XCTAssertEqual(hostView.backgroundColor, .red)
     }
 
     @MainActor

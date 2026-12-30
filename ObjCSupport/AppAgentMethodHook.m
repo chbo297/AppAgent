@@ -1,5 +1,7 @@
 #import "AppAgentMethodHook.h"
 #import <CoreGraphics/CoreGraphics.h>
+#import <float.h>
+#import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #if __has_include(<UIKit/UIKit.h>)
@@ -116,7 +118,7 @@ static BOOL NumberField(NSDictionary *dictionary, NSString *key, double *out) {
         return NO;
     }
     *out = [value doubleValue];
-    return YES;
+    return isfinite(*out);
 }
 
 static NSString *UnboxStruct(id value, const char *type, void *out) {
@@ -158,8 +160,10 @@ static NSString *UnboxStruct(id value, const char *type, void *out) {
     }
 #endif
     if (strcmp(type, @encode(NSRange)) == 0) {
-        if (!NumberField(dictionary, @"location", &a) || !NumberField(dictionary, @"length", &b) || a < 0 || b < 0) {
-            return @"NSRange needs non-negative location, length";
+        if (!NumberField(dictionary, @"location", &a) || !NumberField(dictionary, @"length", &b) || a < 0 || b < 0
+            || trunc(a) != a || trunc(b) != b || a >= (double)NSUIntegerMax + 1.0 || b >= (double)NSUIntegerMax + 1.0
+            || (NSUInteger)b > NSUIntegerMax - (NSUInteger)a) {
+            return @"NSRange needs non-negative integers and a representable end";
         }
         *(NSRange *)out = NSMakeRange((NSUInteger)a, (NSUInteger)b);
         return nil;
@@ -172,6 +176,13 @@ static NSString *UnboxNumber(id value, char code, void *out) {
         return @"expects a number or boolean";
     }
     NSNumber *number = value;
+    double raw = number.doubleValue;
+    if (!isfinite(raw) || (code == 'f' && fabs(raw) > FLT_MAX)) {
+        return @"expects a finite number in range";
+    }
+    if (code != 'f' && code != 'd' && trunc(raw) != raw) {
+        return @"expects an integer";
+    }
     switch (code) {
         case 'c': *(signed char *)out = number.charValue; break;
         case 'C': *(unsigned char *)out = number.unsignedCharValue; break;
@@ -187,6 +198,14 @@ static NSString *UnboxNumber(id value, char code, void *out) {
         case 'd': *(double *)out = number.doubleValue; break;
         case 'B': *(bool *)out = number.boolValue; break;
         default: return @"unsupported number type";
+    }
+
+    // NSNumber 的窄化转换会截断或回绕，不能把转换后的另一个值传给宿主。
+    if (code != 'f' && code != 'd') {
+        char type[] = { code, 0 };
+        if (![number isEqualToNumber:BoxValue(out, type)]) {
+            return @"integer out of range";
+        }
     }
     return nil;
 }
@@ -220,8 +239,8 @@ static NSString *UnboxValue(id value, const char *type, void *out) {
             return nil;
         }
         case ':': {
-            if (![value isKindOfClass:[NSString class]]) {
-                return @"expects a selector string";
+            if (![value isKindOfClass:[NSString class]] || ![value length]) {
+                return @"expects a non-empty selector string";
             }
             *(SEL *)out = NSSelectorFromString(value);
             return nil;
@@ -231,6 +250,111 @@ static NSString *UnboxValue(id value, const char *type, void *out) {
         default:
             return isNull ? @"primitive cannot be null" : UnboxNumber(value, *type, out);
     }
+}
+
+// 在 NSInvocation 分配缓冲区或复制参数前检查整个签名。@? 是 block，不能按普通对象写入。
+static BOOL SupportedValueType(const char *rawType) {
+    const char *type = SkipQualifiers(rawType);
+    if (*type == '@') {
+        return type[1] != '?';
+    }
+    if (*type && strchr("#:cCsSiIlLqQfdB", *type)) {
+        return YES;
+    }
+#if APPAGENT_HOOK_HAS_UIKIT
+    if (strcmp(type, @encode(UIEdgeInsets)) == 0) {
+        return YES;
+    }
+#endif
+    return strcmp(type, @encode(CGRect)) == 0 || strcmp(type, @encode(CGPoint)) == 0
+        || strcmp(type, @encode(CGSize)) == 0 || strcmp(type, @encode(NSRange)) == 0;
+}
+
+static BOOL CheckSignature(NSMethodSignature *signature, NSString *selector, NSError **error) {
+    if (signature.numberOfArguments < 2 || *SkipQualifiers([signature getArgumentTypeAtIndex:0]) != '@'
+        || *SkipQualifiers([signature getArgumentTypeAtIndex:1]) != ':') {
+        return HookFail(error, [NSString stringWithFormat:@"%@ has an invalid method signature", selector]);
+    }
+    const char *result = signature.methodReturnType;
+    if (*SkipQualifiers(result) != 'v' && !SupportedValueType(result)) {
+        return HookFail(error, [NSString stringWithFormat:@"%@ has unsupported return type %s", selector, result]);
+    }
+    for (NSUInteger i = 2; i < signature.numberOfArguments; i++) {
+        const char *type = [signature getArgumentTypeAtIndex:i];
+        if (!SupportedValueType(type)) {
+            return HookFail(error, [NSString stringWithFormat:@"%@ argument %lu has unsupported type %s",
+                                    selector, (unsigned long)(i - 2), type]);
+        }
+    }
+    return YES;
+}
+
+static Class RequiredObjectClass(Class cls, SEL selector);
+
+static BOOL CheckObjectArgument(id target, SEL selector, id value, NSError **error) {
+    if (!value || value == [NSNull null]) {
+        return YES;
+    }
+    Class required = RequiredObjectClass(object_getClass(target), selector);
+    if (required && ![value isKindOfClass:required]) {
+        return HookFail(error, [NSString stringWithFormat:@"%@ expects %@, got %@. Pass the object returned by callClass or newObject.",
+                                NSStringFromSelector(selector), NSStringFromClass(required), NSStringFromClass(object_getClass(value))]);
+    }
+    return YES;
+}
+
+// Swift 根类可能响应业务方法，却没有 methodSignatureForSelector:。向它发未知消息会触发
+// Swift fatalError，@catch 无法捕获。类方法在元类上查找，实例方法在类上查找。
+static NSMethodSignature *TargetSignature(id target, SEL sel) {
+    Class cls = object_getClass(target);
+    if (!class_getInstanceMethod(cls, @selector(respondsToSelector:)) || ![target respondsToSelector:sel]) {
+        return nil;
+    }
+    Method method = class_getInstanceMethod(cls, sel);
+    if (method) {
+        const char *types = method_getTypeEncoding(method);
+        return types ? [NSMethodSignature signatureWithObjCTypes:types] : nil;
+    }
+
+    // 保留动态代理提供的签名，前提是代理确实实现了查询方法。
+    if (class_getInstanceMethod(cls, @selector(methodSignatureForSelector:))) {
+        return [target methodSignatureForSelector:sel];
+    }
+    return nil;
+}
+
+// performSelector: 系列按对象传参和读取结果。仅校验外层的 SEL 会把内层的整数返回值当指针。
+static BOOL CheckIndirectCall(id target, SEL sel, NSArray *args, NSError **error) {
+    if (sel == @selector(setValue:forKey:) && args.count == 2) {
+        NSString *key = args[1];
+        if (![key isKindOfClass:NSString.class] || !key.length) {
+            return HookFail(error, @"setValue:forKey: expects a non-empty key");
+        }
+        NSString *setter = [NSString stringWithFormat:@"set%@%@:", [[key substringToIndex:1] uppercaseString],
+                            [key substringFromIndex:1]];
+        return CheckObjectArgument(target, NSSelectorFromString(setter), args[0], error);
+    }
+    if (sel != @selector(performSelector:) && sel != @selector(performSelector:withObject:)
+        && sel != @selector(performSelector:withObject:withObject:)) {
+        return YES;
+    }
+    NSString *name = args.firstObject;
+    if (![name isKindOfClass:NSString.class] || !name.length || RestrictedSelectorArgument(name)) {
+        return HookFail(error, @"invalid or restricted method cannot be passed as a selector argument");
+    }
+    SEL inner = NSSelectorFromString(name);
+    NSMethodSignature *signature = TargetSignature(target, inner);
+    if (!signature || signature.numberOfArguments != args.count + 1
+        || *SkipQualifiers(signature.methodReturnType) != '@' || !SupportedValueType(signature.methodReturnType)) {
+        return HookFail(error, [NSString stringWithFormat:@"%@ cannot perform %@ with this signature", NSStringFromSelector(sel), name]);
+    }
+    for (NSUInteger i = 2; i < signature.numberOfArguments; i++) {
+        const char *type = [signature getArgumentTypeAtIndex:i];
+        if (*SkipQualifiers(type) != '@' || !SupportedValueType(type)) {
+            return HookFail(error, [NSString stringWithFormat:@"%@ requires a non-object argument", name]);
+        }
+    }
+    return args.count == 1 || CheckObjectArgument(target, inner, args[1], error);
 }
 
 // MARK: - NSInvocation 读写
@@ -244,6 +368,10 @@ static id ArgumentAt(NSInvocation *invocation, NSUInteger index) {
 
 static BOOL SetArgumentAt(NSInvocation *invocation, NSUInteger index, id value, NSError **error) {
     const char *type = SkipQualifiers([invocation.methodSignature getArgumentTypeAtIndex:index]);
+
+    if (*type == '@' && index == 2 && !CheckObjectArgument(invocation.target, invocation.selector, value, error)) {
+        return NO;
+    }
 
     // 转交 SEL 时无法校验后续实参或接管返回值。普通调用和 hook 改参共用此处。
     if (*type == ':' && [value isKindOfClass:NSString.class] && RestrictedSelectorArgument(value)) {
@@ -692,6 +820,13 @@ static NSString *HookRejection(NSString *selector) {
         HookFail(error, [NSString stringWithFormat:@"%@ has an unsupported signature", selector]);
         return nil;
     }
+    if (!CheckSignature(signature, selector, error)) {
+        return nil;
+    }
+    if (!class_getInstanceMethod(cls, @selector(methodSignatureForSelector:))) {
+        HookFail(error, [NSString stringWithFormat:@"%@ cannot forward %@ for hooking", className, selector]);
+        return nil;
+    }
     SEL alias = NSSelectorFromString([HookAliasPrefix stringByAppendingString:selector]);
 
     NSRecursiveLock *lock = HookLock();
@@ -802,6 +937,38 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
     return expected;
 }
 
+// 系统可能没有发布属性元数据。仅按接收者所属的公开 UIKit 接口补足已知类型，
+// 不对宿主同名方法或只声明为 id 的参数猜测类型。
+static Class RequiredObjectClass(Class cls, SEL selector) {
+#if APPAGENT_HOOK_HAS_UIKIT
+    if (IsSameOrSubclass(cls, UIView.class)) {
+        if (selector == @selector(setBackgroundColor:) || selector == @selector(setTintColor:)) {
+            return UIColor.class;
+        }
+        if (selector == @selector(addSubview:) || selector == @selector(bringSubviewToFront:)
+            || selector == @selector(sendSubviewToBack:) || selector == @selector(insertSubview:atIndex:)) {
+            return UIView.class;
+        }
+        if (IsSameOrSubclass(cls, UILabel.class) || IsSameOrSubclass(cls, UITextField.class)
+            || IsSameOrSubclass(cls, UITextView.class)) {
+            if (selector == @selector(setTextColor:)) {
+                return UIColor.class;
+            }
+            if (selector == @selector(setFont:)) {
+                return UIFont.class;
+            }
+            if (selector == @selector(setText:)) {
+                return NSString.class;
+            }
+            if (selector == @selector(setAttributedText:)) {
+                return NSAttributedString.class;
+            }
+        }
+    }
+#endif
+    return SetterObjectClass(cls, NSStringFromSelector(selector));
+}
+
 + (NSString *)invocationRejectionForSelector:(NSString *)selector firstArgument:(id)firstArgument {
     if (ManagesMemory(selector)) {
         return [NSString stringWithFormat:@"%@ manages object memory and cannot be called", selector];
@@ -855,63 +1022,59 @@ static Class SetterObjectClass(Class cls, NSString *selector) {
         HookFail(error, rejection);
         return nil;
     }
+    if (!selector.length) {
+        HookFail(error, @"selector is empty");
+        return nil;
+    }
     SEL sel = NSSelectorFromString(selector);
-    NSMethodSignature *signature = nil;
     @try {
-        if ([target respondsToSelector:sel]) {
-            signature = [target methodSignatureForSelector:sel];
-        }
-    } @catch (NSException *exception) {
-        signature = nil;
-    }
-    if (!signature) {
-        HookFail(error, [NSString stringWithFormat:@"%@ does not respond to %@",
-                         object_isClass(target) ? NSStringFromClass(target) : NSStringFromClass([target class]), selector]);
-        return nil;
-    }
-    NSUInteger expected = signature.numberOfArguments - 2;
-    if (arguments.count != expected) {
-        HookFail(error, [NSString stringWithFormat:@"%@ takes %lu arguments, got %lu",
-                         selector, (unsigned long)expected, (unsigned long)arguments.count]);
-        return nil;
-    }
-    if (expected == 1 && !object_isClass(target) && arguments.firstObject != [NSNull null]
-        && [signature getArgumentTypeAtIndex:2][0] == '@') {
-        Class required = SetterObjectClass(object_getClass(target), selector);
-        if (required && ![arguments.firstObject isKindOfClass:required]) {
-            HookFail(error, [NSString stringWithFormat:@"%@ expects %@, got %@. Pass the object returned by callClass or newObject.",
-                             selector, NSStringFromClass(required), NSStringFromClass(object_getClass(arguments.firstObject))]);
+        NSMethodSignature *signature = TargetSignature(target, sel);
+        if (!signature) {
+            HookFail(error, [NSString stringWithFormat:@"%s does not respond to %@", object_getClassName(target), selector]);
             return nil;
         }
-    }
-    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
-    invocation.target = target;
-    invocation.selector = sel;
-    [invocation retainArguments];
-    for (NSUInteger index = 0; index < expected; index++) {
-        if (!SetArgumentAt(invocation, index + 2, arguments[index], error)) {
+        if (!CheckSignature(signature, selector, error)) {
             return nil;
         }
-    }
-    @try {
+        NSUInteger expected = signature.numberOfArguments - 2;
+        if (arguments.count != expected) {
+            HookFail(error, [NSString stringWithFormat:@"%@ takes %lu arguments, got %lu",
+                             selector, (unsigned long)expected, (unsigned long)arguments.count]);
+            return nil;
+        }
+        if (!CheckIndirectCall(target, sel, arguments, error)) {
+            return nil;
+        }
+        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+        invocation.target = target;
+        invocation.selector = sel;
+        for (NSUInteger index = 0; index < expected; index++) {
+            if (!SetArgumentAt(invocation, index + 2, arguments[index], error)) {
+                return nil;
+            }
+        }
         [invocation invoke];
+        if (*SkipQualifiers(signature.methodReturnType) == '@' && [self selectorReturnsRetained:selector]) {
+            // Transfer the original +1 result directly to ARC before boxing nil.
+            void *result = NULL;
+            [invocation getReturnValue:&result];
+            return (__bridge_transfer id)result ?: [NSNull null];
+        }
+        return ReturnValueOf(invocation);
     } @catch (NSException *exception) {
         HookFail(error, exception.reason ?: exception.name);
         return nil;
     }
-    if (*SkipQualifiers(signature.methodReturnType) == '@' && [self selectorReturnsRetained:selector]) {
-        // Transfer the original +1 result directly to ARC before boxing nil.
-        void *result = NULL;
-        [invocation getReturnValue:&result];
-        return (__bridge_transfer id)result ?: [NSNull null];
-    }
-    return ReturnValueOf(invocation);
 }
 
 + (id)newObjectOfClassNamed:(NSString *)className error:(NSError **)error {
     Class cls = NSClassFromString(className);
     if (!cls) {
         HookFail(error, [NSString stringWithFormat:@"class %@ not found", className]);
+        return nil;
+    }
+    if (!class_getClassMethod(cls, @selector(alloc)) || !class_getInstanceMethod(cls, @selector(init))) {
+        HookFail(error, [NSString stringWithFormat:@"%@ does not support alloc/init", className]);
         return nil;
     }
     @try {
