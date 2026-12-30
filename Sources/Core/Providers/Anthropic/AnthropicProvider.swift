@@ -308,6 +308,19 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         continuation.finish()
     }
 
+    // 错误页可能是没有换行的长文本。按字节停止读取，不等待整行或影响成功的流式响应。
+    static func errorBody<Bytes: AsyncSequence>(_ bytes: Bytes) async throws -> String where Bytes.Element == UInt8 {
+        let limit = 64 * 1024
+        var result: [UInt8] = []
+        for try await byte in bytes {
+            if result.count == limit {
+                return String(decoding: result, as: UTF8.self) + "\n[truncated]"
+            }
+            result.append(byte)
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
     private func responseBytes(request: URLRequest, trace: ProviderWireTrace) async throws -> URLSession.AsyncBytes {
         let activity = StreamIdleGuard.Activity.current
         let observer = request.httpBody?.isEmpty == false ? activity.map {
@@ -335,13 +348,8 @@ public final class AnthropicProvider: ModelProvider, @unchecked Sendable {
         )
 
         if !(200..<300).contains(httpResponse.statusCode) {
-            var body = ""
-            var sequence = 0
-            for try await line in bytes.lines {
-                sequence += 1
-                trace.record(phase: "http_error_body", sequence: sequence, payload: line)
-                body += line
-            }
+            let body = try await Self.errorBody(bytes)
+            trace.record(phase: "http_error_body", sequence: 1, payload: body)
             throw ModelError.httpError(
                 statusCode: httpResponse.statusCode, body: body, advice: HTTPRetryAdvice(httpResponse))
         }
@@ -802,7 +810,7 @@ struct ProviderSSEStreamDecoder {
                 event, activeToolCalls: &chatToolCalls, usageOnly: receivedTerminal
             )
         case .openaiResponses:
-            return try OpenAIResponsesMapper.parseSSEEvent(
+            events = try OpenAIResponsesMapper.parseSSEEvent(
                 event, activeToolCalls: &responsesToolCalls, usageOnly: receivedTerminal
             )
         default:

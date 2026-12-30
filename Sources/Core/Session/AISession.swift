@@ -628,6 +628,10 @@ public final class AISession: @unchecked Sendable {
     public func clearHistory() {
         uiState.clearRunActivities()
         messages = []
+        deliveredToolGuides = []
+        $loadedToolGroupsInMemory.mutate { groups in
+            groups.removeAll()
+        }
         workspaceLock.lock()
         currentTurnID = 0
         turnRecords = [:]

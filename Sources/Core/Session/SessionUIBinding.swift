@@ -131,6 +131,8 @@ struct SessionUIOperationBinding: Sendable {
         // Several independent tools can be waiting behind the same inactive scene.
         // Exclude that wait for queued callers as well as the head of the line.
         let waitingClock: ToolTimeoutClock?
+        let pendingResume = Locked(wrappedValue: false)
+        let resumeClock: @Sendable () -> Void
         switch status() {
         case .invalid:
             return nil
@@ -138,11 +140,26 @@ struct SessionUIOperationBinding: Sendable {
             waitingClock = ToolTimeoutClock.current
             waitingClock?.pause()
             BackgroundActivity.current?.pause()
+            pendingResume.wrappedValue = true
         case .ready:
             waitingClock = nil
         }
+        // 取消排队和实际提交共用一次恢复，避免超时时钟一直暂停。
+        resumeClock = {
+            let shouldResume = pendingResume.mutate { pending in
+                let wasPending = pending
+                pending = false
+                return wasPending
+            }
+            if shouldResume {
+                waitingClock?.resume()
+            }
+        }
+        defer {
+            resumeClock()
+        }
         return try await session.uiSubmissions.withPermit {
-            waitingClock?.resume()
+            resumeClock()
             return try await submit(executingTool, arguments: arguments, perform: perform)
         }
     }

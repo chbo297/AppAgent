@@ -296,12 +296,15 @@ public final class SessionUIState: @unchecked Sendable {
     }
 
     func resetStreamingText() {
-        lock.writeSync {
-            if !_streamingText.isEmpty {
-                _streamingText = ""
-                _chatContentRevision &+= 1
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard !_streamingText.isEmpty else {
+                return nil
             }
+            _streamingText = ""
+            _chatContentRevision &+= 1
+            return _onChange
         }
+        dispatchCallback(callback, key: "streamingText")
     }
 
     func appendReasoningText(_ delta: String) {
@@ -313,7 +316,14 @@ public final class SessionUIState: @unchecked Sendable {
     }
 
     func resetReasoningText() {
-        lock.writeSync { _reasoningText = "" }
+        let callback = lock.writeSync { () -> ChangeHandler? in
+            guard !_reasoningText.isEmpty else {
+                return nil
+            }
+            _reasoningText = ""
+            return _onChange
+        }
+        dispatchCallback(callback, key: "reasoningText")
     }
 
     func setError(_ error: Error?) {
@@ -321,9 +331,7 @@ public final class SessionUIState: @unchecked Sendable {
             _lastError = error
             return _onChange
         }
-        if error != nil {
-            dispatchCallback(callback, key: "lastError")
-        }
+        dispatchCallback(callback, key: "lastError")
     }
 
     // MARK: - Run Stage Updates（internal，由 LLMExecutor 打点）

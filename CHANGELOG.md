@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reset session UI and tool discovery with history, resume paused timeouts after cancellation, and handle Responses termination and long HTTP errors.
+
+- Fix a crash when hotfix scripts call Objective-C methods on Swift root classes. Validate native signatures, argument values and known UIKit object types before dispatch in hotfix and runtime inspection calls.
+
 - Handle streamed Anthropic server tool inputs in native web search and suggestions without dispatching client tools.
 
 ## [0.2.3] - 2026-12-23

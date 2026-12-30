@@ -2,6 +2,25 @@ import XCTest
 @testable import AppAgent
 
 final class LLMStreamFailureTests: XCTestCase {
+    func testHTTPErrorBodyPreservesNewlinesAndBoundsLongLines() async throws {
+        let limit = 64 * 1024
+        for text in ["第一行\n第二行", String(repeating: "a", count: limit), String(repeating: "错误", count: limit / 4)] {
+            let stream = AsyncStream<UInt8> { continuation in
+                for byte in text.utf8 {
+                    continuation.yield(byte)
+                }
+                continuation.finish()
+            }
+            let body = try await AnthropicProvider.errorBody(stream)
+            if text.utf8.count <= limit {
+                XCTAssertEqual(body, text)
+            } else {
+                XCTAssertTrue(body.hasSuffix("\n[truncated]"))
+                XCTAssertLessThan(body.utf8.count, limit + 20)
+            }
+        }
+    }
+
     func testDuplicateToolCallIDsRejectTheBatchBeforeExecution() async throws {
         let tool = ToolCallIDProbe()
         func call(_ id: String, _ value: String) -> ProviderStreamEvent {
